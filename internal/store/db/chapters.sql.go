@@ -224,6 +224,59 @@ func (q *Queries) DeleteGhostChapters(ctx context.Context, arg DeleteGhostChapte
 	return items, nil
 }
 
+const extraCopies = `-- name: ExtraCopies :many
+SELECT source_chapters.chapter_id, source_chapters.source_series_id, source_chapters.name,
+       source_chapters.volume, source_chapters.number, source_chapters.present,
+       source_chapters.last_seen_at, source_chapters.uploaded_at
+FROM source_chapters
+JOIN source_series ON source_series.id = source_chapters.source_series_id
+JOIN chapters ON chapters.id = source_chapters.chapter_id
+WHERE chapters.work_id = $1 AND chapters.number IS NULL AND source_series.state = 'attached'
+ORDER BY source_chapters.position, chapters.created_at, chapters.id
+`
+
+type ExtraCopiesRow struct {
+	ChapterID      uuid.NullUUID
+	SourceSeriesID uuid.UUID
+	Name           string
+	Volume         string
+	Number         *float64
+	Present        bool
+	LastSeenAt     time.Time
+	UploadedAt     *time.Time
+}
+
+// Every copy the work's attached series have or had of its unnumbered
+// chapters, listed or not, in their sources' list order.
+func (q *Queries) ExtraCopies(ctx context.Context, workID uuid.UUID) ([]ExtraCopiesRow, error) {
+	rows, err := q.db.Query(ctx, extraCopies, workID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExtraCopiesRow{}
+	for rows.Next() {
+		var i ExtraCopiesRow
+		if err := rows.Scan(
+			&i.ChapterID,
+			&i.SourceSeriesID,
+			&i.Name,
+			&i.Volume,
+			&i.Number,
+			&i.Present,
+			&i.LastSeenAt,
+			&i.UploadedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getChapter = `-- name: GetChapter :one
 SELECT id, work_id, number, extra_key, volume, title, preferred_variant_id, pinned_variant_id, reason, available, created_at, updated_at, appeared_at FROM chapters WHERE id = $1
 `
@@ -493,6 +546,21 @@ func (q *Queries) NewChaptersForUser(ctx context.Context, arg NewChaptersForUser
 		return nil, err
 	}
 	return items, nil
+}
+
+const setChapterExtraKey = `-- name: SetChapterExtraKey :exec
+UPDATE chapters SET extra_key = $1 WHERE id = $2
+`
+
+type SetChapterExtraKeyParams struct {
+	ExtraKey string
+	ID       uuid.UUID
+}
+
+// An unnumbered chapter now stands for another copy.
+func (q *Queries) SetChapterExtraKey(ctx context.Context, arg SetChapterExtraKeyParams) error {
+	_, err := q.db.Exec(ctx, setChapterExtraKey, arg.ExtraKey, arg.ID)
+	return err
 }
 
 const setChapterPin = `-- name: SetChapterPin :exec

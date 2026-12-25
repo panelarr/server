@@ -3,6 +3,7 @@
 package chapters
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"strconv"
@@ -69,11 +70,20 @@ func NumberOf(number *float64, name string) *float64 {
 	if p.Extra {
 		return nil
 	}
-	if number != nil && *number >= 0 && !math.IsNaN(*number) && !math.IsInf(*number, 0) {
-		n := roundNumber(*number)
-		return &n
+	if n := sourceNumber(number); n != nil {
+		return n
 	}
 	return p.Number
+}
+
+// sourceNumber is the number a source gives, rounded; nil when it gives
+// none or one that means unknown.
+func sourceNumber(number *float64) *float64 {
+	if number == nil || *number < 0 || math.IsNaN(*number) || math.IsInf(*number, 0) {
+		return nil
+	}
+	n := roundNumber(*number)
+	return &n
 }
 
 // VolumeOf is a variant's volume: the source's, or one read from its
@@ -114,7 +124,7 @@ func Label(number *float64, volume, name string) string {
 
 // GroupVariants groups variants into canonical chapters by number; each
 // variant without a number is a chapter of its own. Groups come in number
-// order, extras last.
+// order, extras last, those in their sources' list order.
 func GroupVariants(vs []Variant) []Group {
 	byNumber := map[float64]*Group{}
 	var groups []*Group
@@ -136,7 +146,7 @@ func GroupVariants(vs []Variant) []Group {
 	slices.SortStableFunc(groups, func(a, b *Group) int {
 		switch {
 		case a.Number == nil && b.Number == nil:
-			return strings.Compare(a.ExtraKey, b.ExtraKey)
+			return cmp.Or(cmp.Compare(a.Variants[0].Position, b.Variants[0].Position), strings.Compare(a.ExtraKey, b.ExtraKey))
 		case a.Number == nil:
 			return 1
 		case b.Number == nil:

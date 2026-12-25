@@ -226,12 +226,13 @@ func (q *Queries) DeleteGhostChapters(ctx context.Context, arg DeleteGhostChapte
 
 const extraCopies = `-- name: ExtraCopies :many
 SELECT source_chapters.chapter_id, source_chapters.source_series_id, source_chapters.name,
-       source_chapters.volume, source_chapters.present
+       source_chapters.volume, source_chapters.number, source_chapters.present,
+       source_chapters.last_seen_at, source_chapters.uploaded_at
 FROM source_chapters
 JOIN source_series ON source_series.id = source_chapters.source_series_id
 JOIN chapters ON chapters.id = source_chapters.chapter_id
 WHERE chapters.work_id = $1 AND chapters.number IS NULL AND source_series.state = 'attached'
-ORDER BY chapters.created_at, chapters.id
+ORDER BY source_chapters.position, chapters.created_at, chapters.id
 `
 
 type ExtraCopiesRow struct {
@@ -239,11 +240,14 @@ type ExtraCopiesRow struct {
 	SourceSeriesID uuid.UUID
 	Name           string
 	Volume         string
+	Number         *float64
 	Present        bool
+	LastSeenAt     time.Time
+	UploadedAt     *time.Time
 }
 
 // Every copy the work's attached series have or had of its unnumbered
-// chapters, listed or not.
+// chapters, listed or not, in their sources' list order.
 func (q *Queries) ExtraCopies(ctx context.Context, workID uuid.UUID) ([]ExtraCopiesRow, error) {
 	rows, err := q.db.Query(ctx, extraCopies, workID)
 	if err != nil {
@@ -258,7 +262,10 @@ func (q *Queries) ExtraCopies(ctx context.Context, workID uuid.UUID) ([]ExtraCop
 			&i.SourceSeriesID,
 			&i.Name,
 			&i.Volume,
+			&i.Number,
 			&i.Present,
+			&i.LastSeenAt,
+			&i.UploadedAt,
 		); err != nil {
 			return nil, err
 		}

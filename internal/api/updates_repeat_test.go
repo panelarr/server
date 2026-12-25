@@ -3,20 +3,35 @@
 package api
 
 import (
+	"context"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 	"github.com/panelarr/source-api/sdk/plugintest"
 
 	"github.com/panelarr/server/internal/api/apigen"
 )
 
-// A source listing a chapter the work already has isn't news: neither the
-// updates feed nor last_updated_at (the "Recently updated" order) moves.
-func TestUpdatesIgnoreChaptersTheWorkHas(t *testing.T) {
-	t.Parallel()
+// updatesFixture is a followed work on two fake sources, both checked once.
+type updatesFixture struct {
+	libraryFixture
+	id      string
+	en, de  *plugintest.Series
+	refresh func()
+}
+
+type updatesState struct {
+	feed     []apigen.UpdateItem
+	updated  time.Time
+	chapters []apigen.UnifiedChapter
+}
+
+func newUpdatesFixture(t *testing.T) updatesFixture {
+	t.Helper()
 	f := newLibraryFixture(t)
 	user := f.user
 	id := call[apigen.LibraryEntry](user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201).Work.Id.String()
@@ -41,71 +56,93 @@ func TestUpdatesIgnoreChaptersTheWorkHas(t *testing.T) {
 		}
 	}
 	en, de := f.plugin.Sources[0].Series[0], f.plugin.Sources[1].Series[0]
-	list := func(s *plugintest.Series, key, name string, number float64) {
-		c := &sourcev1.Chapter{Key: key, Name: name}
-		if number > 0 {
-			c.Number = &number
-		}
-		s.Chapters = append([]*plugintest.Chapter{{Pages: 2, Chapter: c}}, s.Chapters...)
-	}
-	type state struct {
-		feed     []apigen.UpdateItem
-		updated  time.Time
-		chapters []apigen.UnifiedChapter
-	}
-	now := func() state {
-		t.Helper()
-		s := state{
-			feed:     call[apigen.UpdatesPage](user, http.MethodGet, "/api/v1/me/updates", nil, 200).Items,
-			chapters: call[apigen.ChapterList](user, http.MethodGet, "/api/v1/works/"+id+"/chapters", nil, 200).Chapters,
-		}
-		if at := call[apigen.LibraryPage](user, http.MethodGet, "/api/v1/library", nil, 200).Entries[0].LastUpdatedAt; at != nil {
-			s.updated = *at
-		}
-		return s
-	}
-	unchanged := func(what string, before state) {
-		t.Helper()
-		after := now()
-		if len(after.feed) != len(before.feed) || !after.updated.Equal(before.updated) {
-			t.Fatalf("%s: feed %d -> %d, last updated %v -> %v", what, len(before.feed), len(after.feed), before.updated, after.updated)
-		}
-	}
-	news := func(what string, before state) state {
-		t.Helper()
-		after := now()
-		if len(after.feed) != len(before.feed)+1 || !after.updated.After(before.updated) {
-			t.Fatalf("%s: feed %d -> %d, last updated %v -> %v", what, len(before.feed), len(after.feed), before.updated, after.updated)
-		}
-		return after
-	}
 	// The first checks of both series.
 	refresh()
+	return updatesFixture{libraryFixture: f, id: id, en: en, de: de, refresh: refresh}
+}
+
+// list adds a chapter to the top of a source's list.
+func (f updatesFixture) list(s *plugintest.Series, key, name string, number float64) {
+	c := &sourcev1.Chapter{Key: key, Name: name}
+	if number > 0 {
+		c.Number = &number
+	}
+	s.Chapters = append([]*plugintest.Chapter{{Pages: 2, Chapter: c}}, s.Chapters...)
+}
+
+func (f updatesFixture) state(t *testing.T) updatesState {
+	t.Helper()
+	s := updatesState{
+		feed:     call[apigen.UpdatesPage](f.user, http.MethodGet, "/api/v1/me/updates", nil, 200).Items,
+		chapters: call[apigen.ChapterList](f.user, http.MethodGet, "/api/v1/works/"+f.id+"/chapters", nil, 200).Chapters,
+	}
+	if at := call[apigen.LibraryPage](f.user, http.MethodGet, "/api/v1/library", nil, 200).Entries[0].LastUpdatedAt; at != nil {
+		s.updated = *at
+	}
+	return s
+}
+
+func (f updatesFixture) unchanged(t *testing.T, what string, before updatesState) {
+	t.Helper()
+	after := f.state(t)
+	if len(after.feed) != len(before.feed) || !after.updated.Equal(before.updated) {
+		t.Fatalf("%s: feed %d -> %d, last updated %v -> %v", what, len(before.feed), len(after.feed), before.updated, after.updated)
+	}
+}
+
+// news checks that one unread chapter arrived since before.
+func (f updatesFixture) news(t *testing.T, what string, before updatesState) updatesState {
+	t.Helper()
+	after := f.state(t)
+	if len(after.feed) != len(before.feed)+1 || !after.updated.After(before.updated) || after.feed[0].Read {
+		t.Fatalf("%s: feed %d -> %d, last updated %v -> %v", what, len(before.feed), len(after.feed), before.updated, after.updated)
+	}
+	return after
+}
+
+func (f updatesFixture) read(t *testing.T, chapter uuid.UUID) {
+	t.Helper()
+	call[apigen.ChapterProgress](f.user, http.MethodPut, "/api/v1/chapters/"+chapter.String()+"/progress", map[string]int{"page": 2, "pages": 2}, 200)
+}
+
+func (f updatesFixture) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	if _, err := f.h.st.Pool.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A source listing a chapter the work already has isn't news: neither the
+// updates feed nor last_updated_at (the "Recently updated" order) moves.
+func TestUpdatesIgnoreChaptersTheWorkHas(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	en, de, refresh := f.en, f.de, f.refresh
 
 	// New chapters are news, numbered or not.
-	s := now()
-	list(en, "/series/1/4", "Chapter 4", 4)
+	s := f.state(t)
+	f.list(en, "/series/1/4", "Chapter 4", 4)
 	refresh()
-	s = news("a new chapter", s)
-	list(en, "/series/1/beach", "Vol. 1 Beach Special", 0)
+	s = f.news(t, "a new chapter", s)
+	f.list(en, "/series/1/beach", "Vol. 1 Beach Special", 0)
 	refresh()
-	s = news("a new special", s)
+	s = f.news(t, "a new special", s)
 	special := s.feed[0].ChapterId
-	call[apigen.ChapterProgress](user, http.MethodPut, "/api/v1/chapters/"+special.String()+"/progress", map[string]int{"page": 2, "pages": 2}, 200)
+	f.read(t, special)
 
 	// The other source catches up with both.
-	list(de, "/series/1/4", "Chapter 4", 4)
-	list(de, "/series/1/beach", "Beach Special [Group]", 0)
+	f.list(de, "/series/1/4", "Chapter 4", 4)
+	f.list(de, "/series/1/beach", "Beach Special [Group]", 0)
 	refresh()
-	unchanged("the second source's copies", s)
+	f.unchanged(t, "the second source's copies", s)
 
 	// A source moves its chapters to new keys: the same chapters, still read.
-	s = now()
+	s = f.state(t)
 	en.Chapters[0].Chapter.Key = "/series/1/beach-moved"
 	en.Chapters[1].Chapter.Key = "/series/1/4-moved"
 	refresh()
-	unchanged("new keys", s)
-	after := now()
+	f.unchanged(t, "new keys", s)
+	after := f.state(t)
 	if len(after.chapters) != len(s.chapters) {
 		t.Fatalf("new keys: %d -> %d chapters", len(s.chapters), len(after.chapters))
 	}
@@ -119,7 +156,140 @@ func TestUpdatesIgnoreChaptersTheWorkHas(t *testing.T) {
 	}
 
 	// The same name listed next to the one already there is another chapter.
-	list(en, "/series/1/beach-2", "Beach Special", 0)
+	f.list(en, "/series/1/beach-2", "Beach Special", 0)
 	refresh()
-	news("a second special of that name", after)
+	f.news(t, "a second special of that name", after)
+}
+
+// A special that went long ago, or one with another number, isn't the one a
+// source lists now: the new one is news, and unread.
+func TestUpdatesAnnounceOtherSpecials(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	s := f.state(t)
+	f.list(f.en, "/series/1/notice", "Notice", 0)
+	f.refresh()
+	s = f.news(t, "a notice", s)
+	f.read(t, s.feed[0].ChapterId)
+	old := s.feed[0].ChapterId
+
+	// Removed, and another one listed more than a week later.
+	f.en.Chapters = f.en.Chapters[1:]
+	f.refresh()
+	f.exec(t, "UPDATE source_chapters SET last_seen_at = now() - interval '8 days' WHERE key = $1", "/series/1/notice")
+	s = f.state(t)
+	f.list(f.en, "/series/1/notice-2", "Notice", 0)
+	f.refresh()
+	s = f.news(t, "a later notice", s)
+	if s.feed[0].ChapterId == old {
+		t.Fatal("the later notice took over the old one")
+	}
+
+	f.list(f.en, "/series/1/special-5", "Special", 5)
+	f.refresh()
+	s = f.news(t, "special 5", s)
+	five := s.feed[0].ChapterId
+	f.read(t, five)
+	f.en.Chapters = f.en.Chapters[1:]
+	f.list(f.en, "/series/1/special-6", "Special", 6)
+	f.refresh()
+	// Special 5 leaves the feed with its chapter, so the count stays.
+	if u := f.state(t).feed[0]; u.ChapterId == five || u.Read {
+		t.Fatalf("special 6 in place of 5: %+v", u)
+	}
+}
+
+// When one special moves to a new key as a second of its name appears, only
+// one of them keeps the chapter; the other is news.
+func TestUpdatesMovedSpecialNextToAnother(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	f.list(f.en, "/series/1/extra", "Extra", 0)
+	f.refresh()
+	s := f.state(t)
+	f.en.Chapters[0].Chapter.Key = "/series/1/extra-moved"
+	f.list(f.en, "/series/1/extra-2", "Extra", 0)
+	f.refresh()
+	after := f.news(t, "a second extra", s)
+	if len(after.chapters) != len(s.chapters)+1 {
+		t.Fatalf("%d -> %d chapters", len(s.chapters), len(after.chapters))
+	}
+}
+
+// Specials of one name that change keys together keep their own chapters.
+func TestUpdatesMovedSpecialsKeepTheirPlaces(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	for _, key := range []string{"a", "b", "c", "d", "e"} {
+		f.list(f.en, "/series/1/extra-"+key, "Extra", 0)
+	}
+	f.refresh()
+	// The chapter at each place of the list.
+	places := func() map[int]uuid.UUID {
+		t.Helper()
+		rows, err := f.h.st.Pool.Query(context.Background(), "SELECT position, chapter_id FROM source_chapters WHERE present AND name = 'Extra'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[int]uuid.UUID{}
+		for rows.Next() {
+			var at int
+			var id uuid.UUID
+			if err := rows.Scan(&at, &id); err != nil {
+				t.Fatal(err)
+			}
+			out[at] = id
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := places()
+	for _, c := range f.en.Chapters[:5] {
+		c.Chapter.Key += "-moved"
+	}
+	f.refresh()
+	if after := places(); len(before) != 5 || !maps.Equal(before, after) {
+		t.Fatalf("chapters changed places: %v -> %v", before, after)
+	}
+}
+
+// Both sources' copies of a new special, stored before the work's chapters
+// are rebuilt, make one piece of news.
+func TestUpdatesSpecialOnBothSourcesAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	s := f.state(t)
+	f.exec(t, `INSERT INTO source_chapters (source_series_id, key, name, announce)
+		SELECT id, 'both', 'Beach Special', true FROM source_series WHERE work_id = $1 AND state = 'attached'`, f.id)
+	if _, err := f.h.chs.Unify(context.Background(), uuid.MustParse(f.id)); err != nil {
+		t.Fatal(err)
+	}
+	after := f.news(t, "one special on two sources", s)
+	if len(after.chapters) != len(s.chapters)+2 {
+		t.Fatalf("%d -> %d chapters", len(s.chapters), len(after.chapters))
+	}
+}
+
+// A detached series' specials don't count as ones the work has.
+func TestUpdatesDetachedSeriesSpecials(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	s := f.state(t)
+	f.list(f.en, "/series/1/beach", "Beach Special", 0)
+	f.refresh()
+	s = f.news(t, "a new special", s)
+	old := s.feed[0].ChapterId
+	// Read, so the chapter outlives its series.
+	f.read(t, old)
+	f.exec(t, `UPDATE source_series SET state = 'rejected' WHERE id IN
+		(SELECT source_series_id FROM source_chapters WHERE key = '/series/1/beach')`)
+	f.list(f.de, "/series/1/beach", "Beach Special", 0)
+	f.refresh()
+	after := f.state(t)
+	if u := after.feed[0]; u.ChapterId == old || u.Read {
+		t.Fatalf("the other source's special isn't news: %+v", u)
+	}
 }

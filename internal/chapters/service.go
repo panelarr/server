@@ -315,14 +315,42 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 				byExtra[c.ExtraKey] = c
 			}
 		}
+		copies, err := q.ExtraCopies(ctx, workID)
+		if err != nil {
+			return err
+		}
+		known := make([]extraCopy, len(copies))
+		for i, c := range copies {
+			known[i] = extraCopy{
+				chapterID: c.ChapterID.UUID, seriesID: c.SourceSeriesID,
+				name: extraNameOf(c.Volume, c.Name), present: c.Present,
+			}
+		}
+		groups := GroupVariants(vs)
+		// Unnumbered chapters that a listed copy still stands for.
+		current := map[uuid.UUID]bool{}
+		for _, g := range groups {
+			if c, ok := byExtra[g.ExtraKey]; ok && g.Number == nil {
+				current[c.ID] = true
+			}
+		}
 		kept := map[uuid.UUID]bool{}
-		for _, g := range GroupVariants(vs) {
+		for _, g := range groups {
 			var cur db.Chapter
 			var ok bool
 			if g.Number != nil {
 				cur, ok = byNumber[*g.Number]
-			} else {
-				cur, ok = byExtra[g.ExtraKey]
+			} else if cur, ok = byExtra[g.ExtraKey]; !ok {
+				// A copy under a new key of a chapter the series had:
+				// keep the chapter, with everyone's progress on it.
+				if id, moved := movedExtra(known, g.Variants[0], current); moved {
+					i := slices.IndexFunc(existing, func(c db.Chapter) bool { return c.ID == id })
+					cur, ok = existing[i], true
+					current[id] = true
+					if err := q.SetChapterExtraKey(ctx, db.SetChapterExtraKeyParams{ID: id, ExtraKey: g.ExtraKey}); err != nil {
+						return err
+					}
+				}
 			}
 			var pinned *uuid.UUID
 			if ok && cur.PinnedVariantID.Valid {
@@ -331,10 +359,17 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 			choice := Choose(g, pinned, langs)
 			preferred := uuid.NullUUID{UUID: choice.Variant.ID, Valid: true}
 			if !ok {
+				announce := slices.ContainsFunc(g.Variants, func(v Variant) bool { return v.Announce })
+				if g.Number == nil {
+					v := g.Variants[0]
+					announce = announce && !knownExtra(known, v)
+					// The chapter isn't made yet: the copy's ID stands in for it.
+					known = append(known, extraCopy{chapterID: v.ID, seriesID: v.SeriesID, name: extraNameOf(v.Volume, v.Name), present: true})
+				}
 				cur, err = q.InsertChapter(ctx, db.InsertChapterParams{
 					WorkID: workID, Number: g.Number, ExtraKey: g.ExtraKey, Volume: g.Volume(),
 					Title: choice.Variant.Name, PreferredVariantID: preferred, Reason: choice.Reason,
-					Announce: slices.ContainsFunc(g.Variants, func(v Variant) bool { return v.Announce }),
+					Announce: announce,
 				})
 				if err != nil {
 					return err

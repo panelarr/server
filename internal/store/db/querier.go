@@ -103,6 +103,9 @@ type Querier interface {
 	// Candidates of a source are replaced on every matching run.
 	DropCandidates(ctx context.Context, arg DropCandidatesParams) error
 	ExtendTaskLease(ctx context.Context, arg ExtendTaskLeaseParams) error
+	// Every copy the work's attached series have or had of its unnumbered
+	// chapters, listed or not.
+	ExtraCopies(ctx context.Context, workID uuid.UUID) ([]ExtraCopiesRow, error)
 	FailInterruptedJobRuns(ctx context.Context) (int64, error)
 	// Imports whose task ended without finishing them (an admin cancelled it,
 	// or it ran out of attempts) stop counting as running.
@@ -283,6 +286,8 @@ type Querier interface {
 	RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error)
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
 	SetAutoDownload(ctx context.Context, arg SetAutoDownloadParams) (int64, error)
+	// An unnumbered chapter now stands for another copy.
+	SetChapterExtraKey(ctx context.Context, arg SetChapterExtraKeyParams) error
 	SetChapterPin(ctx context.Context, arg SetChapterPinParams) error
 	SetDefaultStorage(ctx context.Context, id string) (int64, error)
 	// A series resolved by hand, or skipped: not once it was applied, nor

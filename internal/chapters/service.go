@@ -195,18 +195,12 @@ func (s *Service) handleUpdateSeries(ctx context.Context, t *queue.Task) (any, e
 		if serr := s.st.SetSeriesChecked(ctx, db.SetSeriesCheckedParams{ID: se.ID, CheckError: errorText(err)}); serr != nil {
 			return nil, serr
 		}
-		var pe *plugin.Error
-		switch {
-		case errors.Is(err, plugins.ErrNotFound):
+		if errors.Is(err, plugins.ErrNotFound) {
 			// The source is off or no longer listed: nothing to check
 			// until it's back (its chapters stay as they were).
 			return map[string]string{"skipped": "source unavailable"}, nil
-		case errors.As(err, &pe) && pe.Code == plugin.CodeResourceExhausted:
-			return nil, &queue.RetryAfterError{Err: err, After: pe.RetryAfter}
-		case errors.As(err, &pe) && pe.Code == plugin.CodeNotFound:
-			return nil, queue.Permanent(err) // the series is gone from the site
 		}
-		return nil, err
+		return nil, plugins.TaskError(err)
 	}
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		// Writes to a work's chapters take the work's lock first, so they

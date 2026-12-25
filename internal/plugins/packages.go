@@ -231,21 +231,14 @@ func (h *Host) handlePackage(ctx context.Context, t *queue.Task) (any, error) {
 	if err != nil {
 		// The task's error keeps the plugin's reason (e.g.
 		// STORE_FETCH_FAILED: …) for clients to tell failures apart.
+		// An unknown package, a bad signature or a broken store fails at
+		// once; a store that couldn't be reached is tried again.
 		msg := errorMessage(err)
 		var pe *plugin.Error
-		if errors.As(err, &pe) {
-			if pe.Reason != "" {
-				msg = string(pe.Reason) + ": " + msg
-			}
-			switch pe.Code {
-			case plugin.CodeNotFound, plugin.CodeInvalidArgument, plugin.CodeFailedPrecondition, plugin.CodeUnimplemented:
-				// Unknown package, bad signature or checksum, a broken
-				// store: trying again won't help. A store that couldn't
-				// be reached (unavailable) is tried again.
-				return nil, queue.Permanent(errors.New(msg))
-			}
+		if errors.As(err, &pe) && pe.Reason != "" {
+			msg = string(pe.Reason) + ": " + msg
 		}
-		return nil, errors.New(msg)
+		return nil, TaskError(&reportedError{msg: msg, err: err})
 	}
 	h.log.InfoContext(ctx, "package changed", "component", "audit", "action", p.Action, "plugin", p.PluginID, "package", p.PackageID,
 		"version", pkg.GetInstalledVersion())

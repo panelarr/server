@@ -263,9 +263,6 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 			if pe.Reason != "" {
 				msg = string(pe.Reason) + ": " + pe.Message
 			}
-			if pe.Code == plugin.CodeResourceExhausted {
-				err = &queue.RetryAfterError{Err: err, After: pe.RetryAfter}
-			}
 		}
 		if serr := s.st.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
 			WorkID: p.WorkID, SourceID: src.ID, Status: MatchFailed, Message: msg, Queries: nonNil(queries),
@@ -273,7 +270,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 			return nil, serr
 		}
 		s.notify(ctx, p.WorkID)
-		return nil, err
+		return nil, plugins.TaskError(err)
 	}
 	for i, q := range titles {
 		if i >= cfg.MaxQueries {

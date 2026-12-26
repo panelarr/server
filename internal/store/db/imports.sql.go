@@ -1501,11 +1501,12 @@ func (q *Queries) PendingImportItems(ctx context.Context, arg PendingImportItems
 }
 
 const pendingImportItemsOfImport = `-- name: PendingImportItemsOfImport :many
-SELECT idx, pending_until FROM import_items WHERE import_id = $1 AND pending > 0 AND list IS NULL ORDER BY idx
+SELECT idx, work_id, pending_until FROM import_items WHERE import_id = $1 AND pending > 0 AND list IS NULL ORDER BY idx
 `
 
 type PendingImportItemsOfImportRow struct {
 	Idx          int32
+	WorkID       uuid.NullUUID
 	PendingUntil *time.Time
 }
 
@@ -1520,7 +1521,7 @@ func (q *Queries) PendingImportItemsOfImport(ctx context.Context, importID uuid.
 	items := []PendingImportItemsOfImportRow{}
 	for rows.Next() {
 		var i PendingImportItemsOfImportRow
-		if err := rows.Scan(&i.Idx, &i.PendingUntil); err != nil {
+		if err := rows.Scan(&i.Idx, &i.WorkID, &i.PendingUntil); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

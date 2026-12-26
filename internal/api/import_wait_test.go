@@ -103,6 +103,20 @@ func TestImportReadingOutwaitsDownloads(t *testing.T) {
 	f := newImportFixture(t, true)
 	hold(t, f.h, true, library.KindMatchWork, chapters.KindUpdateSeries)
 	imp := appliedBackup(t, f, readChapter(1001, "/series/1", "The Lantern Keeper", 1))
+	// A look leaves a series alone while its work waits its turn: it ends
+	// although someone else holds the series' row.
+	tx, err := f.h.st.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background()) //nolint:errcheck // ends the lock
+	if _, err := tx.Exec(context.Background(), `SELECT FROM import_items WHERE import_id = $1 FOR UPDATE`, imp); err != nil {
+		t.Fatal(err)
+	}
+	retryPending(t, f.h)
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	// Days of waiting: a deadline would be long past, and more looks were
 	// taken than a task usually gets.
 	for range 2 {
@@ -259,7 +273,22 @@ func TestAskingBringsImportedWorkForward(t *testing.T) {
 		t.Fatal("imported works aren't waiting behind downloads")
 	}
 
+	// Matching that sits out a retry's wait starts when asked for; the other
+	// work's goes on waiting.
+	exec(t, f.h, `UPDATE tasks SET run_after = now() + interval '1 hour' WHERE kind = $1`, library.KindMatchWork)
+	delayed := func(work string) (d bool) {
+		t.Helper()
+		if err := f.h.st.Pool.QueryRow(context.Background(), `SELECT run_after > now() FROM tasks
+			WHERE kind = $1 AND payload->>'work_id' = $2`, library.KindMatchWork, work).Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
 	r := call[apigen.RefreshQueued](f.user, http.MethodPost, "/api/v1/works/"+asked+"/refresh", nil, 202)
+	if delayed(asked) || !delayed(added) {
+		t.Fatalf("after asking, still delayed: asked %v, another %v", delayed(asked), delayed(added))
+	}
 	if r.Queued != 0 || r.Matching == nil || !*r.Matching {
 		t.Fatalf("answer %+v", r)
 	}

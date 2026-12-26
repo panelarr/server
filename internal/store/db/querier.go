@@ -40,7 +40,9 @@ type Querier interface {
 	// A work's chapters by the keys of one attached series' chapters.
 	ChaptersBySourceKey(ctx context.Context, arg ChaptersBySourceKeyParams) ([]ChaptersBySourceKeyRow, error)
 	// Due tasks of the given kinds, best first, locked for this transaction;
-	// the caller picks the ones its limits allow and marks them running.
+	// the caller picks the ones its limits allow and marks them running. Keys
+	// at their limit are left out here: their waiting tasks, however many,
+	// must not fill the batch and hide everyone else's.
 	ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams) ([]Task, error)
 	ClearDefaultStorage(ctx context.Context) error
 	ClearHistory(ctx context.Context, userID uuid.UUID) error
@@ -178,8 +180,9 @@ type Querier interface {
 	HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error)
 	// A person asked for this work: raises what still has to happen before it
 	// has chapters (matching it, and the first check of a series) to the
-	// priority of a person's own request, 10 and 15. It only raises, queues
-	// nothing and returns the kinds of the live tasks. A running match passes
+	// priority of a person's own request, 10 and 15, and ends the wait of one
+	// that sits out a retry. It queues nothing and returns the kinds of the
+	// live tasks. A running match passes
 	// the new priority on to what it queues. A check is a first one when the
 	// attach that queued it said so: a later, scheduled check of a series that
 	// was never listed isn't.

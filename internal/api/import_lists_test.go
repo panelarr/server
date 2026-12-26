@@ -179,9 +179,10 @@ func TestImportListThroughSmallCalls(t *testing.T) {
 	if b := bookmarksOf(t, f.h, f.userID, "e1"); len(b) != 1 || !b[2].Equal(readSecond) {
 		t.Fatalf("bookmarks %+v", b)
 	}
-	// read_through 10.5 waits: no source has the work's chapters.
+	// Matching finds chapters 1 to 3; the rest of read_through 10.5 waits.
+	waitQuiet(t, f.h)
 	items = importItems(t, c, draft.Id, "")
-	if it := items[2]; !deref(it.Added) || it.HighestChapter != nil || !strings.Contains(deref(it.Message), "read up to 10.5") {
+	if it := items[2]; !deref(it.Added) || it.Placed != 3 || deref(it.HighestChapter) != 3 || !strings.Contains(deref(it.Message), "read up to 10.5") {
 		t.Fatalf("read_through %+v", it)
 	}
 	if it := items[0]; !deref(it.Added) || deref(it.HighestChapter) < 3 || it.Message != nil {

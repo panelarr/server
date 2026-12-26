@@ -374,11 +374,11 @@ The format is complete, so it doesn't change when later versions use more of it.
 |---|---|
 | `ref`, `title` | Required. `ref` is the caller's own ID for the item |
 | `alt_titles`, `authors` | Matching, with the title |
-| `entry_id` | The catalogue entry, already chosen: taken without matching the title |
+| `entry_id` | The catalogue entry, already chosen: taken without looking at anything else |
 | `added_at` | The date of a new library entry |
 | `chapters` | Read marks, pages, times and bookmarks, placed by chapter number |
 | `read_through`, `last_read_at` | Read marks for every numbered chapter up to a number, and when it was last read: see [Reading of a list](#reading-of-a-list) |
-| `year`, `type`, `external_ids` | **Kept, not used for matching yet** |
+| `external_ids`, `year`, `type` | Matching, see [Matching a list](#matching-a-list) |
 | `categories` | **Kept, not applied yet**, as for backups |
 
 Nothing is ignored silently. The import's `summary.not_used_yet` names each kept field with how many items have it,
@@ -492,7 +492,8 @@ correct it and send it again, and a partly imported file would be hard to notice
 names match with their letter case, and `null` is refused. A byte order mark at the start is accepted.
 
 A chapter with `read_at` but no `read`, `page` or `bookmark` makes its item `invalid`, and so does a number listed twice
-among the chapters an item keeps: either would lose part of what was sent.
+with different data among the chapters an item keeps: either would lose part of what was sent. A chapter listed twice with
+exactly the same data counts once.
 
 ### Drafts
 
@@ -503,12 +504,104 @@ among the chapters an item keeps: either would lose part of what was sent.
   started while a batch is being added starts after it, with the whole batch; a batch after that is refused.
 - **An interrupted preview goes on.** A backup can be uploaded again; a draft's items can't. So the preview of a list
   that was cancelled or failed can be started again, and matches what is left. Until then no entry can be chosen for
-  its items (`409`, `import_preview_unfinished`), since a choice after a cancel applies at once. Skipping works.
+  its items (`409`, `import_preview_unfinished`), since a choice after a cancel applies at once. Items that aren't matched
+  yet can't be skipped either; the others can.
 
-### Matching
+### Matching a list
+
+A wrong automatic match puts somebody's reading on the wrong work, and nobody notices among a thousand titles. A needless
+question costs one click, or one line of an assistant's answer. So an item is matched by itself only when nothing the list
+says speaks against it. **Every doubt ends in `needs_choice`, never in the likeliest guess.** A backup is still matched
+as [described above](#the-preview-internalimporter); these rules are for lists only.
+
+**The order.** The first step that finds something decides; a doubt in it isn't settled by a later, weaker step.
+
+| Step | The item is clear when |
+|---|---|
+| 1. The chosen `entry_id` | The entry exists and the user may see it. Nothing else is compared |
+| 2. `external_ids` | Every ID that leads somewhere leads to the same entry, that entry's title fits, and nothing [speaks against it](#what-speaks-against-an-entry) |
+| 3. Title and author | Exactly one entry has one of the item's titles and shares an author, as for backups, and nothing speaks against it |
+| 4. Title, year and type | Exactly one entry has one of the item's titles at all, its year is the same or one off, its type is the same, and nothing speaks against it |
+
+Without any of these, the item is `needs_choice` with up to five candidates, or `not_found` without one. Step 4 counts every
+entry with the title, also those with another year or type: with two works of one name, a person decides.
+
+**What "the title fits" means.** One of the item's titles (`title` or `alt_titles`) equals one of the entry's titles in any
+language. Letter case, accents, punctuation and spaces don't count. Words do: *Night Garden* doesn't fit
+*Night Garden: Dawn* or *Night Garden 2*, since a sequel or a spin-off is what a wrong ID typically leads to. A misspelled title
+therefore needs a choice, with the ID's entry as the first candidate. In steps 3 and 4 the spaces count too, as they do for
+backups.
+
+**When an ID is trusted.** Never by itself: assistants mix up IDs, and an ID of an animated series often is a valid ID of some
+other manga. It needs a title that fits. The metadata service answers for an ID: it follows entries that were merged, and asks
+a provider that can look up other sites' IDs when it doesn't know one.
+
+| The ID | What happens |
+|---|---|
+| Leads to an entry | See step 2 |
+| Is unknown to the catalogue | Counts neither for nor against: steps 3 and 4 go on. The message says so when they find nothing |
+| Can't be checked: the provider doesn't answer, or the item has more than five IDs to ask for | As unknown, but step 4 isn't enough then. The message says that matching again later may help |
+| Leads to an entry the catalogue has marked as removed | As unknown |
+
+#### What speaks against an entry
+
+| Doubt | Steps |
+|---|---|
+| Two IDs lead to different entries | 2 |
+| The ID's entry has a title that doesn't fit | 2 |
+| The entry has another ID at a site the item gives an ID for. This also catches a wrong ID that the catalogue doesn't know | 2, 3, 4 |
+| The item's `type` and the entry's are different kinds of work: a novel and a comic, for example. They often share the title and the author. *Manga* against *manhwa* or *webtoon* is no doubt here, as lists use these loosely, but isn't "the same type" in step 4 | 2, 3, 4 |
+| No author is shared **and** the years are more than one apart, where both are known. One alone is no doubt: names are romanized in several ways, and sites count years differently | 2 |
+| No author is shared, where both are known | 4 |
+
+**What happens on each kind of doubt.** The item is `needs_choice`, its `message` names the doubt, and the candidates are the
+entries of the IDs first, then those found by title. Candidates say their year, their type and whether the work is in the
+user's library already.
+
+- **Above the user's content rating limit.** A clear work is `not_allowed`, as for backups. In a doubt, such an entry is left
+  out of the candidates and isn't mentioned; when no other is left, the item is `not_found`. It still counts as an entry with the
+  title: leaving it out would make the other one look like the only one.
+- **Duplicate entries.** Two identical entries make steps 3 and 4 unclear, so a catalogue with many duplicates means many
+  needless choices: merge them first. An ID leads to one of the two, which is enough for step 2.
+- **A chosen entry that is gone**, or above the limit, is never replaced: the item gets the candidates found by title, and a message.
+- **The metadata service doesn't answer.** The preview stops at that item and is tried again; nothing is decided from half
+  an answer.
+
+**Matching again.** `POST /me/imports/{id}/rematch` matches a list's `not_found` items once more, or its `needs_choice` ones
+(`{"outcomes": ["needs_choice"]}`), for example after duplicates were merged or a provider is back. Chosen, skipped and applied
+items stay as they are. The import goes back to `previewing`, then `preview`; applying it again goes on with what is new.
+
+**Many choices at once.** `POST /me/imports/{id}/items/resolve` takes up to 100 choices and answers for each: `resolved`,
+`skipped`, or `refused` with a code and a message. One bad choice doesn't stop the others. Sending the same choices again
+answers the same and changes nothing.
 
 An item names no source. When its work is clear it is therefore `ready`, never `source_missing`, and no package is
-suggested. A work is clear by the same rule as for backups (one entry with the exact title and a shared author), so
-titles without authors need a choice. The catalogue is searched with the first 500 bytes of a
-title and compared with all of it. A chosen `entry_id` that is gone, or above the user's content rating limit, is
-never replaced by a guess: the item gets the candidates found by title, and a message.
+suggested. The catalogue is searched with the first 500 bytes of a title and compared with all of it.
+
+#### What a preview asks of the metadata service
+
+Items are matched one after another, so an import has one call in flight at any time, and at most two previews run at once
+on a server. There is no pause between items: the next call waits for the last one's answer, so a slow service is asked less.
+
+| Item | Calls |
+|---|---|
+| IDs that lead to one entry that fits | 1 lookup: the other IDs are compared with what the entry lists |
+| Title and author, or title, year and type | 1 search (at most 3, when alternative titles are needed) and one read for each of the first hits, at most 5; at most 3 more reads for entries further down with the same title |
+| IDs nobody knows | 1 lookup each, at most 5, then as above |
+
+So an item costs 16 calls at the very most, and one with a good ID costs one. An ID the catalogue doesn't know may cost the
+metadata service a request to a provider, at that provider's own rate limit: thousands of unknown IDs can take hours,
+one at a time. After three failures in a row for one site, the rest of that preview doesn't ask for its IDs any more.
+
+**Measured** with the real metadata service and PostgreSQL on one busy 10-core machine, a made-up catalogue of 150,000 works
+with 600,000 titles, and somebody else searching four times a second all the while:
+
+| List | Preview | The other's searches, median / 95th percentile |
+|---|---|---|
+| 5,000 items, 60% with IDs, 40% with title and author | 2 min 39 s | 22 / 70 ms; before it 66 / 144 ms, when the machine was busier |
+| 600 items with IDs | 14 s | 95 / 186 ms; before it 147 / 638 ms |
+| 600 items with title and author | 1 min 37 s | 61 / 114 ms; before it 79 / 652 ms |
+| 300 items with two alternative titles each | 1 min 32 s | 70 / 193 ms; before it 64 / 153 ms |
+
+The searches varied more with what else the machine did than with the preview. IDs that a provider has to be asked for
+weren't part of the measurement.

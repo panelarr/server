@@ -261,6 +261,7 @@ type Candidate struct {
 	EntryID      string  `json:"entry_id"`
 	Title        string  `json:"title"`
 	Year         int32   `json:"year,omitempty"`
+	Type         string  `json:"type,omitempty"`
 	Score        float64 `json:"score"`
 	MatchedTitle string  `json:"matched_title,omitempty"`
 	AuthorsMatch *bool   `json:"authors_match,omitempty"`
@@ -652,6 +653,8 @@ type ItemsPage struct {
 	Items []db.ListImportItemsRow
 	// Next is the idx to continue after; -1 on the last page.
 	Next int32
+	// InLibrary has the candidates whose work is in the user's library.
+	InLibrary map[string]bool
 }
 
 // Items lists an import's series by their order in the file, optionally
@@ -676,12 +679,38 @@ func (s *Service) Items(ctx context.Context, userID, id uuid.UUID, outcome, resu
 		out.Items = rows[:limit]
 		out.Next = rows[limit-1].Idx
 	}
+	var entries []string
+	for _, it := range out.Items {
+		var cands []Candidate
+		if err := json.Unmarshal(it.Candidates, &cands); err != nil {
+			return ItemsPage{}, err
+		}
+		for _, c := range cands {
+			entries = append(entries, c.EntryID)
+		}
+	}
+	if len(entries) > 0 {
+		have, err := s.st.LibraryEntriesOf(ctx, db.LibraryEntriesOfParams{UserID: userID, EntryIds: entries})
+		if err != nil {
+			return ItemsPage{}, err
+		}
+		out.InLibrary = make(map[string]bool, len(have))
+		for _, id := range have {
+			out.InLibrary[id] = true
+		}
+	}
 	return out, nil
 }
 
 // UsedSince: a field of a list that summaries of older imports still list
 // as not used, though it is now.
-func UsedSince(field string) bool { return field == "read_through" || field == "last_read_at" }
+func UsedSince(field string) bool {
+	switch field {
+	case "read_through", "last_read_at", "year", "type", "external_ids":
+		return true
+	}
+	return false
+}
 
 // Waiting is the reading of an import that still waits for chapters.
 func (s *Service) Waiting(ctx context.Context, id uuid.UUID) (db.ImportWaitingRow, error) {

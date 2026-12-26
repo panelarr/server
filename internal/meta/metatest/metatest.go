@@ -50,6 +50,10 @@ type Fake struct {
 	legacy bool
 	// delay slows every call down.
 	delay time.Duration
+	// merged maps entries to the ones they were merged into.
+	merged map[string]string
+	// calls counts catalogue calls by name.
+	calls map[string]int
 	// via records which API started each sync: "jobs" or "admin".
 	via []string
 	// pushed are network profiles pushed per provider; unsupported are
@@ -136,8 +140,37 @@ func (f *Fake) AddEntry(e *metav1.Entry) {
 	f.entries = append(f.entries, e)
 }
 
-// SetProviderDown makes RunSync for a provider answer that its plugin
-// can't be reached, as the metadata service does; explicit adds the
+// Merge makes one entry's ID lead to another entry, as after a merge.
+func (f *Fake) Merge(from, into string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.merged == nil {
+		f.merged = map[string]string{}
+	}
+	f.merged[from] = into
+}
+
+// Calls returns how often search, entry and lookup were called since the
+// last time.
+func (f *Fake) Calls() (search, entry, lookup int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.calls
+	f.calls = nil
+	return c["search"], c["entry"], c["lookup"]
+}
+
+func (f *Fake) count(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.calls == nil {
+		f.calls = map[string]int{}
+	}
+	f.calls[call]++
+}
+
+// SetProviderDown makes RunSync and LookupExternal for a provider answer
+// that its plugin can't be reached, as the metadata service does; explicit adds the
 // structured reason (ErrorInfo PROVIDER_UNAVAILABLE with the provider).
 func (f *Fake) SetProviderDown(provider string, explicit bool) {
 	f.mu.Lock()
@@ -147,6 +180,27 @@ func (f *Fake) SetProviderDown(provider string, explicit bool) {
 	}
 	f.providerDown[provider] = true
 	f.explicit = explicit
+}
+
+// SetProvidersUp ends every SetProviderDown.
+func (f *Fake) SetProvidersUp() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.providerDown = nil
+}
+
+// unavailable is the answer for a provider that is down; call with f.mu
+// held.
+func (f *Fake) unavailable(provider string) error {
+	cerr := connect.NewError(connect.CodeUnavailable, errors.New("plugin is not connected"))
+	if f.explicit {
+		if d, err := connect.NewErrorDetail(&errdetails.ErrorInfo{
+			Reason: "PROVIDER_UNAVAILABLE", Domain: "panelarr.meta", Metadata: map[string]string{"provider": provider},
+		}); err == nil {
+			cerr.AddDetail(d)
+		}
+	}
+	return cerr
 }
 
 // FailWith makes catalogue calls (search, browse, entries) answer with an
@@ -352,15 +406,7 @@ func (f *Fake) startSync(provider, kind, via string) (*metav1.SyncRun, error) {
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("no such provider"))
 	}
 	if f.providerDown[provider] {
-		cerr := connect.NewError(connect.CodeUnavailable, errors.New("plugin is not connected"))
-		if f.explicit {
-			if d, err := connect.NewErrorDetail(&errdetails.ErrorInfo{
-				Reason: "PROVIDER_UNAVAILABLE", Domain: "panelarr.meta", Metadata: map[string]string{"provider": provider},
-			}); err == nil {
-				cerr.AddDetail(d)
-			}
-		}
-		return nil, cerr
+		return nil, f.unavailable(provider)
 	}
 	f.syncs = append(f.syncs, &metav1.RunSyncRequest{Provider: provider, Kind: kind})
 	f.via = append(f.via, via)
@@ -467,10 +513,21 @@ func (h *metaHandler) Search(_ context.Context, req *connect.Request[metav1.Sear
 	if len(req.Msg.GetQuery()) > 500 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("query is longer than 500 characters"))
 	}
+	h.f.count("search")
 	entries, noProviders := h.match(req.Msg.GetFilter(), req.Msg.GetQuery())
 	res := &metav1.SearchResponse{NoProviders: noProviders}
+	if n := int(req.Msg.GetPageSize()); n > 0 && len(entries) > n {
+		entries = entries[:n]
+	}
 	for _, e := range entries {
-		res.Hits = append(res.Hits, &metav1.SearchHit{Entry: summary(e), Score: 1, Matched: req.Msg.GetQuery()})
+		// The title that matched, the exact one if there is one.
+		matched := e.GetTitle()
+		for _, t := range e.GetTitles() {
+			if strings.EqualFold(t.GetText(), req.Msg.GetQuery()) {
+				matched = t.GetText()
+			}
+		}
+		res.Hits = append(res.Hits, &metav1.SearchHit{Entry: summary(e), Score: 1, Matched: matched, MatchedField: "title"})
 	}
 	res.TotalSize = int64(len(res.Hits))
 	return connect.NewResponse(res), nil
@@ -493,14 +550,47 @@ func (h *metaHandler) GetEntry(_ context.Context, req *connect.Request[metav1.Ge
 	if err := h.failure(); err != nil {
 		return nil, err
 	}
+	h.f.count("entry")
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
-	for _, e := range h.f.entries {
-		if e.GetId() == req.Msg.GetId() {
-			return connect.NewResponse(&metav1.GetEntryResponse{Entry: e}), nil
-		}
+	if e := h.f.entry(req.Msg.GetId()); e != nil {
+		return connect.NewResponse(&metav1.GetEntryResponse{Entry: e}), nil
 	}
 	return nil, connect.NewError(connect.CodeNotFound, errors.New("no such entry"))
+}
+
+// entry finds an entry, following a merge; call with f.mu held.
+func (f *Fake) entry(id string) *metav1.Entry {
+	if to, ok := f.merged[id]; ok {
+		id = to
+	}
+	for _, e := range f.entries {
+		if e.GetId() == id {
+			return e
+		}
+	}
+	return nil
+}
+
+func (h *metaHandler) LookupExternal(_ context.Context, req *connect.Request[metav1.LookupExternalRequest]) (*connect.Response[metav1.LookupExternalResponse], error) {
+	if err := h.failure(); err != nil {
+		return nil, err
+	}
+	h.f.count("lookup")
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	provider := req.Msg.GetProvider()
+	for _, e := range h.f.entries {
+		if slices.ContainsFunc(e.GetExternalIds(), func(x *metadatav1.ExternalId) bool {
+			return x.GetProvider() == provider && x.GetId() == req.Msg.GetExternalId()
+		}) {
+			return connect.NewResponse(&metav1.LookupExternalResponse{Entry: h.f.entry(e.GetId())}), nil
+		}
+	}
+	if h.f.providerDown[provider] {
+		return nil, h.f.unavailable(provider)
+	}
+	return nil, connect.NewError(connect.CodeNotFound, errors.New("not found"))
 }
 
 // SetUnsupported marks a provider whose plugin takes no network profiles.

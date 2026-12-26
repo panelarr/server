@@ -863,10 +863,6 @@ SELECT count(*)::int AS items, count(*) FILTER (WHERE outcome = 'pending')::int 
     coalesce(sum((list->'counts'->>'chapters')::int), 0)::int AS chapters,
     coalesce(sum((list->'counts'->>'in_progress')::int), 0)::int AS in_progress,
     coalesce(sum((list->'counts'->>'dated')::int), 0)::int AS dated,
-    count(*) FILTER (WHERE list->'year' IS NOT NULL)::int AS with_year,
-    count(*) FILTER (WHERE list->'type' IS NOT NULL)::int AS with_type,
-    count(*) FILTER (WHERE list->'external_ids' IS NOT NULL)::int AS with_external_ids,
-    count(*) FILTER (WHERE list->'last_read_at' IS NOT NULL)::int AS with_last_read_at,
     count(*) FILTER (WHERE list->'read_through' IS NOT NULL)::int AS with_read_through,
     count(*) FILTER (WHERE cardinality(categories) > 0)::int AS with_categories
 FROM import_items WHERE import_id = $1
@@ -881,15 +877,11 @@ type ImportListTotalsRow struct {
 	Chapters        int32
 	InProgress      int32
 	Dated           int32
-	WithYear        int32
-	WithType        int32
-	WithExternalIds int32
-	WithLastReadAt  int32
 	WithReadThrough int32
 	WithCategories  int32
 }
 
-// What a list holds, and how many items have the fields nothing uses yet.
+// What a list holds.
 func (q *Queries) ImportListTotals(ctx context.Context, importID uuid.UUID) (ImportListTotalsRow, error) {
 	row := q.db.QueryRow(ctx, importListTotals, importID)
 	var i ImportListTotalsRow
@@ -902,10 +894,6 @@ func (q *Queries) ImportListTotals(ctx context.Context, importID uuid.UUID) (Imp
 		&i.Chapters,
 		&i.InProgress,
 		&i.Dated,
-		&i.WithYear,
-		&i.WithType,
-		&i.WithExternalIds,
-		&i.WithLastReadAt,
 		&i.WithReadThrough,
 		&i.WithCategories,
 	)
@@ -1134,6 +1122,37 @@ type InsertImportItemsParams struct {
 	Chapters       []byte
 	ChaptersRead   int32
 	Bookmarks      int32
+}
+
+const libraryEntriesOf = `-- name: LibraryEntriesOf :many
+SELECT w.meta_entry_id FROM library_entries l JOIN works w ON w.id = l.work_id
+WHERE l.user_id = $1 AND w.meta_entry_id = ANY($2::text[])
+`
+
+type LibraryEntriesOfParams struct {
+	UserID   uuid.UUID
+	EntryIds []string
+}
+
+// Which of some catalogue entries have a work in the user's library.
+func (q *Queries) LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, libraryEntriesOf, arg.UserID, arg.EntryIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var meta_entry_id string
+		if err := rows.Scan(&meta_entry_id); err != nil {
+			return nil, err
+		}
+		items = append(items, meta_entry_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listImportItems = `-- name: ListImportItems :many
@@ -1612,6 +1631,25 @@ func (q *Queries) ReadingOrder(ctx context.Context, workID uuid.UUID) ([]Reading
 		return nil, err
 	}
 	return items, nil
+}
+
+const resetImportItems = `-- name: ResetImportItems :execrows
+UPDATE import_items SET outcome = 'pending', message = '', candidates = '[]'
+WHERE import_id = $1 AND result = '' AND outcome = ANY($2::text[])
+`
+
+type ResetImportItemsParams struct {
+	ImportID uuid.UUID
+	Outcomes []string
+}
+
+// A list's items to match again: only those nothing was decided for.
+func (q *Queries) ResetImportItems(ctx context.Context, arg ResetImportItemsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resetImportItems, arg.ImportID, arg.Outcomes)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const runningImport = `-- name: RunningImport :one

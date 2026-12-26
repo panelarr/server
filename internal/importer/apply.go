@@ -198,7 +198,7 @@ func (s *Service) apply(ctx context.Context, t *queue.Task, imp db.Import) error
 	done, total := int64(prog.Done), int64(prog.Total)
 	report := s.reporter(t, imp, "applying", &done, &total)
 	report(true)
-	m := &matcher{s: s, v: v, sources: map[string]sourceInfo{}}
+	m := s.newMatcher(v)
 	after := int32(-1)
 	for {
 		// Stop when the import was cancelled or deleted meanwhile.
@@ -915,7 +915,8 @@ type Resolution struct {
 // Resolve sets the work of one of an import's series by hand, or skips it.
 // Before apply the choice waits for apply; after, the series is applied
 // right away. While a list's preview is stopped early, no entry can be
-// chosen: nothing was applied yet, and the preview can go on.
+// chosen: nothing was applied yet, and the preview can go on. A series that
+// isn't matched yet can't be skipped either: the preview would match it.
 func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution) (db.ImportItem, error) {
 	// Read before the state: once nothing is pending, it stays so.
 	pending, err := s.st.ImportHasPendingItems(ctx, id)
@@ -935,6 +936,9 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	}
 	if err != nil {
 		return db.ImportItem{}, err
+	}
+	if it.Outcome == OutcomePending {
+		return db.ImportItem{}, ErrPreviewUnfinished
 	}
 	choice := db.SetImportItemChoiceParams{
 		ImportID: id, Idx: idx, Outcome: it.Outcome, WorkID: it.WorkID, EntryID: it.EntryID, SourceID: it.SourceID, SourceState: it.SourceState,
@@ -968,12 +972,15 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	if err != nil {
 		return db.ImportItem{}, err
 	}
-	if _, err := s.meta.GetEntry(ctx, r.EntryID, "", v.Meta()); errors.Is(err, meta.ErrNotFound) {
+	e, err := s.meta.GetEntry(ctx, r.EntryID, "", v.Meta())
+	if errors.Is(err, meta.ErrNotFound) {
 		return db.ImportItem{}, ErrNoSuchEntry
-	} else if err != nil {
+	}
+	if err != nil {
 		return db.ImportItem{}, err
 	}
-	m := &matcher{s: s, v: v, sources: map[string]sourceInfo{}}
+	r.EntryID = e.GetId() // of the entry it was merged into, if it was
+	m := s.newMatcher(v)
 	si, err := m.source(ctx, it.SourceCompatID)
 	if err != nil {
 		return db.ImportItem{}, err

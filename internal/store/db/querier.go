@@ -206,7 +206,7 @@ type Querier interface {
 	ImportListProgressAgain(ctx context.Context, arg ImportListProgressAgainParams) (int64, error)
 	// The items of a list that have one of the refs.
 	ImportListRefs(ctx context.Context, arg ImportListRefsParams) ([]ImportListRefsRow, error)
-	// What a list holds, and how many items have the fields nothing uses yet.
+	// What a list holds.
 	ImportListTotals(ctx context.Context, importID uuid.UUID) (ImportListTotalsRow, error)
 	// Series per source the preview found missing in Panelarr, for package hints.
 	ImportMissingSources(ctx context.Context, importID uuid.UUID) ([]ImportMissingSourcesRow, error)
@@ -237,6 +237,8 @@ type Querier interface {
 	// The chapters of some works, with when their chosen copy was uploaded
 	// and when a later check found them.
 	LibraryChapters(ctx context.Context, workIds []uuid.UUID) ([]LibraryChaptersRow, error)
+	// Which of some catalogue entries have a work in the user's library.
+	LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfParams) ([]string, error)
 	LibraryProgress(ctx context.Context, arg LibraryProgressParams) ([]Progress, error)
 	LibraryUserIDs(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error)
 	// Every work in a user's library (content filters run in Go).
@@ -341,6 +343,8 @@ type Querier interface {
 	RequeueExpiredTasks(ctx context.Context) (int64, error)
 	// Retry by hand: a failed or cancelled task runs again with fresh attempts.
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
+	// A list's items to match again: only those nothing was decided for.
+	ResetImportItems(ctx context.Context, arg ResetImportItemsParams) (int64, error)
 	RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error)
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
 	SetAutoDownload(ctx context.Context, arg SetAutoDownloadParams) (int64, error)

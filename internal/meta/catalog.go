@@ -233,6 +233,50 @@ func (s *Service) GetEntry(ctx context.Context, id, language string, v Viewer) (
 	return e, nil
 }
 
+// LookupExternal returns the entry an ID at another site leads to (provider
+// is the site's key in the catalogue, e.g. anilist), following merged
+// entries. The metadata service may ask a provider for an ID it doesn't
+// know. ErrNotFound when nothing has the ID or v may not see the entry; a
+// ProviderUnavailableError when no provider could be asked, so the ID may
+// exist.
+func (s *Service) LookupExternal(ctx context.Context, provider, id string, v Viewer) (*metav1.Entry, error) {
+	client, err := s.Client()
+	if err != nil {
+		return nil, err
+	}
+	res, err := client.Meta.LookupExternal(ctx, connect.NewRequest(&metav1.LookupExternalRequest{Provider: provider, ExternalId: id}))
+	if connect.CodeOf(err) == connect.CodeNotFound || connect.CodeOf(err) == connect.CodeInvalidArgument {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, wrap("lookup", lookupError(err, provider))
+	}
+	e := res.Msg.GetEntry()
+	if !slices.Contains(s.allowedRatings(ctx, v), e.GetContentRating()) {
+		return nil, ErrNotFound
+	}
+	s.covers.put(e.GetId(), CoverOf(e.GetImages()), e.GetContentRating())
+	return e, nil
+}
+
+// lookupError tells a provider that can't answer from a service that
+// can't. The service passes a provider's own errors on (a rate limit, a
+// failure at the site) with whatever code they have, so any answer but a
+// refusal of our key is the provider's.
+func lookupError(err error, provider string) error {
+	if !connect.IsWireError(err) {
+		return err
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated, connect.CodePermissionDenied, connect.CodeUnimplemented, connect.CodeCanceled:
+		return err
+	}
+	if perr := providerError(err, provider); perr != err { //nolint:errorlint // whether it was turned into another
+		return perr
+	}
+	return &ProviderUnavailableError{Provider: provider, Message: connect.CodeOf(err).String()}
+}
+
 // CoverOf picks an entry's cover: the first cover image, else the first
 // image.
 func CoverOf(images []*metadatav1.Image) *metadatav1.Image {

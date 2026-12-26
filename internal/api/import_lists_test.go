@@ -15,6 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
+	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
+	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
+
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/reader"
@@ -120,7 +123,7 @@ func TestImportListThroughSmallCalls(t *testing.T) {
 		len(s.Categories) != 1 || s.Categories[0] != (apigen.ImportCategory{Name: "Reading", Series: 1}) {
 		t.Fatalf("draft summary %+v", s)
 	}
-	if got := unused(draft); got != "year=1 type=1 external_ids=1 categories=1" || deref(draft.Summary.ReadThrough) != 1 {
+	if got := unused(draft); got != "categories=1" || deref(draft.Summary.ReadThrough) != 1 {
 		t.Fatalf("not used yet: %s", got)
 	}
 
@@ -192,9 +195,10 @@ func TestImportListThroughSmallCalls(t *testing.T) {
 	if imp := call[apigen.Import](c, http.MethodGet, importPath(draft.Id, ""), nil, 200); deref(imp.Waiting) != waits {
 		t.Fatalf("waiting %+v", imp.Waiting)
 	}
-	// Summaries stored before read_through was used named it as unused.
+	// Summaries stored before these fields were used named them as unused.
 	if _, err := f.h.st.Pool.Exec(t.Context(), `UPDATE imports SET summary = jsonb_set(summary, '{not_used_yet}',
-		'[{"field": "read_through", "series": 1}, {"field": "last_read_at", "series": 1}]') WHERE id = $1`, draft.Id); err != nil {
+		'[{"field": "read_through", "series": 1}, {"field": "last_read_at", "series": 1}, {"field": "year", "series": 1},
+		{"field": "type", "series": 1}, {"field": "external_ids", "series": 1}]') WHERE id = $1`, draft.Id); err != nil {
 		t.Fatal(err)
 	}
 	if imp := call[apigen.Import](c, http.MethodGet, importPath(draft.Id, ""), nil, 200); imp.Summary.NotUsedYet != nil {
@@ -297,6 +301,8 @@ func TestImportListIsolatedPerUser(t *testing.T) {
 			{http.MethodPost, "/apply", nil},
 			{http.MethodPost, "/cancel", nil},
 			{http.MethodPost, "/items/0/resolve", obj{"skip": true}},
+			{http.MethodPost, "/items/resolve", obj{"choices": []obj{{"idx": 0, "skip": true}}}},
+			{http.MethodPost, "/rematch", nil},
 			{http.MethodDelete, "", nil},
 		} {
 			c.expectProblem(r.method, importPath(draft.Id, r.rest), r.body, 404, CodeNotFound)
@@ -313,6 +319,8 @@ func TestImportListIsolatedPerUser(t *testing.T) {
 	ro.expectProblem(http.MethodPost, listsPath, obj{"name": "x"}, 403, "insufficient_scope")
 	ro.expectProblem(http.MethodPost, importPath(draft.Id, "/items"), batch, 403, "insufficient_scope")
 	ro.expectProblem(http.MethodPost, importPath(draft.Id, "/preview"), nil, 403, "insufficient_scope")
+	ro.expectProblem(http.MethodPost, importPath(draft.Id, "/rematch"), nil, 403, "insufficient_scope")
+	ro.expectProblem(http.MethodPost, importPath(draft.Id, "/items/resolve"), obj{"choices": []obj{{"idx": 0, "skip": true}}}, 403, "insufficient_scope")
 	if res := ro.uploadList([]byte("{}")); res.status != 403 {
 		t.Fatalf("upload with a read key: %d", res.status)
 	}
@@ -347,6 +355,11 @@ func TestImportListRequests(t *testing.T) {
 		{obj{"items": []obj{{"ref": "1", "title": "T", "year": "2001"}}}, "items.0.year"},
 		{obj{"items": []obj{{"ref": "1", "title": "T", "chapters": []obj{{"read": true}}}}}, "items.0.chapters.0.number"},
 		{obj{"items": []obj{{"ref": "1", "title": "T\x00"}}}, "items.0.title"},
+		{obj{"items": []obj{{"ref": "1", "title": nil}}}, "items.0.title"},
+		// What the spec's types and patterns let through.
+		{json.RawMessage(`{"items": [{"ref": "1", "title": "T", "year": 2001}, {"ref": "2", "title": "T", "year": 2001.0}]}`), "items.1.year"},
+		{json.RawMessage(`{"items": [{"ref": "1", "title": "T", "chapters": [{"number": 1.0}, {"number": 2, "page": 3.0}]}]}`), "items.0.chapters.1.page"},
+		{obj{"items": []obj{{"ref": "1", "title": "T"}, {"ref": "2", "title": "T", "added_at": "2024-02-30T10:00:00Z"}}}, "items.1.added_at"},
 	} {
 		p := f.user.expectProblem(http.MethodPost, importPath(draft.Id, "/items"), c.body, 400, CodeInvalidRequest)
 		if p.Errors == nil || !strings.HasPrefix((*p.Errors)[0].Field, c.field) {
@@ -523,6 +536,154 @@ func TestImportListResolveWhilePreviewStopped(t *testing.T) {
 	if _, ok := entryAddedAt(t, f.h, f.userID, "e1"); ok {
 		t.Fatal("the work is in the library")
 	}
+	// One that isn't matched yet can't be resolved in any way.
+	for _, body := range []obj{{"skip": true}, {"entry_id": "e1"}} {
+		f.user.expectProblem(http.MethodPost, importPath(imp.Id, "/items/1/resolve"), body, 409, "import_preview_unfinished")
+	}
 	// Skipping changes nothing in the library, so it works.
 	call[apigen.ImportItem](f.user, http.MethodPost, path, obj{"skip": true}, 200)
+}
+
+func choiceStatuses(r apigen.ImportItemsResolved) string {
+	var out []string
+	for _, c := range r.Results {
+		s := fmt.Sprintf("%d:%s", c.Idx, c.Status)
+		if c.Code != nil {
+			s += "(" + *c.Code + ")"
+		}
+		if c.Result != nil {
+			s += "=" + string(*c.Result)
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, " ")
+}
+
+// TestImportListManyChoices: a call makes many choices and answers for
+// each; a bad one doesn't stop the rest, and sending it again changes
+// nothing. After apply, choices are applied at once.
+func TestImportListManyChoices(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	c := f.h.keyClient(f.user.newAPIKey("read", "write"))
+	imp := c.startList("Choices", 201)
+	c.addItems(imp.Id,
+		obj{"ref": "0", "title": "Paper Cranes"},
+		obj{"ref": "1", "title": "The Lantern Keeper", "authors": []string{"A. Author"}},
+		obj{"ref": "2", "title": "Salt and Iron"},
+		obj{"ref": "3", "title": "Nothing Like This"},
+		obj{"ref": "4", "title": "Nor This"},
+		obj{"ref": "5", "title": "Nor That"},
+	)
+	choose := func(want int, choices ...obj) apigen.ImportItemsResolved {
+		t.Helper()
+		return call[apigen.ImportItemsResolved](c, http.MethodPost, importPath(imp.Id, "/items/resolve"), obj{"choices": choices}, want)
+	}
+	if got := choiceStatuses(choose(200, obj{"idx": 0, "skip": true})); got != "0:refused(import_preview_unfinished)" {
+		t.Fatalf("in a draft: %s", got)
+	}
+	c.expectProblem(http.MethodPost, importPath(imp.Id, "/rematch"), nil, 409, "import_state")
+	call[apigen.Import](c, http.MethodPost, importPath(imp.Id, "/preview"), nil, 202)
+	waitImport(t, c, imp.Id)
+
+	f.meta.Merge("old-e2", "e2")
+	choices := []obj{
+		{"idx": 0, "entry_id": "e3"},
+		{"idx": 99, "skip": true},                  // no such series
+		{"idx": 2, "entry_id": "old-e2"},           // merged into e2
+		{"idx": 3, "entry_id": "gone"},             // no such entry
+		{"idx": 3, "entry_id": "e1"},               // twice in a call
+		{"idx": 1, "entry_id": "e3"},               // clear already, as something else
+		{"idx": 4, "entry_id": "e4"},               // above the user's limit
+		{"idx": 5},                                 // neither
+		{"idx": 5, "entry_id": "e1", "skip": true}, // both
+		{"idx": 5, "skip": true},
+	}
+	want := "0:resolved 99:refused(not_found) 2:resolved 3:refused(invalid_request) 3:refused(duplicate_choice) 1:refused(import_item_state) " +
+		"4:refused(invalid_request) 5:refused(invalid_request) 5:refused(invalid_request) 5:skipped=skipped"
+	for _, round := range []string{"first", "again"} {
+		out := choose(200, choices...)
+		if got := choiceStatuses(out); got != want || out.Resolved != 2 || out.Skipped != 1 || out.Refused != 7 {
+			t.Fatalf("%s\n got %s\nwant %s\n%+v", round, got, want, out)
+		}
+		for _, r := range out.Results {
+			if (r.Status == apigen.ImportChoiceResultStatusRefused) != (deref(r.Message) != "") {
+				t.Fatalf("%s: %+v", round, r)
+			}
+		}
+	}
+	items := importItems(t, c, imp.Id, "")
+	if got := outcomes(items); got != "0:ready 1:ready 2:ready 3:not_found 4:not_found 5:skipped" || deref(items[2].EntryId) != "e2" {
+		t.Fatalf("outcomes %s, entry %s", got, deref(items[2].EntryId))
+	}
+
+	applyAndWait(t, c, imp.Id)
+	if got := choiceStatuses(choose(200, obj{"idx": 3, "entry_id": "e2"}, obj{"idx": 0, "entry_id": "e1"}, obj{"idx": 5, "entry_id": "e1"})); got != "3:resolved=already_imported 0:refused(import_item_state) 5:resolved=already_imported" {
+		t.Fatalf("after apply: %s", got)
+	}
+
+	many := make([]obj, importer.MaxChoices+1)
+	for i := range many {
+		many[i] = obj{"idx": i, "skip": true}
+	}
+	c.expectProblem(http.MethodPost, importPath(imp.Id, "/items/resolve"), obj{"choices": many}, 400, CodeInvalidRequest)
+	if out := choose(200, many[:importer.MaxChoices]...); len(out.Results) != importer.MaxChoices {
+		t.Fatalf("%d results", len(out.Results))
+	}
+	if err := f.h.queue.SetPaused(importer.KindPreview, true); err != nil {
+		t.Fatal(err)
+	}
+	c.expectProblem(http.MethodPost, importPath(imp.Id, "/rematch"), obj{"outcomes": []string{"ready"}}, 400, CodeInvalidRequest)
+	c.expectProblem(http.MethodPost, importPath(imp.Id, "/rematch"), nil, 409, "import_nothing_to_match")
+}
+
+// TestImportListRematch: IDs at other sites match an item, a candidate says
+// what it is and whether it is in the library, and items are matched again
+// over the API. Choices wait while the import runs.
+func TestImportListRematch(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	f.meta.AddEntry(&metav1.Entry{
+		Id: "e5", Title: "Far Shore", ContentRating: metadatav1.ContentRating_CONTENT_RATING_SAFE, Type: metadatav1.EntryType_ENTRY_TYPE_MANHWA,
+		ExternalIds: []*metadatav1.ExternalId{{Provider: "anilist", Id: "55"}},
+	})
+	call[any](f.user, http.MethodPost, "/api/v1/library", obj{"entry_id": "e3"}, 201)
+	imp := f.user.startList("Again", 201)
+	f.user.addItems(imp.Id,
+		obj{"ref": "0", "title": "Far Shore", "external_ids": []obj{{"provider": "anilist", "id": "55"}}},
+		obj{"ref": "1", "title": "Paper Cranes", "external_ids": []obj{{"provider": "anilist", "id": "55"}}},
+		obj{"ref": "2", "title": "Not There Yet", "external_ids": []obj{{"provider": "anilist", "id": "77"}}},
+	)
+	call[apigen.Import](f.user, http.MethodPost, importPath(imp.Id, "/preview"), nil, 202)
+	waitImport(t, f.user, imp.Id)
+	items := importItems(t, f.user, imp.Id, "")
+	if got := outcomes(items); got != "0:ready 1:needs_choice 2:not_found" {
+		t.Fatal(got)
+	}
+	cands := items[1].Candidates
+	if len(cands) != 2 || cands[0].EntryId != "e5" || deref(cands[0].Type) != "manhwa" || deref(cands[0].InLibrary) ||
+		cands[1].EntryId != "e3" || deref(cands[1].Type) != "manga" || !deref(cands[1].InLibrary) || deref(items[1].Message) == "" {
+		t.Fatalf("%+v", items[1])
+	}
+	f.meta.AddEntry(&metav1.Entry{
+		Id: "e6", Title: "Not There Yet", ContentRating: metadatav1.ContentRating_CONTENT_RATING_SAFE,
+		ExternalIds: []*metadatav1.ExternalId{{Provider: "anilist", Id: "77"}},
+	})
+	if err := f.h.queue.SetPaused(importer.KindPreview, true); err != nil {
+		t.Fatal(err)
+	}
+	if again := call[apigen.Import](f.user, http.MethodPost, importPath(imp.Id, "/rematch"), nil, 202); again.State != apigen.ImportStatePreviewing || again.Progress.Done != 2 {
+		t.Fatalf("%+v", again)
+	}
+	f.user.expectProblem(http.MethodPost, importPath(imp.Id, "/rematch"), nil, 409, "import_running")
+	f.user.expectProblem(http.MethodPost, importPath(imp.Id, "/items/resolve"), obj{"choices": []obj{{"idx": 1, "entry_id": "e3"}}}, 409, "import_running")
+	if err := f.h.queue.SetPaused(importer.KindPreview, false); err != nil {
+		t.Fatal(err)
+	}
+	waitImport(t, f.user, imp.Id)
+	if got := outcomes(importItems(t, f.user, imp.Id, "")); got != "0:ready 1:needs_choice 2:ready" {
+		t.Fatal(got)
+	}
+	backup := waitImport(t, f.user, f.user.uploadImport(importBackup().File(), 202).Id)
+	f.user.expectProblem(http.MethodPost, importPath(backup.Id, "/rematch"), nil, 409, "import_state")
 }

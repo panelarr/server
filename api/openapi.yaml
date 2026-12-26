@@ -2963,7 +2963,7 @@ paths:
       tags: [sources]
       summary: A source's popular series
       description: |
-        Errors from the source answer `502` with code `source_failed` (the reason, e.g. a challenge page or the site being down, is in the detail), or `429` with code `rate_limited`.
+        Errors from the source answer `502` with code `source_failed` (the detail says why, e.g. a challenge page or the site being down; see docs/api.md), or `429` with code `rate_limited`.
         Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
       x-panelarr-access: admin
       parameters:
@@ -5645,6 +5645,7 @@ components:
           format: date-time
         check_error:
           type: string
+          description: Why the last check failed. Admins see the plugin's message, cleaned; others a general sentence.
         chapters:
           type: array
           items:
@@ -6318,6 +6319,7 @@ components:
           enum: [unchecked, pending, matched, candidates, no_match, failed]
         message:
           type: string
+          description: What the last search came to. When it failed, admins see the plugin's message, cleaned; others a general sentence.
         queries:
           type: array
           description: The titles searched, in order.
@@ -6417,6 +6419,7 @@ components:
           type: integer
         last_error:
           type: string
+          description: Admins see the error, cleaned; a requester who isn't one a general sentence.
         progress:
           $ref: "#/components/schemas/JobProgress"
     JobEvent:
@@ -6663,6 +6666,7 @@ components:
           description: When a queued task may run next (retries wait).
         last_error:
           type: string
+          description: Admins see the error, cleaned; others a general sentence.
         progress:
           $ref: "#/components/schemas/JobProgress"
         limit_key:
@@ -6853,6 +6857,7 @@ components:
           description: Why it fails, e.g. CLOUDFLARE_CHALLENGE or SOURCE_DOWN.
         message:
           type: string
+          description: Admins see the plugin's message, cleaned; others a general sentence.
         checked_at:
           type: string
           format: date-time

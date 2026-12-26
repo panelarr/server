@@ -198,11 +198,11 @@ func (s *Server) CancelJobRun(ctx context.Context, req apigen.CancelJobRunReques
 	return apigen.CancelJobRun202JSONResponse(toRunSummary(r)), nil
 }
 
-func toTask(t db.Task) apigen.Task {
+func toTask(t db.Task, admin bool) apigen.Task {
 	out := apigen.Task{
 		Id: t.ID, Kind: t.Kind, State: apigen.TaskState(t.State), Priority: int(t.Priority),
 		Attempts: int(t.Attempts), MaxAttempts: int(t.MaxAttempts), RunAfter: t.RunAfter,
-		LastError: nonEmpty(t.LastError), LimitKey: nonEmpty(t.LimitKey), Payload: map[string]any{},
+		LastError: nonEmpty(taskError(admin, t.LastError)), LimitKey: nonEmpty(t.LimitKey), Payload: map[string]any{},
 		CreatedAt: t.CreatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt,
 	}
 	_ = json.Unmarshal(t.Payload, &out.Payload)
@@ -246,7 +246,7 @@ func (s *Server) ListTasks(ctx context.Context, req apigen.ListTasksRequestObjec
 		out.NextPageToken = timeCursor(last.CreatedAt, last.ID)
 	}
 	for _, t := range rows {
-		out.Tasks = append(out.Tasks, toTask(t))
+		out.Tasks = append(out.Tasks, toTask(t, isAdmin(ctx)))
 	}
 	return out, nil
 }
@@ -257,7 +257,7 @@ func (s *Server) GetTask(ctx context.Context, req apigen.GetTaskRequestObject) (
 	if err != nil {
 		return nil, jobsError(err)
 	}
-	return apigen.GetTask200JSONResponse(toTask(t)), nil
+	return apigen.GetTask200JSONResponse(toTask(t, isAdmin(ctx))), nil
 }
 
 // CancelTask cancels a task.
@@ -266,7 +266,7 @@ func (s *Server) CancelTask(ctx context.Context, req apigen.CancelTaskRequestObj
 	if err != nil {
 		return nil, jobsError(err)
 	}
-	return apigen.CancelTask200JSONResponse(toTask(t)), nil
+	return apigen.CancelTask200JSONResponse(toTask(t, isAdmin(ctx))), nil
 }
 
 // RetryTask queues a failed or cancelled task again.
@@ -275,7 +275,7 @@ func (s *Server) RetryTask(ctx context.Context, req apigen.RetryTaskRequestObjec
 	if err != nil {
 		return nil, jobsError(err)
 	}
-	return apigen.RetryTask200JSONResponse(toTask(t)), nil
+	return apigen.RetryTask200JSONResponse(toTask(t, isAdmin(ctx))), nil
 }
 
 func (s *Server) queueState(ctx context.Context) (apigen.QueueState, error) {

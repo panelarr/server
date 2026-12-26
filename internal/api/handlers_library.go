@@ -207,9 +207,14 @@ func (s *Server) GetWork(ctx context.Context, req apigen.GetWorkRequestObject) (
 	if w.Year != nil {
 		out.Year = ptr(int(*w.Year))
 	}
+	admin := isAdmin(ctx)
 	for _, ws := range w.Sources {
+		message := ws.Message
+		if ws.Status == library.MatchFailed {
+			message = storedFailure(admin, message)
+		}
 		st := apigen.WorkSourceState{
-			Source: s.toSourceInfo(ws.Source), Status: apigen.WorkSourceStateStatus(ws.Status), Message: nonEmpty(ws.Message),
+			Source: s.toSourceInfo(ws.Source, admin), Status: apigen.WorkSourceStateStatus(ws.Status), Message: nonEmpty(message),
 			Queries: nonNil(ws.Queries), CheckedAt: ws.CheckedAt, Candidates: make([]apigen.MatchSeries, len(ws.Candidates)),
 		}
 		if ws.Attached != nil {

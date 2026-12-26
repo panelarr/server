@@ -72,6 +72,20 @@ func (f *brokenFake) ListChapters(ctx context.Context, r *sourcev1.ListChaptersR
 	return f.Fake.ListChapters(ctx, r)
 }
 
+func (f *brokenFake) FetchImage(ctx context.Context, r *sourcev1.FetchImageRequest, send plugin.ImageSendFunc) error {
+	if err := f.fail("image"); err != nil {
+		return err
+	}
+	return f.Fake.FetchImage(ctx, r, send)
+}
+
+func (f *brokenFake) GetSeries(ctx context.Context, r *sourcev1.GetSeriesRequest) (*sourcev1.GetSeriesResponse, error) {
+	if err := f.fail("series"); err != nil {
+		return nil, err
+	}
+	return f.Fake.GetSeries(ctx, r)
+}
+
 func (f *brokenFake) ListPages(ctx context.Context, r *sourcev1.ListPagesRequest) (*sourcev1.ListPagesResponse, error) {
 	if err := f.fail("pages"); err != nil {
 		return nil, err
@@ -136,11 +150,15 @@ func TestDefiniteSourceErrorsAreNotRetried(t *testing.T) {
 	})
 	settledTasks(t, f.h, chapters.KindUpdateSeries, 2)
 
-	checkErrors := func() []string {
+	reader, _ := f.h.createUser(f.admin, "onlooker", nil)
+	for _, c := range []*client{f.admin, reader} {
+		call[apigen.LibraryEntry](c, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+	}
+	checkErrors := func(c *client) []string {
 		w := call[apigen.Work](f.user, http.MethodGet, "/api/v1/works/"+id, nil, 200)
 		var out []string
 		for _, s := range w.Sources {
-			list := call[apigen.SeriesChapterList](f.user, http.MethodGet, "/api/v1/works/"+id+"/series/"+s.Attached.Id.String()+"/chapters", nil, 200)
+			list := call[apigen.SeriesChapterList](c, http.MethodGet, "/api/v1/works/"+id+"/series/"+s.Attached.Id.String()+"/chapters", nil, 200)
 			if list.CheckError != nil {
 				out = append(out, *list.CheckError)
 			}
@@ -173,8 +191,11 @@ func TestDefiniteSourceErrorsAreNotRetried(t *testing.T) {
 		if n := broken.count("chapters") - before; n != 2*round {
 			t.Fatalf("round %d: %d calls", round, n)
 		}
-		if got := checkErrors(); len(got) != 2 || got[0] != "UNSUPPORTED: "+reason {
-			t.Fatalf("check errors %q", got)
+		if got := checkErrors(f.admin); len(got) != 2 || got[0] != "UNSUPPORTED: "+reason {
+			t.Fatalf("admin check errors %q", got)
+		}
+		if got := checkErrors(reader); len(got) != 2 || got[0] != "the source doesn't support this" {
+			t.Fatalf("user check errors %q", got)
 		}
 	}
 
@@ -184,7 +205,7 @@ func TestDefiniteSourceErrorsAreNotRetried(t *testing.T) {
 	if got := countStates(settledTasks(t, f.h, chapters.KindUpdateSeries, 8)); got[queue.StateSucceeded] != 4 {
 		t.Fatalf("after the fix: %v", got)
 	}
-	if got := checkErrors(); len(got) != 0 {
+	if got := checkErrors(f.admin); len(got) != 0 {
 		t.Fatalf("check errors after the fix %q", got)
 	}
 
@@ -296,6 +317,22 @@ func TestInvalidArgumentRetries(t *testing.T) {
 		call[apigen.DownloadsQueued](f.admin, http.MethodPost, "/api/v1/works/"+id+"/downloads", map[string]any{"chapter_ids": []string{chs.Chapters[0].Id.String()}}, 202)
 		dl := settledTasks(t, f.h, downloads.KindDownload, 1)[0]
 		if dl.State != queue.StateFailed || dl.Attempts != 1 {
+			t.Fatalf("download %s attempts=%d %q", dl.State, dl.Attempts, dl.LastError)
+		}
+	})
+
+	t.Run("page image", func(t *testing.T) {
+		t.Parallel()
+		f, broken := newBrokenFixture(t)
+		entry := call[apigen.LibraryEntry](f.user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+		id := entry.Work.Id.String()
+		waitChapters(t, f.user, id, func(cs []apigen.UnifiedChapter) bool { return len(cs) == 3 })
+
+		broken.set("image", bad)
+		chs := call[apigen.ChapterList](f.user, http.MethodGet, "/api/v1/works/"+id+"/chapters", nil, 200)
+		call[apigen.DownloadsQueued](f.admin, http.MethodPost, "/api/v1/works/"+id+"/downloads", map[string]any{"chapter_ids": []string{chs.Chapters[0].Id.String()}}, 202)
+		dl := settledTasks(t, f.h, downloads.KindDownload, 1)[0]
+		if dl.State != queue.StateFailed || dl.Attempts != 1 || !strings.HasPrefix(dl.LastError, "page 1: ") || broken.count("image") != 1 {
 			t.Fatalf("download %s attempts=%d %q", dl.State, dl.Attempts, dl.LastError)
 		}
 	})

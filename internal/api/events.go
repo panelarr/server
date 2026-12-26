@@ -58,7 +58,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return // fell behind; the client reconnects and refetches
 			}
-			data, err := json.Marshal(e.Data)
+			data, err := json.Marshal(eventData(p.IsAdmin(), e.Data))
 			if err != nil {
 				continue
 			}

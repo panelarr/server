@@ -35,7 +35,7 @@ func pluginError(ctx context.Context, err error) error {
 	case err == nil:
 		return nil
 	case errors.As(err, &unreachable):
-		return NewProblem(http.StatusUnprocessableEntity, "plugin_unreachable", unreachable.Reason)
+		return NewProblem(http.StatusUnprocessableEntity, "plugin_unreachable", safeMessage(unreachable.Reason))
 	case errors.Is(err, plugins.ErrNotFound):
 		return NewProblem(http.StatusNotFound, CodeNotFound, "not found")
 	case errors.Is(err, plugins.ErrIDTaken):
@@ -57,20 +57,20 @@ func pluginError(ctx context.Context, err error) error {
 	case errors.Is(err, plugins.ErrNoHealthChecks):
 		return NewProblem(http.StatusUnprocessableEntity, "unsupported", "the plugin doesn't run source health checks")
 	case errors.As(err, &pe) && pe.Reason == plugin.ReasonStoreFetchFailed:
-		return NewProblem(http.StatusBadGateway, "store_fetch_failed", pe.Message)
+		return NewProblem(http.StatusBadGateway, "store_fetch_failed", pluginDetail(ctx, pe))
 	case errors.As(err, &pe) && pe.Reason == plugin.ReasonStoreInvalid:
-		return NewProblem(http.StatusBadGateway, "store_invalid", pe.Message)
+		return NewProblem(http.StatusBadGateway, "store_invalid", pluginDetail(ctx, pe))
 	case errors.As(err, &pe):
 		switch pe.Code {
 		case plugin.CodeInvalidArgument:
-			return NewProblem(http.StatusBadRequest, CodeInvalidRequest, pe.Message)
+			return NewProblem(http.StatusBadRequest, CodeInvalidRequest, pluginDetail(ctx, pe))
 		case plugin.CodeNotFound:
-			return NewProblem(http.StatusNotFound, CodeNotFound, pe.Message)
+			return NewProblem(http.StatusNotFound, CodeNotFound, pluginDetail(ctx, pe))
 		case plugin.CodeUnimplemented:
 			detail := "the plugin doesn't support this"
 			// Admins also see what the plugin said: it names the HTTP
 			// status or what is missing.
-			if msg := safeMessage(pe.Message); msg != "" && auth.FromContext(ctx).IsAdmin() {
+			if msg := safeMessage(pe.Message); msg != "" && isAdmin(ctx) {
 				detail += ": " + msg
 			}
 			return NewProblem(http.StatusUnprocessableEntity, "unsupported", detail)
@@ -82,9 +82,9 @@ func pluginError(ctx context.Context, err error) error {
 			}
 			return NewProblem(http.StatusTooManyRequests, "rate_limited", "the source is rate limiting; try again later")
 		}
-		detail := pe.Message
-		if pe.Reason != "" {
-			detail = string(pe.Reason) + ": " + pe.Message
+		detail := pluginDetail(ctx, pe)
+		if pe.Reason != "" && isAdmin(ctx) {
+			detail = string(pe.Reason) + ": " + detail
 		}
 		return NewProblem(http.StatusBadGateway, "source_failed", detail)
 	case connect.CodeOf(err) == connect.CodeUnavailable || connect.CodeOf(err) == connect.CodeDeadlineExceeded:
@@ -98,10 +98,27 @@ const maxMessageRunes = 300
 
 var urlPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
 
-// safeMessage is a plugin's message fit to show: one line, without URLs
-// (which may carry keys or tokens), and not too long.
+// credentialPattern is user:password@host written without a scheme. The
+// password may itself hold "@" or "/".
+var credentialPattern = regexp.MustCompile(`([^\s:@/"'<>()\[\]{}=,;]+):([^\s"'<>]*)@[A-Za-z0-9\[][^\s"'<>(),;]*`)
+
+// timeOfDay is what precedes the "@" in text such as "10:30@".
+var timeOfDay = regexp.MustCompile(`^\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?$`)
+
+func hideCredential(match string) string {
+	m := credentialPattern.FindStringSubmatch(match)
+	if strings.EqualFold(m[1], "mailto") || timeOfDay.MatchString(m[1]+":"+m[2]) {
+		return match
+	}
+	return "(credentials)"
+}
+
+// safeMessage is a plugin's message fit to show an admin: one line, without
+// URLs or credentials (which may carry keys or tokens), and not too long.
 func safeMessage(msg string) string {
-	msg = strings.Join(strings.Fields(urlPattern.ReplaceAllString(msg, "(URL)")), " ")
+	msg = urlPattern.ReplaceAllString(msg, "(URL)")
+	msg = credentialPattern.ReplaceAllStringFunc(msg, hideCredential)
+	msg = strings.Join(strings.Fields(msg), " ")
 	if r := []rune(msg); len(r) > maxMessageRunes {
 		msg = string(r[:maxMessageRunes]) + "…"
 	}
@@ -396,10 +413,10 @@ func (s *Server) GetPackageIcon(ctx context.Context, req apigen.GetPackageIconRe
 func packageError(ctx context.Context, err error) error {
 	var pe *plugin.Error
 	if errors.As(err, &pe) && pe.Code == plugin.CodeInvalidArgument && pe.Reason == "" {
-		return NewProblem(http.StatusUnprocessableEntity, "package_rejected", pe.Message)
+		return NewProblem(http.StatusUnprocessableEntity, "package_rejected", safeMessage(pe.Message))
 	}
 	if errors.As(err, &pe) && pe.Code == plugin.CodeFailedPrecondition && pe.Reason == "" {
-		return NewProblem(http.StatusConflict, "not_installed", pe.Message)
+		return NewProblem(http.StatusConflict, "not_installed", safeMessage(pe.Message))
 	}
 	return pluginError(ctx, err)
 }

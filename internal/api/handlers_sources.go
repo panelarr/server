@@ -64,7 +64,8 @@ func (s *Server) iconURL(sourceID, ref, packageID string) *string {
 	return &u
 }
 
-func (s *Server) toSourceInfo(src plugins.Source) apigen.SourceInfo {
+func (s *Server) toSourceInfo(src plugins.Source, admin bool) apigen.SourceInfo {
+	reason, message := healthText(admin, src.HealthReason, src.HealthMessage)
 	out := apigen.SourceInfo{
 		Id: src.ID, PluginId: src.PluginID, Name: src.Name, Lang: src.Lang,
 		ContentRating: apigen.SourceInfoContentRating(src.ContentRating),
@@ -72,8 +73,8 @@ func (s *Server) toSourceInfo(src plugins.Source) apigen.SourceInfo {
 		Capabilities: nonNil(src.Capabilities), Enabled: src.Enabled, Present: src.Present,
 		PackageId: nonEmpty(src.PackageID), PackageName: nonEmpty(src.PackageName),
 		Health: apigen.SourceHealth{
-			Status: apigen.SourceHealthStatus(src.Health), Reason: nonEmpty(src.HealthReason), ChecksDisabled: nonZero(src.HealthChecksDisabled),
-			Message: nonEmpty(src.HealthMessage), CheckedAt: src.HealthCheckedAt,
+			Status: apigen.SourceHealthStatus(src.Health), Reason: nonEmpty(reason), ChecksDisabled: nonZero(src.HealthChecksDisabled),
+			Message: nonEmpty(message), CheckedAt: src.HealthCheckedAt,
 		},
 	}
 	if !src.Present && src.UnavailableReason != "" {
@@ -86,7 +87,7 @@ func (s *Server) toSourceInfo(src plugins.Source) apigen.SourceInfo {
 // adminSourceInfo is a source as the admin calls show it: with what only
 // admins see (its compat IDs).
 func (s *Server) adminSourceInfo(src plugins.Source) apigen.SourceInfo {
-	out := s.toSourceInfo(src)
+	out := s.toSourceInfo(src, true)
 	ids := nonNil(src.CompatIds)
 	out.CompatIds = &ids
 	return out

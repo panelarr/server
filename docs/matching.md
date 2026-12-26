@@ -11,7 +11,7 @@ Sites name the same series differently (an English title, a romanized one, a tra
 3. For the best few results it fetches the full details: the authors and artists, and how many chapters there are.
 4. A result is attached automatically when its title matches one of the work's titles exactly (after normalizing case, width, accents and punctuation) **and** it shares an author or artist with the work, and it is the only such result. Placeholder names that sites write for an unknown person ("Unknown", "N/A", "Updating", "Various", "Anonymous" and the like) are nobody: they never count as a shared person, and a result credited only to placeholders has unknown people rather than different ones. Everything else is kept as a **candidate** with its evidence (the title that matched, the search, the similarity, whether the people match, the chapter count).
 
-Each source then shows one of: matched, candidates, no match, or failed (with the reason). A failure that may pass, such as the site being down, is retried; a definite one, such as the source not supporting a search, isn't (run the match again once it's fixed).
+Each source then shows one of: matched, candidates, no match, or failed (with the reason). A failure that may pass, such as the site being down or refusing the request, is retried; a definite one, such as the source not supporting a search, isn't (run the match again once it's fixed).
 
 ## Fixing matches
 

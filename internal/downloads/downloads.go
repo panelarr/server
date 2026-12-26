@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
+	"github.com/panelarr/source-api/sdk/plugin"
 
 	"github.com/panelarr/server/internal/cbz"
 	"github.com/panelarr/server/internal/chapters"
@@ -237,7 +238,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 	}
 	pages, err := s.host.Pages(ctx, adminView, v.SourceID, v.SourceChapter.Key)
 	if err != nil {
-		return nil, plugins.TaskError(err)
+		return nil, plugins.TaskError(err, plugin.CodeInvalidArgument)
 	}
 	if len(pages) == 0 {
 		return nil, errors.New("the source lists no pages for this chapter")
@@ -266,7 +267,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 		// Errors that may pass are tried again (each attempt paced).
 		ct, data, err := s.host.PageImage(ctx, adminView, v.SourceID, ref, img.Wait)
 		if err != nil {
-			return nil, fmt.Errorf("page %d: %w", i+1, plugins.TaskError(err))
+			return nil, fmt.Errorf("page %d: %w", i+1, plugins.TaskError(err, plugin.CodeInvalidArgument))
 		}
 		if err := arc.AddPage(ct, bytes.NewReader(data)); err != nil {
 			return nil, fmt.Errorf("page %d: %w", i+1, err)

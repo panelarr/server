@@ -238,7 +238,7 @@ func (h *Host) handlePackage(ctx context.Context, t *queue.Task) (any, error) {
 		if errors.As(err, &pe) && pe.Reason != "" {
 			msg = string(pe.Reason) + ": " + msg
 		}
-		return nil, TaskError(&reportedError{msg: msg, err: err})
+		return nil, TaskError(&reportedError{msg: msg, err: err}, plugin.CodeInvalidArgument)
 	}
 	h.log.InfoContext(ctx, "package changed", "component", "audit", "action", p.Action, "plugin", p.PluginID, "package", p.PackageID,
 		"version", pkg.GetInstalledVersion())

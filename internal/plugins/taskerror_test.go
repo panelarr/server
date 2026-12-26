@@ -29,9 +29,10 @@ func TestTaskError(t *testing.T) {
 		"not found":           {plugin.ErrNotFound("x"), permanent},
 		"unsupported":         {plugin.ErrUnsupported("x"), permanent},
 		"unimplemented":       {noReason(plugin.CodeUnimplemented), permanent},
-		"login required":      {plugin.ErrLoginRequired("x"), permanent},
-		"refused":             {refused, permanent},
-		"bad request":         {noReason(plugin.CodeInvalidArgument), permanent},
+		"login required":      {plugin.ErrLoginRequired("x"), temporary},
+		"refused":             {refused, temporary},
+		"bad request":         {noReason(plugin.CodeInvalidArgument), temporary},
+		"permission denied":   {noReason(plugin.CodePermissionDenied), permanent},
 		"broken store":        {plugin.ErrStoreInvalid("x"), permanent},
 		"rejected key":        {noReason(plugin.CodeUnauthenticated), permanent},
 		"source gone":         {ErrNotFound, permanent},
@@ -63,6 +64,10 @@ func TestTaskError(t *testing.T) {
 		if !errors.Is(got, c.err) || got.Error() != c.err.Error() {
 			t.Errorf("%s: the error changed: %v", name, got)
 		}
+	}
+	bad := noReason(plugin.CodeInvalidArgument)
+	if TaskError(bad, plugin.CodeInvalidArgument) == bad { //nolint:errorlint // unchanged means retried
+		t.Fatal("a code the caller names is definite")
 	}
 	var after *queue.RetryAfterError
 	if !errors.As(TaskError(plugin.ErrRateLimited(time.Minute, "x")), &after) || after.After != time.Minute {

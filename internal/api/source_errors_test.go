@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 	"github.com/panelarr/source-api/sdk/plugin"
 	"github.com/panelarr/source-api/sdk/plugintest"
@@ -216,6 +218,87 @@ func TestDefiniteSourceErrorEndsMatching(t *testing.T) {
 			t.Fatalf("match %s attempts=%d %q", tk.State, tk.Attempts, tk.LastError)
 		}
 	}
+}
+
+// due makes a task waiting for its next attempt run now.
+func due(t *testing.T, h *harness, id uuid.UUID) {
+	t.Helper()
+	if _, err := h.st.Pool.Exec(context.Background(), "UPDATE tasks SET run_after = now() WHERE id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A source may refuse a request for a moment only, so a download tries again.
+func TestRefusedDownloadIsRetried(t *testing.T) {
+	t.Parallel()
+	f, broken := newBrokenFixture(t)
+	entry := call[apigen.LibraryEntry](f.user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+	id := entry.Work.Id.String()
+	waitChapters(t, f.user, id, func(cs []apigen.UnifiedChapter) bool { return len(cs) == 3 })
+
+	refused := plugin.ErrLoginRequired("the source refused the request (HTTP 403)")
+	refused.Code = plugin.CodePermissionDenied
+	broken.set("pages", refused)
+	chs := call[apigen.ChapterList](f.user, http.MethodGet, "/api/v1/works/"+id+"/chapters", nil, 200)
+	call[apigen.DownloadsQueued](f.admin, http.MethodPost, "/api/v1/works/"+id+"/downloads", map[string]any{"chapter_ids": []string{chs.Chapters[0].Id.String()}}, 202)
+	dl := settledTasks(t, f.h, downloads.KindDownload, 1)[0]
+	if dl.State != queue.StateQueued || dl.Attempts != 1 || !strings.Contains(dl.LastError, "HTTP 403") {
+		t.Fatalf("refused: %s attempts=%d %q", dl.State, dl.Attempts, dl.LastError)
+	}
+
+	broken.set("pages", nil)
+	due(t, f.h, dl.ID)
+	dl = settledTasks(t, f.h, downloads.KindDownload, 1)[0]
+	if dl.State != queue.StateSucceeded || dl.Attempts != 2 || broken.count("pages") != 2 {
+		t.Fatalf("second attempt: %s attempts=%d %q", dl.State, dl.Attempts, dl.LastError)
+	}
+}
+
+// An invalid argument without a reason may be a site sending a page in place
+// of data: searches and chapter checks try again, downloads don't.
+func TestInvalidArgumentRetries(t *testing.T) {
+	t.Parallel()
+	bad := plugin.ErrInvalidArgument("the source sent HTML")
+
+	t.Run("match search", func(t *testing.T) {
+		t.Parallel()
+		f, broken := newBrokenFixture(t)
+		broken.set("search", bad)
+		entry := call[apigen.LibraryEntry](f.user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+		w := waitWorkMatched(t, f.user, entry.Work.Id.String())
+		for _, tk := range settledTasks(t, f.h, library.KindMatchSource, len(w.Sources)) {
+			if tk.State != queue.StateQueued || tk.Attempts != 1 {
+				t.Fatalf("match %s attempts=%d %q", tk.State, tk.Attempts, tk.LastError)
+			}
+		}
+	})
+
+	t.Run("chapter check and download", func(t *testing.T) {
+		t.Parallel()
+		f, broken := newBrokenFixture(t)
+		entry := call[apigen.LibraryEntry](f.user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+		id := entry.Work.Id.String()
+		waitChapters(t, f.user, id, func(cs []apigen.UnifiedChapter) bool {
+			return len(cs) == 3 && cs[0].Variants == 2 && cs[2].Variants == 2
+		})
+		settledTasks(t, f.h, chapters.KindUpdateSeries, 2)
+
+		broken.set("chapters", bad)
+		if _, err := f.h.chs.ScheduleAll(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := countStates(settledTasks(t, f.h, chapters.KindUpdateSeries, 4)); got[queue.StateQueued] != 2 {
+			t.Fatalf("chapter checks: %v", got)
+		}
+
+		broken.set("pages", bad)
+		chs := call[apigen.ChapterList](f.user, http.MethodGet, "/api/v1/works/"+id+"/chapters", nil, 200)
+		call[apigen.DownloadsQueued](f.admin, http.MethodPost, "/api/v1/works/"+id+"/downloads", map[string]any{"chapter_ids": []string{chs.Chapters[0].Id.String()}}, 202)
+		dl := settledTasks(t, f.h, downloads.KindDownload, 1)[0]
+		if dl.State != queue.StateFailed || dl.Attempts != 1 {
+			t.Fatalf("download %s attempts=%d %q", dl.State, dl.Attempts, dl.LastError)
+		}
+	})
 }
 
 func TestUnsupportedKeepsThePluginMessageForAdmins(t *testing.T) {

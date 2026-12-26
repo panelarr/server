@@ -43,6 +43,7 @@ type Fake struct {
 	// providerDown: RunSync answers that the provider's plugin is down,
 	// with the explicit reason when explicit is set.
 	providerDown map[string]bool
+	providerHang map[string]bool
 	explicit     bool
 	// failWith makes catalogue calls answer with this error code.
 	failWith connect.Code
@@ -198,11 +199,22 @@ func (f *Fake) SetProviderDown(provider string, explicit bool) {
 	f.explicit = explicit
 }
 
-// SetProvidersUp ends every SetProviderDown.
+// SetProviderHang makes LookupExternal for a provider give no answer until
+// the caller's deadline.
+func (f *Fake) SetProviderHang(provider string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.providerHang == nil {
+		f.providerHang = map[string]bool{}
+	}
+	f.providerHang[provider] = true
+}
+
+// SetProvidersUp ends every SetProviderDown and SetProviderHang.
 func (f *Fake) SetProvidersUp() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.providerDown = nil
+	f.providerDown, f.providerHang = nil, nil
 }
 
 // unavailable is the answer for a provider that is down; call with f.mu
@@ -602,14 +614,21 @@ func (f *Fake) entry(id string) *metav1.Entry {
 	return nil
 }
 
-func (h *metaHandler) LookupExternal(_ context.Context, req *connect.Request[metav1.LookupExternalRequest]) (*connect.Response[metav1.LookupExternalResponse], error) {
+func (h *metaHandler) LookupExternal(ctx context.Context, req *connect.Request[metav1.LookupExternalRequest]) (*connect.Response[metav1.LookupExternalResponse], error) {
 	if err := h.failure(); err != nil {
 		return nil, err
 	}
 	h.f.count("lookup")
+	provider := req.Msg.GetProvider()
+	h.f.mu.Lock()
+	hang := h.f.providerHang[provider]
+	h.f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
-	provider := req.Msg.GetProvider()
 	// Entries that carry the ID, the first added answering for it; as the
 	// metadata service, at most 4 others are listed.
 	res := &metav1.LookupExternalResponse{MoreEntries: h.f.more[provider+":"+req.Msg.GetExternalId()]}

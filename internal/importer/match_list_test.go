@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -212,7 +214,7 @@ func TestMatchList(t *testing.T) {
 		{"unknown ID, nothing else", ListItem{Title: "No Such Work", ExternalIDs: ids("anilist:999")}, OutcomeNotFound, "", "", whyIDUnknown},
 		{"ID of a removed entry", ListItem{Title: "Nothing Like It", ExternalIDs: ids("anilist:90")}, OutcomeNotFound, "", "", whyIDUnknown},
 		{"site down, title and author", ListItem{Title: "River Song", Authors: []string{"C. Pen"}, ExternalIDs: ids("downsite:1")}, OutcomeReady, "river", "", ""},
-		{"site down, title, year and type", ListItem{Title: "Tin Whistle", Year: year(2018), Type: typ("manga"), ExternalIDs: ids("bareside:1")}, OutcomeNeedsChoice, "", "bare", whyIDUnchecked},
+		{"site down, title, year and type", ListItem{Title: "Tin Whistle", Year: year(2018), Type: typ("manga"), ExternalIDs: ids("bareside:1")}, OutcomeNeedsChoice, "", "bare", fmt.Sprintf(whySitesDown, "bareside")},
 		{"more IDs than are asked for", ListItem{Title: "Tin Whistle", Year: year(2018), Type: typ("manga"), ExternalIDs: ids("a:1", "b:1", "c:1", "d:1", "e:1", "f:1")}, OutcomeNeedsChoice, "", "bare", whyIDUnchecked},
 		// By title and author.
 		{"title and author", ListItem{Title: "Night Garden", Authors: []string{"Author A."}}, OutcomeReady, "night", "", ""},
@@ -267,6 +269,11 @@ func TestMatchListSharedID(t *testing.T) {
 		adult(entry("fern", "Fern Hill", "N. Moss", manga, 2013, "anilist:50")),
 		entry("fern2", "Fern Hill", "N. Moss", manga, 2013, "anilist:50", "mal:52"),
 		entry("lamp", "Salt Lamp", "O. Glow", manga, 2014, "anilist:60"),
+		entry("moth1", "Grey Moth", "Z. Else", manga, 2015),
+		entry("moth2", "Grey Moth", "Y. Wing", lightNovel, 2015),
+		entry("door", "Blue Door", "P. Hinge", manga, 2015, "anilist:65"),
+		entry("door2", "Blue Door", "P. Hinge", manga, 2016, "anilist:65"),
+		adult(entry("door3", "Blue Door", "P. Hinge", manga, 2017, "anilist:65")),
 	} {
 		mf.AddEntry(e)
 	}
@@ -291,6 +298,8 @@ func TestMatchListSharedID(t *testing.T) {
 		{"only said to be shared", ListItem{Title: "Salt Lamp", ExternalIDs: ids("anilist:60")}, OutcomeNeedsChoice, "", "lamp", whyIDUnknown},
 		{"shared with a hidden one", ListItem{Title: "Red Kite", ExternalIDs: ids("anilist:40")}, OutcomeNeedsChoice, "", "kite", whyIDUnknown},
 		{"the answer is the hidden one", ListItem{Title: "Fern Hill", ExternalIDs: ids("anilist:50")}, OutcomeNeedsChoice, "", "fern2", whyIDUnknown},
+		{"a doubt about one found by title keeps the order", ListItem{Title: "Grey Moth", Authors: []string{"Y. Wing"}}, OutcomeNeedsChoice, "", "moth1 moth2", whyNoType},
+		{"two visible and a hidden one", ListItem{Title: "Blue Door", ExternalIDs: ids("anilist:65")}, OutcomeNeedsChoice, "", "door door2", whyIDShared},
 		{"picked past a hidden one", ListItem{Title: "Fern Hill", ExternalIDs: ids("anilist:50", "mal:52")}, OutcomeReady, "fern2", "", ""},
 		{"picked, the hidden one", ListItem{Title: "Red Kite", ExternalIDs: ids("anilist:40", "mal:42")}, OutcomeNotAllowed, "", "", "content rating"},
 	}
@@ -333,7 +342,7 @@ func TestMatchListIDUnavailable(t *testing.T) {
 		ListItem{Title: "Later Work", ExternalIDs: ids("anilist:999")},
 	)
 	waitState(t, f.n.imp, f.user, id, is(StatePreview))
-	for i, want := range []string{whyIDUnchecked, whyIDUnknown} {
+	for i, want := range []string{fmt.Sprintf(whySitesDown, "downsite"), whyIDUnknown} {
 		if it := f.items(id)[i]; it.Outcome != OutcomeNotFound || it.Message != want {
 			t.Errorf("item %d: %s %q, want %q", i, it.Outcome, it.Message, want)
 		}
@@ -359,6 +368,22 @@ func TestMatchListMergedEntry(t *testing.T) {
 	waitState(t, f.n.imp, f.user, id, is(StatePreview))
 	if it := f.items(id)[0]; it.Outcome != OutcomeReady || it.EntryID != "twinA" {
 		t.Fatalf("%s %s %s", it.Outcome, it.EntryID, it.Message)
+	}
+}
+
+// TestMatchListMergedOtherID: the ID of a merged entry is an ID of the one it
+// went into, though that one lists another at the site.
+func TestMatchListMergedOtherID(t *testing.T) {
+	t.Parallel()
+	mf := listCatalogue(t)
+	mf.AddEntry(entry("kept", "Stone Step", "Q. Path", manga, 2001, "anilist:70"))
+	mf.AddEntry(entry("gone-into", "Stone Step", "Q. Path", manga, 2001, "anilist:71"))
+	mf.Merge("gone-into", "kept")
+	f := newListFixture(t, mf)
+	id := f.draft(ListItem{Title: "Stone Step", ExternalIDs: ids("anilist:71")})
+	waitState(t, f.n.imp, f.user, id, is(StatePreview))
+	if it := f.items(id)[0]; it.Outcome != OutcomeReady || it.EntryID != "kept" {
+		t.Fatalf("%s %q %q", it.Outcome, it.EntryID, it.Message)
 	}
 }
 
@@ -412,7 +437,7 @@ func TestPreviewCalls(t *testing.T) {
 		{"known IDs", []ListItem{{Title: "Night Garden", AltTitles: []string{"x", "y"}, ExternalIDs: ids("anilist:1", "mal:11")}}, 0, 0, 1},
 		{"title", []ListItem{{Title: "River Song", Authors: []string{"C. Pen"}}}, 1, 1, 0},
 		{"unknown IDs", unknown, 10, 0, 20},
-		{"a site that is down is asked three times", down, 10, 0, maxLookupFailures},
+		{"a site that is down is asked every time: it answers at once", down, 10, 0, 10},
 		{"as much as an item can hold", []ListItem{many}, 3, 5 + maxExactReads, maxIDLookups},
 	} {
 		f.meta.Calls()
@@ -464,28 +489,120 @@ func TestMatchListUnreadEntry(t *testing.T) {
 	}
 }
 
-// TestMatchListSiteOff: items left unclear because a site isn't asked any
-// more name it, from the lookup that gave up on it.
+// TestMatchListSiteOff: a site that gives no answer in time isn't asked
+// again in that preview after a few tries, and the items still name it.
 func TestMatchListSiteOff(t *testing.T) {
 	t.Parallel()
 	f := newListFixture(t, listCatalogue(t))
-	f.meta.SetProviderDown("downsite", true)
+	f.meta.SetProviderHang("slowsite")
+	f.n.imp.lookupTimeout = 300 * time.Millisecond
 	var items []ListItem
-	for i := range maxLookupFailures + 1 {
-		items = append(items, ListItem{Title: "Nothing", ExternalIDs: ids(fmt.Sprintf("downsite:%d", i))})
+	for i := range maxLookupTimeouts + 2 {
+		items = append(items, ListItem{Title: "Nothing", ExternalIDs: ids(fmt.Sprintf("slowsite:%d", i))})
 	}
+	f.meta.Calls()
 	id := f.draft(items...)
 	waitState(t, f.n.imp, f.user, id, is(StatePreview))
-	off := fmt.Sprintf(whySitesOff, "downsite")
+	if _, _, lookups := f.meta.Calls(); lookups != maxLookupTimeouts {
+		t.Errorf("%d lookups, want %d", lookups, maxLookupTimeouts)
+	}
+	want := fmt.Sprintf(whySitesDown, "slowsite")
 	for i, it := range f.items(id) {
-		want := off
-		if i < maxLookupFailures-1 {
-			want = whyIDUnchecked
-		}
 		if it.Message != want {
 			t.Errorf("item %d: %q, want %q", i, it.Message, want)
 		}
 	}
+}
+
+// TestMatchListSiteDownKnownIDs: a site that can't be asked doesn't keep the
+// preview from asking for its IDs the service knows.
+func TestMatchListSiteDownKnownIDs(t *testing.T) {
+	t.Parallel()
+	mf := listCatalogue(t)
+	mf.SetProviderDown("anilist", true)
+	f := newListFixture(t, mf)
+	var items []ListItem
+	for i := range maxLookupTimeouts + 2 {
+		items = append(items, ListItem{Title: "Nothing", ExternalIDs: ids(fmt.Sprintf("anilist:%d", 900+i))})
+	}
+	id := f.draft(append(items, ListItem{Title: "River Song", ExternalIDs: ids("anilist:4")})...)
+	waitState(t, f.n.imp, f.user, id, is(StatePreview))
+	if it := f.items(id)[len(items)]; it.Outcome != OutcomeReady || it.EntryID != "river" {
+		t.Fatalf("%s %q %q", it.Outcome, it.EntryID, it.Message)
+	}
+}
+
+// TestMatchListIDOrder: with shared IDs, the order of an item's IDs changes
+// neither the outcome nor the candidates.
+func TestMatchListIDOrder(t *testing.T) {
+	t.Parallel()
+	mf := listCatalogue(t)
+	add := func(id, title string, externalIDs ...string) {
+		mf.AddEntry(entry(id, title, "", manga, 2000, externalIDs...))
+	}
+	// Seven works share mal:100, the first and the sixth also mal:200.
+	for i := 1; i <= 7; i++ {
+		more := []string{"mal:100"}
+		if i == 1 || i == 6 {
+			more = append(more, "mal:200")
+		}
+		if i == 6 {
+			more = append(more, "mal:600")
+		}
+		add(fmt.Sprintf("s%d", i), "Seven", more...)
+	}
+	// Two shared IDs with one work in common.
+	add("p1", "Pair", "mal:300", "mal:400")
+	add("p2", "Pair", "mal:300")
+	add("p3", "Pair", "mal:400")
+	f := newListFixture(t, mf)
+	cases := []struct {
+		name            string
+		title           string
+		ids             []string
+		outcome, entry  string
+		message, wanted string
+	}{
+		{"both on two works", "Seven", []string{"mal:100", "mal:200"}, OutcomeNeedsChoice, "", whyIDShared, ""},
+		{"one in common", "Pair", []string{"mal:300", "mal:400"}, OutcomeNeedsChoice, "", whyIDShared, ""},
+		{"an ID of the sixth alone", "Seven", []string{"mal:100", "mal:600"}, OutcomeReady, "s6", "", ""},
+		{"three IDs", "Seven", []string{"mal:100", "mal:200", "mal:600"}, OutcomeReady, "s6", "", ""},
+	}
+	var items []ListItem
+	var of []int
+	for n, c := range cases {
+		for _, order := range permutations(c.ids) {
+			items, of = append(items, ListItem{Title: c.title, ExternalIDs: ids(order...)}), append(of, n)
+		}
+	}
+	id := f.draft(items...)
+	waitState(t, f.n.imp, f.user, id, is(StatePreview))
+	first := map[int]string{}
+	for i, it := range f.items(id) {
+		c := cases[of[i]]
+		if it.Outcome != c.outcome || it.EntryID != c.entry || it.Message != c.message {
+			t.Errorf("%s %v: %s %q %q", c.name, items[i].ExternalIDs, it.Outcome, it.EntryID, it.Message)
+		}
+		got := candidateIDs(t, it)
+		if want, ok := first[of[i]]; !ok {
+			first[of[i]] = got
+		} else if got != want {
+			t.Errorf("%s %v: candidates %q, in another order %q", c.name, items[i].ExternalIDs, got, want)
+		}
+	}
+}
+
+func permutations(xs []string) [][]string {
+	if len(xs) < 2 {
+		return [][]string{xs}
+	}
+	var out [][]string
+	for i, x := range xs {
+		for _, rest := range permutations(slices.Delete(slices.Clone(xs), i, i+1)) {
+			out = append(out, append([]string{x}, rest...))
+		}
+	}
+	return out
 }
 
 // TestRematch: not_found items are matched again, on request also those

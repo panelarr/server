@@ -545,7 +545,7 @@ a provider that can look up other sites' IDs when it doesn't know one.
 | Leads to an entry | See step 2 |
 | Leads to several entries | See [below](#an-id-that-several-works-carry) |
 | Is unknown to the catalogue | Counts neither for nor against: steps 3 and 4 go on. The message says so when they find nothing |
-| Can't be checked: the metadata service says a provider that may know it can't be asked, no answer comes in time, or the item has more than five IDs to ask for | As unknown, but step 4 isn't enough then. The message says that matching again later may help, and names a site the preview has [stopped asking](#what-a-preview-asks-of-the-metadata-service) |
+| Can't be checked: the metadata service says a provider that may know it can't be asked, no answer comes in time, or the item has more than five IDs to ask for | As unknown, but step 4 isn't enough then. The message says that matching again later may help, and names the sites that couldn't be asked |
 | Leads to an entry the catalogue has marked as removed | As unknown |
 
 #### An ID that several works carry
@@ -557,7 +557,9 @@ which is meant: the item is `needs_choice` with "several works carry its ID", an
 Another ID of the item decides when it leads to just one of them: that entry is then checked like any other. Its title, its
 authors, its type and its year don't decide, since an ID in doubt isn't settled by weaker facts.
 
-An ID that an entry already found lists isn't looked up, so the item's other IDs are not checked for being shared.
+An item's IDs are looked up in a fixed order, so the order in the list changes nothing. An ID that an entry already found
+lists isn't looked up, so it isn't checked for being shared, until one of the item's IDs turns out to be: then the rest
+are all looked up.
 
 #### What speaks against an entry
 
@@ -619,8 +621,10 @@ on a server. There is no pause between items: the next call waits for the last o
 
 So an item costs 16 calls at the very most, and one with a good ID costs one. An ID the catalogue doesn't know may cost the
 metadata service a request to a provider, at that provider's own rate limit: thousands of unknown IDs can take hours,
-one at a time. After three failures in a row for one site, the rest of that preview doesn't ask for its IDs any more; the
-items this leaves unclear name the site, and matching them again asks it anew.
+one at a time. After three lookups in a row for one site got no answer in time, the rest of that preview doesn't ask for
+its IDs any more; the items this leaves unclear name the site, and matching them again asks it anew. An answer that the site
+can't be asked, as when its plugin is down, costs no time and doesn't count: the metadata service still answers for the IDs
+it knows.
 
 **Measured** with the real metadata service and PostgreSQL on one busy 10-core machine, a made-up catalogue of 150,000 works
 with 600,000 titles, and somebody else searching four times a second all the while:

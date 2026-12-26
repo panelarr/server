@@ -504,7 +504,8 @@ exactly the same data counts once.
   started while a batch is being added starts after it, with the whole batch; a batch after that is refused.
 - **An interrupted preview goes on.** A backup can be uploaded again; a draft's items can't. So the preview of a list
   that was cancelled or failed can be started again, and matches what is left. Until then no entry can be chosen for
-  its items (`409`, `import_preview_unfinished`), since a choice after a cancel applies at once. Skipping works.
+  its items (`409`, `import_preview_unfinished`), since a choice after a cancel applies at once. Items that aren't matched
+  yet can't be skipped either; the others can.
 
 ### Matching a list
 
@@ -579,4 +580,28 @@ suggested. The catalogue is searched with the first 500 bytes of a title and com
 
 #### What a preview asks of the metadata service
 
-LOADSECTION
+Items are matched one after another, so an import has one call in flight at any time, and at most two previews run at once
+on a server. There is no pause between items: the next call waits for the last one's answer, so a slow service is asked less.
+
+| Item | Calls |
+|---|---|
+| IDs that lead to one entry that fits | 1 lookup: the other IDs are compared with what the entry lists |
+| Title and author, or title, year and type | 1 search (at most 3, when alternative titles are needed) and one read for each of the first hits, at most 5; at most 3 more reads for entries further down with the same title |
+| IDs nobody knows | 1 lookup each, at most 5, then as above |
+
+So an item costs 16 calls at the very most, and one with a good ID costs one. An ID the catalogue doesn't know may cost the
+metadata service a request to a provider, at that provider's own rate limit: thousands of unknown IDs can take hours,
+one at a time. After three failures in a row for one site, the rest of that preview doesn't ask for its IDs any more.
+
+**Measured** with the real metadata service and PostgreSQL on one busy 10-core machine, a made-up catalogue of 150,000 works
+with 600,000 titles, and somebody else searching four times a second all the while:
+
+| List | Preview | The other's searches, median / 95th percentile |
+|---|---|---|
+| 5,000 items, 60% with IDs, 40% with title and author | 2 min 39 s | 22 / 70 ms; before it 66 / 144 ms, when the machine was busier |
+| 600 items with IDs | 14 s | 95 / 186 ms; before it 147 / 638 ms |
+| 600 items with title and author | 1 min 37 s | 61 / 114 ms; before it 79 / 652 ms |
+| 300 items with two alternative titles each | 1 min 32 s | 70 / 193 ms; before it 64 / 153 ms |
+
+The searches varied more with what else the machine did than with the preview. IDs that a provider has to be asked for
+weren't part of the measurement.

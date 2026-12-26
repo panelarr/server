@@ -108,7 +108,7 @@ func writeError(log *slog.Logger) func(w http.ResponseWriter, r *http.Request, e
 
 // The spec check knows a date-time only by its shape; this one refuses what
 // can't be read as a time (30 February), naming the field.
-var _ = func() struct{} {
+func init() {
 	openapi3.DefineStringFormatValidator("date-time", openapi3.NewCallbackValidator(func(s string) error {
 		var t time.Time
 		if t.UnmarshalText([]byte(s)) != nil {
@@ -116,8 +116,7 @@ var _ = func() struct{} {
 		}
 		return nil
 	}))
-	return struct{}{}
-}()
+}
 
 // writeBadRequest answers requests the generated code couldn't decode
 // (bad parameters or JSON). What passed the spec check is mostly a number

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // maxResponseBytes caps one answer of the API.
@@ -28,6 +29,11 @@ type API struct {
 	handler http.Handler
 	base    string
 	from    *http.Request
+	// web is the public URL of the web app, or "".
+	web string
+	// charge, when set, counts each call against the caller's rate before
+	// it is made.
+	charge func() error
 }
 
 // viaAssistant marks the context of the API calls tools make. Only this
@@ -59,6 +65,11 @@ func (e *APIError) Error() string {
 // parameters escaped; a non-nil in is sent as JSON, and a successful answer
 // is decoded into a non-nil out.
 func (a *API) Do(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	if a.charge != nil {
+		if err := a.charge(); err != nil {
+			return err
+		}
+	}
 	var body io.Reader
 	if in != nil {
 		raw, err := json.Marshal(in)
@@ -103,9 +114,17 @@ func (a *API) Do(ctx context.Context, method, path string, query url.Values, in,
 		var p struct {
 			Code   string `json:"code"`
 			Detail string `json:"detail"`
+			Errors []struct {
+				Field   string `json:"field"`
+				Message string `json:"message"`
+			} `json:"errors"`
 		}
 		_ = json.Unmarshal(res.body.Bytes(), &p)
-		return &APIError{Status: res.status, Code: clean(p.Code, maxName), Detail: clean(p.Detail, maxMessage)}
+		detail := p.Detail
+		for _, f := range p.Errors {
+			detail += "; " + f.Field + ": " + f.Message
+		}
+		return &APIError{Status: res.status, Code: clean(p.Code, maxName), Detail: clean(strings.TrimPrefix(detail, "; "), maxMessage)}
 	}
 	if out == nil {
 		return nil

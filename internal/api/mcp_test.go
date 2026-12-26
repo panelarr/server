@@ -140,11 +140,12 @@ func TestMCPCatalogueTools(t *testing.T) {
 			var names []string
 			for _, tool := range tools.Tools {
 				names = append(names, tool.Name)
-				if !tool.Annotations.ReadOnlyHint {
+				if !strings.HasPrefix(tool.Name, "import_") && !tool.Annotations.ReadOnlyHint {
 					t.Errorf("%s isn't marked read-only", tool.Name)
 				}
 			}
-			if strings.Join(names, ",") != "get_catalogue_entries,search_catalogue" {
+			want := append(append([]string{"get_catalogue_entries"}, mcpImportTools...), "search_catalogue")
+			if strings.Join(names, ",") != strings.Join(want, ",") {
 				t.Fatalf("tools %v", names)
 			}
 

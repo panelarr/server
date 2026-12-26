@@ -6486,7 +6486,6 @@ components:
       properties:
         revision:
           type: string
-          minLength: 1
           description: |
             The `revision` of the import you looked at. Leave it out to apply
             without a comparison; an empty one is refused.

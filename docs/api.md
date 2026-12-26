@@ -45,7 +45,7 @@ Each user keeps named views of their own library under `/me/library-views`: a na
 
 ## Imports
 
-Each user imports their own library and reading state from a Suwayomi or Mihon backup under `/me/imports` (tag `imports`); see [import.md](import.md) for how series are matched.
+Each user imports their own library and reading state from a Suwayomi or Mihon backup, or from a list of titles, under `/me/imports` (tag `imports`); see [import.md](import.md) for how series are matched.
 
 - `POST /me/imports` takes the backup as the multipart field `file`. This one operation accepts bodies up to 64 MiB (`413 too_large` above); every other operation keeps the 1 MiB limit. The server parses the file during the request and keeps only the parsed series, never the file. A file that isn't a usable backup answers `422 bad_backup` and creates nothing.
 - The answer is `202` with an import in state `previewing`. The preview (task `import.preview`) matches each series in the background; the import then moves to `preview`, or `failed` with a `message`. Nothing in the library changes until the import is applied.
@@ -56,6 +56,8 @@ Each user imports their own library and reading state from a Suwayomi or Mihon b
 - `POST /me/imports/{id}/cancel` stops a preview or an apply: `200` with the import `cancelled`. What was applied stays, and applying again resumes. An import that isn't running answers `409 import_not_running`.
 - `POST /me/imports/{id}/items/{idx}/resolve` with `{"entry_id": …}` gives a `needs_choice`, `not_found` or skipped series its catalogue entry; with `{"skip": true}` it leaves out a series not applied yet. Before apply, the choice goes with the rest; after it, the series is applied right away. `400` on `entry_id` for an entry the user may not see, `422 not_allowed` for one they may not add, `409 import_running` while the import runs, `409 import_item_state` for a series in another state.
 - Outcomes per series: `pending`, `ready`, `in_library`, `needs_choice` (with candidates), `not_found`, `source_missing`, `not_allowed` (with a `message`). What apply did is the series' `result`: `applied`, `already_imported` or `skipped` (filter with `?result=`; the import counts them in `results`). Each series also says how many of its chapters were `placed`, are `pending` (waiting for the work's chapters, up to 24 hours) or `unplaced`.
+- **Lists.** `POST /me/imports/lists` with `{"name": …}` opens a draft (`201`, state `draft`), or returns the open draft of that name (`200`); another name answers `409 import_draft_open`. `POST /me/imports/{id}/items` adds up to 100 items to it and answers for each: `accepted`, `replaced` (the same `ref` again) or `invalid` with `field` and `reason`. `POST /me/imports/{id}/preview` closes the draft and starts the preview (`202`; `409 import_empty` without items). Items after that answer `409 import_not_draft`. From there on, a list is an import like any other.
+- `POST /me/imports/lists/upload` takes a whole list as a JSON file in the multipart field `file` (64 MiB), under the rules of `POST /me/imports`. A file that isn't right answers `422 bad_list` with up to 20 `errors` and creates nothing. See [import.md](import.md#importing-a-list) for the format and its limits.
 - Imports are private: another user's import answers `404` on every call. `import.progress` and `import.finished` go only to the owner's event streams.
 
 ## Changes within v1
@@ -68,4 +70,6 @@ Endpoints and fields are only added within v1, with one deliberate exception:
 
 Requests are checked against the spec before they reach a handler: wrong types, missing fields, unknown enum values, lengths and patterns answer `400 invalid_request` with one `errors` entry per field.
 
-Text can't contain the NUL character (U+0000): PostgreSQL can't store it. A NUL in a path or query parameter, or in any string or key of a JSON body (`\u0000`), answers `400 invalid_request` naming the field (e.g. `definition.types.0`), for every operation, before the spec check. Uploads (operations with `x-panelarr-max-body`, such as `POST /me/imports`) stream to their handler: their body is neither buffered for this check nor validated against the spec, and the handler checks it.
+Text can't contain the NUL character (U+0000): PostgreSQL can't store it. A NUL in a path or query parameter, or in any string or key of a JSON body (`\u0000`), answers `400 invalid_request` naming the field (e.g. `definition.types.0`), for every operation, before the spec check. A JSON body over 1 MiB answers `413 too_large`.
+
+Uploads (operations with `x-panelarr-max-body`, such as `POST /me/imports`) stream to their handler: their body is neither buffered for this check nor validated against the spec, and the handler checks it.

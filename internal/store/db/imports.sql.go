@@ -58,7 +58,7 @@ func (q *Queries) AttachedSeriesByKey(ctx context.Context, arg AttachedSeriesByK
 const cancelImport = `-- name: CancelImport :one
 UPDATE imports SET state = 'cancelled', message = 'cancelled', finished_at = now()
 WHERE id = $1 AND user_id = $2 AND state IN ('previewing', 'applying')
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
 `
 
 type CancelImportParams struct {
@@ -80,6 +80,7 @@ func (q *Queries) CancelImport(ctx context.Context, arg CancelImportParams) (Imp
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
@@ -172,7 +173,7 @@ func (q *Queries) CountImports(ctx context.Context, userID uuid.UUID) (int32, er
 const createImport = `-- name: CreateImport :one
 INSERT INTO imports (user_id, format, file_sha256, state, summary)
 VALUES ($1, $2, $3, 'previewing', $4)
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
 `
 
 type CreateImportParams struct {
@@ -201,12 +202,56 @@ func (q *Queries) CreateImport(ctx context.Context, arg CreateImportParams) (Imp
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
+	)
+	return i, err
+}
+
+const createListImport = `-- name: CreateListImport :one
+INSERT INTO imports (user_id, format, name, file_sha256, state, summary)
+VALUES ($1, 'list', $2, $3, $4, $5)
+ON CONFLICT (user_id) WHERE state = 'draft' DO NOTHING
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+`
+
+type CreateListImportParams struct {
+	UserID     uuid.UUID
+	Name       string
+	FileSha256 string
+	State      string
+	Summary    []byte
+}
+
+// A list, as an open draft or (uploaded whole) previewing. No row when the
+// user has an open draft already; a second running import still violates
+// imports_running_key.
+func (q *Queries) CreateListImport(ctx context.Context, arg CreateListImportParams) (Import, error) {
+	row := q.db.QueryRow(ctx, createListImport,
+		arg.UserID,
+		arg.Name,
+		arg.FileSha256,
+		arg.State,
+		arg.Summary,
+	)
+	var i Import
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Format,
+		&i.FileSha256,
+		&i.State,
+		&i.TaskID,
+		&i.Summary,
+		&i.Message,
+		&i.CreatedAt,
+		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
 
 const deleteImport = `-- name: DeleteImport :one
-DELETE FROM imports WHERE id = $1 AND user_id = $2 RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at
+DELETE FROM imports WHERE id = $1 AND user_id = $2 RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
 `
 
 type DeleteImportParams struct {
@@ -228,6 +273,7 @@ func (q *Queries) DeleteImport(ctx context.Context, arg DeleteImportParams) (Imp
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
@@ -254,7 +300,7 @@ func (q *Queries) FailStaleImports(ctx context.Context, arg FailStaleImportsPara
 }
 
 const findImportByFile = `-- name: FindImportByFile :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at FROM imports
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports
 WHERE user_id = $1 AND file_sha256 = $2 AND state NOT IN ('failed', 'cancelled')
 ORDER BY created_at DESC LIMIT 1
 `
@@ -280,6 +326,7 @@ func (q *Queries) FindImportByFile(ctx context.Context, arg FindImportByFilePara
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
@@ -287,7 +334,7 @@ func (q *Queries) FindImportByFile(ctx context.Context, arg FindImportByFilePara
 const finishImportApply = `-- name: FinishImportApply :one
 UPDATE imports SET state = $1, message = $2, finished_at = now()
 WHERE id = $3 AND state = 'applying'
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
 `
 
 type FinishImportApplyParams struct {
@@ -311,6 +358,7 @@ func (q *Queries) FinishImportApply(ctx context.Context, arg FinishImportApplyPa
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
@@ -361,7 +409,7 @@ const finishImportPreview = `-- name: FinishImportPreview :one
 UPDATE imports SET state = $1, summary = summary || $2::jsonb, message = $3,
     finished_at = CASE WHEN $1::text IN ('failed', 'cancelled') THEN now() ELSE finished_at END
 WHERE id = $4 AND state = 'previewing'
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
 `
 
 type FinishImportPreviewParams struct {
@@ -391,12 +439,13 @@ func (q *Queries) FinishImportPreview(ctx context.Context, arg FinishImportPrevi
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
 
 const getImport = `-- name: GetImport :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at FROM imports WHERE id = $1 AND user_id = $2
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE id = $1 AND user_id = $2
 `
 
 type GetImportParams struct {
@@ -418,12 +467,13 @@ func (q *Queries) GetImport(ctx context.Context, arg GetImportParams) (Import, e
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
 
 const getImportByID = `-- name: GetImportByID :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at FROM imports WHERE id = $1
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE id = $1
 `
 
 // For the import's own tasks, which act for its user.
@@ -441,12 +491,36 @@ func (q *Queries) GetImportByID(ctx context.Context, id uuid.UUID) (Import, erro
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
+	)
+	return i, err
+}
+
+const getImportDraft = `-- name: GetImportDraft :one
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE user_id = $1 AND state = 'draft'
+`
+
+func (q *Queries) GetImportDraft(ctx context.Context, userID uuid.UUID) (Import, error) {
+	row := q.db.QueryRow(ctx, getImportDraft, userID)
+	var i Import
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Format,
+		&i.FileSha256,
+		&i.State,
+		&i.TaskID,
+		&i.Summary,
+		&i.Message,
+		&i.CreatedAt,
+		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
 
 const getImportItem = `-- name: GetImportItem :one
-SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until FROM import_items WHERE import_id = $1 AND idx = $2
+SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list FROM import_items WHERE import_id = $1 AND idx = $2
 `
 
 type GetImportItemParams struct {
@@ -485,6 +559,8 @@ func (q *Queries) GetImportItem(ctx context.Context, arg GetImportItemParams) (I
 		&i.Unplaced,
 		&i.PendingChapters,
 		&i.PendingUntil,
+		&i.Ref,
+		&i.List,
 	)
 	return i, err
 }
@@ -531,7 +607,7 @@ func (q *Queries) ImportBookmarks(ctx context.Context, arg ImportBookmarksParams
 }
 
 const importItemsToApply = `-- name: ImportItemsToApply :many
-SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until FROM import_items
+SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list FROM import_items
 WHERE import_id = $1 AND applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing') AND idx > $2
 ORDER BY idx LIMIT $3
 `
@@ -580,6 +656,8 @@ func (q *Queries) ImportItemsToApply(ctx context.Context, arg ImportItemsToApply
 			&i.Unplaced,
 			&i.PendingChapters,
 			&i.PendingUntil,
+			&i.Ref,
+			&i.List,
 		); err != nil {
 			return nil, err
 		}
@@ -589,6 +667,131 @@ func (q *Queries) ImportItemsToApply(ctx context.Context, arg ImportItemsToApply
 		return nil, err
 	}
 	return items, nil
+}
+
+const importListCategories = `-- name: ImportListCategories :many
+SELECT c.name::text AS name, count(*)::int AS series
+FROM import_items i, unnest(i.categories) AS c(name)
+WHERE i.import_id = $1 GROUP BY c.name ORDER BY series DESC, c.name
+`
+
+type ImportListCategoriesRow struct {
+	Name   string
+	Series int32
+}
+
+// The categories of a list's items with how many items each has.
+func (q *Queries) ImportListCategories(ctx context.Context, importID uuid.UUID) ([]ImportListCategoriesRow, error) {
+	rows, err := q.db.Query(ctx, importListCategories, importID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ImportListCategoriesRow{}
+	for rows.Next() {
+		var i ImportListCategoriesRow
+		if err := rows.Scan(&i.Name, &i.Series); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const importListRefs = `-- name: ImportListRefs :many
+SELECT ref, idx, coalesce((list->'counts'->>'chapters')::int, 0)::int AS chapters
+FROM import_items WHERE import_id = $1 AND ref <> '' AND ref = ANY($2::text[])
+`
+
+type ImportListRefsParams struct {
+	ImportID uuid.UUID
+	Refs     []string
+}
+
+type ImportListRefsRow struct {
+	Ref      string
+	Idx      int32
+	Chapters int32
+}
+
+// The items of a list that have one of the refs.
+func (q *Queries) ImportListRefs(ctx context.Context, arg ImportListRefsParams) ([]ImportListRefsRow, error) {
+	rows, err := q.db.Query(ctx, importListRefs, arg.ImportID, arg.Refs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ImportListRefsRow{}
+	for rows.Next() {
+		var i ImportListRefsRow
+		if err := rows.Scan(&i.Ref, &i.Idx, &i.Chapters); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const importListTotals = `-- name: ImportListTotals :one
+SELECT count(*)::int AS items, count(*) FILTER (WHERE outcome = 'pending')::int AS pending,
+    coalesce(max(idx), -1)::int AS last_idx,
+    coalesce(sum(chapters_read), 0)::int AS chapters_read, coalesce(sum(bookmarks), 0)::int AS bookmarks,
+    coalesce(sum((list->'counts'->>'chapters')::int), 0)::int AS chapters,
+    coalesce(sum((list->'counts'->>'in_progress')::int), 0)::int AS in_progress,
+    coalesce(sum((list->'counts'->>'dated')::int), 0)::int AS dated,
+    count(*) FILTER (WHERE list->'year' IS NOT NULL)::int AS with_year,
+    count(*) FILTER (WHERE list->'type' IS NOT NULL)::int AS with_type,
+    count(*) FILTER (WHERE list->'external_ids' IS NOT NULL)::int AS with_external_ids,
+    count(*) FILTER (WHERE list->'last_read_at' IS NOT NULL)::int AS with_last_read_at,
+    count(*) FILTER (WHERE list->'read_through' IS NOT NULL)::int AS with_read_through,
+    count(*) FILTER (WHERE cardinality(categories) > 0)::int AS with_categories
+FROM import_items WHERE import_id = $1
+`
+
+type ImportListTotalsRow struct {
+	Items           int32
+	Pending         int32
+	LastIdx         int32
+	ChaptersRead    int32
+	Bookmarks       int32
+	Chapters        int32
+	InProgress      int32
+	Dated           int32
+	WithYear        int32
+	WithType        int32
+	WithExternalIds int32
+	WithLastReadAt  int32
+	WithReadThrough int32
+	WithCategories  int32
+}
+
+// What a list holds, and how many items have the fields nothing uses yet.
+func (q *Queries) ImportListTotals(ctx context.Context, importID uuid.UUID) (ImportListTotalsRow, error) {
+	row := q.db.QueryRow(ctx, importListTotals, importID)
+	var i ImportListTotalsRow
+	err := row.Scan(
+		&i.Items,
+		&i.Pending,
+		&i.LastIdx,
+		&i.ChaptersRead,
+		&i.Bookmarks,
+		&i.Chapters,
+		&i.InProgress,
+		&i.Dated,
+		&i.WithYear,
+		&i.WithType,
+		&i.WithExternalIds,
+		&i.WithLastReadAt,
+		&i.WithReadThrough,
+		&i.WithCategories,
+	)
+	return i, err
 }
 
 const importMissingSources = `-- name: ImportMissingSources :many
@@ -785,7 +988,7 @@ type InsertImportItemsParams struct {
 const listImportItems = `-- name: ListImportItems :many
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories,
     outcome, work_id, entry_id, source_id, source_state, candidates, chapters_read, bookmarks, pending, message,
-    result, applied_at, placed, unplaced, jsonb_array_length(chapters)::int AS chapters
+    result, applied_at, placed, unplaced, ref, list, jsonb_array_length(chapters)::int AS chapters
 FROM import_items
 WHERE import_id = $1 AND ($2::text IS NULL OR outcome = $2)
   AND ($3::text IS NULL OR result = $3) AND idx > $4
@@ -825,6 +1028,8 @@ type ListImportItemsRow struct {
 	AppliedAt      *time.Time
 	Placed         int32
 	Unplaced       int32
+	Ref            string
+	List           []byte
 	Chapters       int32
 }
 
@@ -868,6 +1073,8 @@ func (q *Queries) ListImportItems(ctx context.Context, arg ListImportItemsParams
 			&i.AppliedAt,
 			&i.Placed,
 			&i.Unplaced,
+			&i.Ref,
+			&i.List,
 			&i.Chapters,
 		); err != nil {
 			return nil, err
@@ -881,7 +1088,7 @@ func (q *Queries) ListImportItems(ctx context.Context, arg ListImportItemsParams
 }
 
 const listImports = `-- name: ListImports :many
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at FROM imports WHERE user_id = $1
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE user_id = $1
   AND ($2::timestamptz IS NULL
        OR (created_at, id) < ($2::timestamptz, $3::uuid))
 ORDER BY created_at DESC, id DESC LIMIT $4
@@ -920,6 +1127,7 @@ func (q *Queries) ListImports(ctx context.Context, arg ListImportsParams) ([]Imp
 			&i.Message,
 			&i.CreatedAt,
 			&i.FinishedAt,
+			&i.Name,
 		); err != nil {
 			return nil, err
 		}
@@ -931,8 +1139,38 @@ func (q *Queries) ListImports(ctx context.Context, arg ListImportsParams) ([]Imp
 	return items, nil
 }
 
+const lockImport = `-- name: LockImport :one
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE id = $1 AND user_id = $2 FOR UPDATE
+`
+
+type LockImportParams struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+// Adding to a draft and starting its preview take this lock, so items
+// never arrive once matching started.
+func (q *Queries) LockImport(ctx context.Context, arg LockImportParams) (Import, error) {
+	row := q.db.QueryRow(ctx, lockImport, arg.ID, arg.UserID)
+	var i Import
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Format,
+		&i.FileSha256,
+		&i.State,
+		&i.TaskID,
+		&i.Summary,
+		&i.Message,
+		&i.CreatedAt,
+		&i.FinishedAt,
+		&i.Name,
+	)
+	return i, err
+}
+
 const lockImportItem = `-- name: LockImportItem :one
-SELECT import_items.import_id, import_items.idx, import_items.title, import_items.author, import_items.artist, import_items.source_compat_id, import_items.source_name, import_items.series_key, import_items.added_at, import_items.categories, import_items.outcome, import_items.work_id, import_items.entry_id, import_items.source_id, import_items.source_state, import_items.candidates, import_items.chapters, import_items.chapters_read, import_items.bookmarks, import_items.pending, import_items.message, import_items.result, import_items.applied_at, import_items.placed, import_items.unplaced, import_items.pending_chapters, import_items.pending_until, imports.user_id, imports.created_at AS import_created_at
+SELECT import_items.import_id, import_items.idx, import_items.title, import_items.author, import_items.artist, import_items.source_compat_id, import_items.source_name, import_items.series_key, import_items.added_at, import_items.categories, import_items.outcome, import_items.work_id, import_items.entry_id, import_items.source_id, import_items.source_state, import_items.candidates, import_items.chapters, import_items.chapters_read, import_items.bookmarks, import_items.pending, import_items.message, import_items.result, import_items.applied_at, import_items.placed, import_items.unplaced, import_items.pending_chapters, import_items.pending_until, import_items.ref, import_items.list, imports.user_id, imports.created_at AS import_created_at
 FROM import_items JOIN imports ON imports.id = import_items.import_id
 WHERE import_items.import_id = $1 AND import_items.idx = $2
 FOR UPDATE OF import_items
@@ -981,6 +1219,8 @@ func (q *Queries) LockImportItem(ctx context.Context, arg LockImportItemParams) 
 		&i.ImportItem.Unplaced,
 		&i.ImportItem.PendingChapters,
 		&i.ImportItem.PendingUntil,
+		&i.ImportItem.Ref,
+		&i.ImportItem.List,
 		&i.UserID,
 		&i.ImportCreatedAt,
 	)
@@ -988,7 +1228,7 @@ func (q *Queries) LockImportItem(ctx context.Context, arg LockImportItemParams) 
 }
 
 const pendingImportItems = `-- name: PendingImportItems :many
-SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key
+SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, list
 FROM import_items WHERE import_id = $1 AND outcome = 'pending' AND idx > $2
 ORDER BY idx LIMIT $3
 `
@@ -1008,6 +1248,7 @@ type PendingImportItemsRow struct {
 	SourceCompatID string
 	SourceName     string
 	SeriesKey      string
+	List           []byte
 }
 
 // The next series the preview hasn't matched yet.
@@ -1029,6 +1270,7 @@ func (q *Queries) PendingImportItems(ctx context.Context, arg PendingImportItems
 			&i.SourceCompatID,
 			&i.SourceName,
 			&i.SeriesKey,
+			&i.List,
 		); err != nil {
 			return nil, err
 		}
@@ -1099,7 +1341,7 @@ func (q *Queries) PendingImportItemsOnWork(ctx context.Context, workID uuid.Null
 }
 
 const runningImport = `-- name: RunningImport :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at FROM imports WHERE user_id = $1 AND state IN ('previewing', 'applying') LIMIT 1
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE user_id = $1 AND state IN ('previewing', 'applying') LIMIT 1
 `
 
 func (q *Queries) RunningImport(ctx context.Context, userID uuid.UUID) (Import, error) {
@@ -1116,6 +1358,7 @@ func (q *Queries) RunningImport(ctx context.Context, userID uuid.UUID) (Import, 
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
 }
@@ -1223,6 +1466,20 @@ func (q *Queries) SetImportItemPending(ctx context.Context, arg SetImportItemPen
 	return err
 }
 
+const setImportSummary = `-- name: SetImportSummary :exec
+UPDATE imports SET summary = $1 WHERE id = $2
+`
+
+type SetImportSummaryParams struct {
+	Summary []byte
+	ID      uuid.UUID
+}
+
+func (q *Queries) SetImportSummary(ctx context.Context, arg SetImportSummaryParams) error {
+	_, err := q.db.Exec(ctx, setImportSummary, arg.Summary, arg.ID)
+	return err
+}
+
 const setImportTask = `-- name: SetImportTask :exec
 UPDATE imports SET task_id = $1 WHERE id = $2
 `
@@ -1241,7 +1498,7 @@ const startImportApply = `-- name: StartImportApply :one
 UPDATE imports SET state = 'applying', message = '', finished_at = NULL
 WHERE id = $1 AND user_id = $2 AND state IN ('preview', 'cancelled', 'failed')
   AND NOT EXISTS (SELECT 1 FROM import_items WHERE import_id = imports.id AND outcome = 'pending')
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
 `
 
 type StartImportApplyParams struct {
@@ -1265,8 +1522,74 @@ func (q *Queries) StartImportApply(ctx context.Context, arg StartImportApplyPara
 		&i.Message,
 		&i.CreatedAt,
 		&i.FinishedAt,
+		&i.Name,
 	)
 	return i, err
+}
+
+const startListPreview = `-- name: StartListPreview :one
+UPDATE imports SET state = 'previewing', message = '', finished_at = NULL
+WHERE id = $1
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+`
+
+func (q *Queries) StartListPreview(ctx context.Context, id uuid.UUID) (Import, error) {
+	row := q.db.QueryRow(ctx, startListPreview, id)
+	var i Import
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Format,
+		&i.FileSha256,
+		&i.State,
+		&i.TaskID,
+		&i.Summary,
+		&i.Message,
+		&i.CreatedAt,
+		&i.FinishedAt,
+		&i.Name,
+	)
+	return i, err
+}
+
+const upsertImportListItem = `-- name: UpsertImportListItem :exec
+INSERT INTO import_items (import_id, idx, ref, title, author, source_compat_id, series_key, added_at, categories, chapters, chapters_read, bookmarks, list)
+VALUES ($1, $2, $3, $4, $5, '', '', $6, $7, $8, $9, $10, $11)
+ON CONFLICT (import_id, idx) DO UPDATE SET
+    title = EXCLUDED.title, author = EXCLUDED.author, added_at = EXCLUDED.added_at, categories = EXCLUDED.categories,
+    chapters = EXCLUDED.chapters, chapters_read = EXCLUDED.chapters_read, bookmarks = EXCLUDED.bookmarks, list = EXCLUDED.list
+`
+
+type UpsertImportListItemParams struct {
+	ImportID     uuid.UUID
+	Idx          int32
+	Ref          string
+	Title        string
+	Author       string
+	AddedAt      *time.Time
+	Categories   []string
+	Chapters     []byte
+	ChaptersRead int32
+	Bookmarks    int32
+	List         []byte
+}
+
+// An item of a draft: new at its idx, or replacing the one there.
+func (q *Queries) UpsertImportListItem(ctx context.Context, arg UpsertImportListItemParams) error {
+	_, err := q.db.Exec(ctx, upsertImportListItem,
+		arg.ImportID,
+		arg.Idx,
+		arg.Ref,
+		arg.Title,
+		arg.Author,
+		arg.AddedAt,
+		arg.Categories,
+		arg.Chapters,
+		arg.ChaptersRead,
+		arg.Bookmarks,
+		arg.List,
+	)
+	return err
 }
 
 const workHasPendingImports = `-- name: WorkHasPendingImports :one

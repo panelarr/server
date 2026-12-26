@@ -1,7 +1,7 @@
 # Importing a library
 
-Panelarr can import a library and its reading state from a Suwayomi or Mihon backup. This page describes the
-backup reader, the preview and applying an import. The API is in [api.md](api.md#imports).
+Panelarr can import a library and its reading state from a Suwayomi or Mihon backup, or from [a list of
+titles](#importing-a-list). This page describes the backup reader, the preview, applying an import and lists. The API is in [api.md](api.md#imports).
 
 ## Why the backup file
 
@@ -338,3 +338,80 @@ chapter the user marks unread later stays unread.
 - After apply (`done`, `failed` or `cancelled`), it is applied at once, chapters and all, without uploading the
   backup again.
 - An applied series can't be resolved again: what it imported is the user's own to change.
+
+## Importing a list
+
+A list of titles is the second import format (`format: list`), for libraries that come from anywhere else: a
+spreadsheet, another app's export, or an assistant that calls the API. It only replaces the backup file. The preview,
+the choices, apply and the report are the ones described above, with the same states, grants and limits.
+
+There are two ways in:
+
+1. **A draft, in small calls.** `POST /me/imports/lists` opens a draft, `POST /me/imports/{id}/items` adds up to 100
+   items per call, and `POST /me/imports/{id}/preview` starts matching. A thousand titles take a dozen calls.
+2. **A JSON file.** `POST /me/imports/lists/upload` takes the whole list at once, `{"name": "…", "items": [ … ]}`, and
+   starts its preview, like uploading a backup. It shares the backup's gate, so one file is read at a time.
+
+### Items
+
+```json
+{
+  "ref": "42",
+  "title": "Paper Cranes",
+  "authors": ["A. Author"],
+  "added_at": "2024-03-01T10:00:00Z",
+  "chapters": [{"number": 1, "read": true, "read_at": "2025-01-10T20:00:00Z"}, {"number": 2, "page": 4}]
+}
+```
+
+The format is complete, so it doesn't change when later versions use more of it. What each field does today:
+
+| Field | Today |
+|---|---|
+| `ref`, `title` | Required. `ref` is the caller's own ID for the item |
+| `alt_titles`, `authors` | Matching, with the title |
+| `entry_id` | The catalogue entry, already chosen: taken without matching the title |
+| `added_at` | The date of a new library entry |
+| `chapters` | Read marks, pages, times and bookmarks, placed by chapter number |
+| `year`, `type`, `external_ids` | **Kept, not used for matching yet** |
+| `read_through`, `last_read_at` | **Kept, not used yet**: they mark nothing as read |
+| `categories` | **Kept, not applied yet**, as for backups |
+
+Nothing is ignored silently. The import's `summary.not_used_yet` names each kept field with how many items have it,
+in the draft and in the preview, and an unknown field (a score, a status, notes) is refused.
+
+Two things to know until later versions change them: a chapter without `read_at` counts as read when the import was
+created, so History shows it at that time; and chapters Panelarr doesn't know yet wait 24 hours, as for backups.
+
+### Limits
+
+| What | Limit |
+|---|---|
+| Items | 5,000 per import, 100 per call |
+| Request body | 1 MiB per call; 64 MiB for a file, with 1 MiB per item |
+| Chapters | 5,000 per item, 1,000,000 per import |
+| Categories | 50 per item, 1,000 different ones per import |
+| Text | name 100 characters; `title` and `alt_titles` (50) 500; `authors` (20), `ref`, `entry_id` and IDs (20) 200; categories 100 |
+| Numbers | chapters 0 to 100,000 with at most 7 digits, as numbers are kept like a backup's; pages 0 to 10,000; years 1800 to 2200 |
+| Dates | after 1970: other apps write 1970 for "unknown" |
+
+A draft answers for each item: `accepted`, `replaced` or `invalid` with the field and the reason. One bad item doesn't
+stop the others. A file is taken whole or not at all, and names up to 20 problems at once: with a file, the caller can
+correct it and send it again, and a partly imported file would be hard to notice.
+
+### Drafts
+
+- **Repeating is safe.** An item with a `ref` the draft has replaces that item in its place, and starting a draft with
+  the open draft's name returns it. A `ref` used twice within one call is `invalid`, since one of the two would be lost.
+- **One open draft per user**, enforced by a partial unique index. Calls that race to open one get the same draft.
+- **Items and the preview don't overlap.** Adding a batch and starting the preview both lock the import's row. A preview
+  started while a batch is being added starts after it, with the whole batch; a batch after that is refused.
+- **An interrupted preview goes on.** A backup can be uploaded again; a draft's items can't. So the preview of a list
+  that was cancelled or failed can be started again, and matches what is left.
+
+### Matching
+
+An item names no source. When its work is clear it is therefore `ready`, never `source_missing`, and no package is
+suggested. A work is clear by the same rule as for backups (one entry with the exact title and a shared author), so
+titles without authors need a choice. A chosen `entry_id` that is gone, or above the user's content rating limit, is
+never replaced by a guess: the item gets the candidates found by title, and a message.

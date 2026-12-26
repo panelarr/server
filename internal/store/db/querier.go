@@ -59,6 +59,10 @@ type Querier interface {
 	CreateInvite(ctx context.Context, arg CreateInviteParams) (Invite, error)
 	CreateJobRun(ctx context.Context, arg CreateJobRunParams) (JobRun, error)
 	CreateLibraryView(ctx context.Context, arg CreateLibraryViewParams) (LibraryView, error)
+	// A list, as an open draft or (uploaded whole) previewing. No row when the
+	// user has an open draft already; a second running import still violates
+	// imports_running_key.
+	CreateListImport(ctx context.Context, arg CreateListImportParams) (Import, error)
 	CreatePlugin(ctx context.Context, arg CreatePluginParams) (Plugin, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	CreateStorage(ctx context.Context, arg CreateStorageParams) (Storage, error)
@@ -132,6 +136,7 @@ type Querier interface {
 	GetImport(ctx context.Context, arg GetImportParams) (Import, error)
 	// For the import's own tasks, which act for its user.
 	GetImportByID(ctx context.Context, id uuid.UUID) (Import, error)
+	GetImportDraft(ctx context.Context, userID uuid.UUID) (Import, error)
 	GetImportItem(ctx context.Context, arg GetImportItemParams) (ImportItem, error)
 	GetJobRun(ctx context.Context, id uuid.UUID) (JobRun, error)
 	GetLibraryEntry(ctx context.Context, arg GetLibraryEntryParams) (LibraryEntry, error)
@@ -174,6 +179,12 @@ type Querier interface {
 	ImportBookmarks(ctx context.Context, arg ImportBookmarksParams) (int64, error)
 	// The next series apply hasn't gone through yet, in file order.
 	ImportItemsToApply(ctx context.Context, arg ImportItemsToApplyParams) ([]ImportItem, error)
+	// The categories of a list's items with how many items each has.
+	ImportListCategories(ctx context.Context, importID uuid.UUID) ([]ImportListCategoriesRow, error)
+	// The items of a list that have one of the refs.
+	ImportListRefs(ctx context.Context, arg ImportListRefsParams) ([]ImportListRefsRow, error)
+	// What a list holds, and how many items have the fields nothing uses yet.
+	ImportListTotals(ctx context.Context, importID uuid.UUID) (ImportListTotalsRow, error)
 	// Series per source the preview found missing in Panelarr, for package hints.
 	ImportMissingSources(ctx context.Context, importID uuid.UUID) ([]ImportMissingSourcesRow, error)
 	ImportOutcomeCounts(ctx context.Context, importID uuid.UUID) ([]ImportOutcomeCountsRow, error)
@@ -250,6 +261,9 @@ type Querier interface {
 	// for the transaction and then fail on the foreign key instead of losing
 	// their row to the cascade.
 	LockChapters(ctx context.Context, arg LockChaptersParams) ([]uuid.UUID, error)
+	// Adding to a draft and starting its preview take this lock, so items
+	// never arrive once matching started.
+	LockImport(ctx context.Context, arg LockImportParams) (Import, error)
 	// An import's series with whose it is, locked while its chapters are placed.
 	LockImportItem(ctx context.Context, arg LockImportItemParams) (LockImportItemRow, error)
 	// Serialises changes to one user's views, so the limit, the single
@@ -296,6 +310,7 @@ type Querier interface {
 	SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error)
 	SetImportItemMatch(ctx context.Context, arg SetImportItemMatchParams) error
 	SetImportItemPending(ctx context.Context, arg SetImportItemPendingParams) error
+	SetImportSummary(ctx context.Context, arg SetImportSummaryParams) error
 	SetImportTask(ctx context.Context, arg SetImportTaskParams) error
 	SetJobRunProgress(ctx context.Context, arg SetJobRunProgressParams) error
 	SetLibraryViewDefault(ctx context.Context, arg SetLibraryViewDefaultParams) error
@@ -316,6 +331,7 @@ type Querier interface {
 	// From preview, or again after a cancel or a failure (it resumes): once
 	// every series was matched.
 	StartImportApply(ctx context.Context, arg StartImportApplyParams) (Import, error)
+	StartListPreview(ctx context.Context, id uuid.UUID) (Import, error)
 	StartTask(ctx context.Context, arg StartTaskParams) (Task, error)
 	TaskStats(ctx context.Context) ([]TaskStatsRow, error)
 	TouchAPIKey(ctx context.Context, id uuid.UUID) error
@@ -340,6 +356,8 @@ type Querier interface {
 	// download.
 	Updates(ctx context.Context, arg UpdatesParams) ([]UpdatesRow, error)
 	UpsertAssignment(ctx context.Context, arg UpsertAssignmentParams) (NetworkAssignment, error)
+	// An item of a draft: new at its idx, or replacing the one there.
+	UpsertImportListItem(ctx context.Context, arg UpsertImportListItemParams) error
 	// A chapter once read stays read when it is opened again: only an explicit
 	// completed (set_completed) can clear it.
 	UpsertProgress(ctx context.Context, arg UpsertProgressParams) (Progress, error)

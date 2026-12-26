@@ -88,6 +88,7 @@ type Import struct {
 	Message    string
 	CreatedAt  time.Time
 	FinishedAt *time.Time
+	Name       string
 }
 
 type ImportItem struct {
@@ -118,6 +119,8 @@ type ImportItem struct {
 	Unplaced        int32
 	PendingChapters []byte
 	PendingUntil    *time.Time
+	Ref             string
+	List            []byte
 }
 
 type Invite struct {

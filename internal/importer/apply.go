@@ -895,10 +895,8 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 		return db.ImportItem{}, &NotAllowedError{whyMayNotAdd}
 	case si.state == sourceNotAllowed:
 		return db.ImportItem{}, &NotAllowedError{whySource}
-	case si.usable != nil:
-		choice.Outcome = OutcomeReady
 	default:
-		choice.Outcome = OutcomeSourceMissing
+		choice.Outcome = si.clearOutcome()
 	}
 	if err := s.setChoice(ctx, choice); err != nil {
 		return db.ImportItem{}, err

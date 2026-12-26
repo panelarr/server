@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/importer"
+	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/meta"
 	"github.com/panelarr/server/internal/store/db"
 )
@@ -30,7 +32,26 @@ func importError(ctx context.Context, err error) error {
 	var bad *importer.BadBackupError
 	var na *importer.NotAllowedError
 	var metaErr *meta.Error
+	var badList *importer.BadListError
+	var field *importer.FieldError
+	var open *importer.DraftOpenError
 	switch {
+	case errors.As(err, &badList):
+		p := NewProblem(http.StatusUnprocessableEntity, "bad_list", "not a usable list: "+badList.Error())
+		for _, e := range badList.Errors {
+			p.Fields = append(p.Fields, apigen.FieldError{Field: e.Field, Message: e.Message})
+		}
+		return p
+	case errors.As(err, &field):
+		return fieldProblem(field.Field, field.Message)
+	case errors.As(err, &open):
+		return NewProblem(http.StatusConflict, "import_draft_open", "you have an open draft named \""+open.Name+"\": continue it by starting it with that name, or delete it first")
+	case errors.Is(err, importer.ErrNotDraft):
+		return NewProblem(http.StatusConflict, "import_not_draft", "items can only be added to a draft: the import isn't one, or its preview has started")
+	case errors.Is(err, importer.ErrEmpty):
+		return NewProblem(http.StatusConflict, "import_empty", "the draft has no items: add some first")
+	case errors.Is(err, importer.ErrPreviewState):
+		return NewProblem(http.StatusConflict, "import_state", "only a draft can be previewed, or a list whose preview stopped before every item was matched")
 	case errors.As(err, &na):
 		return NewProblem(http.StatusUnprocessableEntity, "not_allowed", na.Reason)
 	case err == nil:
@@ -70,7 +91,7 @@ func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, er
 	out := apigen.Import{
 		Id: imp.ID, Format: apigen.ImportFormat(imp.Format), State: apigen.ImportState(imp.State),
 		Message: nonEmpty(importMessage(isAdmin(ctx), imp.Message)), CreatedAt: imp.CreatedAt, FinishedAt: imp.FinishedAt, Outcomes: []apigen.ImportOutcomeCount{},
-		Results: []apigen.ImportResultCount{},
+		Results: []apigen.ImportResultCount{}, Name: nonEmpty(imp.Name),
 	}
 	if err := json.Unmarshal(imp.Summary, &out.Summary); err != nil {
 		return apigen.Import{}, err
@@ -210,7 +231,7 @@ func (s *Server) ResolveMyImportItem(ctx context.Context, req apigen.ResolveMyIm
 		ImportID: it.ImportID, Idx: it.Idx, Title: it.Title, Author: it.Author, Artist: it.Artist, SourceCompatID: it.SourceCompatID,
 		SourceName: it.SourceName, SeriesKey: it.SeriesKey, AddedAt: it.AddedAt, Categories: it.Categories, Outcome: it.Outcome,
 		WorkID: it.WorkID, EntryID: it.EntryID, SourceID: it.SourceID, SourceState: it.SourceState, Candidates: it.Candidates,
-		ChaptersRead: it.ChaptersRead, Bookmarks: it.Bookmarks, Pending: it.Pending, Message: it.Message, Result: it.Result, AppliedAt: it.AppliedAt,
+		Ref: it.Ref, List: it.List, ChaptersRead: it.ChaptersRead, Bookmarks: it.Bookmarks, Pending: it.Pending, Message: it.Message, Result: it.Result, AppliedAt: it.AppliedAt,
 		Placed: it.Placed, Unplaced: it.Unplaced, Chapters: chapterCount(it.Chapters),
 	})
 	if err != nil {
@@ -230,39 +251,133 @@ func chapterCount(raw []byte) int32 {
 
 // CreateMyImport reads an uploaded backup and starts its preview.
 func (s *Server) CreateMyImport(ctx context.Context, req apigen.CreateMyImportRequestObject) (apigen.CreateMyImportResponseObject, error) {
-	if req.Body == nil {
-		return nil, fieldProblem("file", "send the backup as the multipart field file")
+	out, created, err := s.uploadImport(ctx, req.Body, "backup", s.deps.Importer.Upload)
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		return apigen.CreateMyImport202JSONResponse(out), nil
+	}
+	return apigen.CreateMyImport200JSONResponse(out), nil
+}
+
+// UploadMyImportList reads an uploaded list and starts its preview.
+func (s *Server) UploadMyImportList(ctx context.Context, req apigen.UploadMyImportListRequestObject) (apigen.UploadMyImportListResponseObject, error) {
+	out, created, err := s.uploadImport(ctx, req.Body, "list", s.deps.Importer.UploadList)
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		return apigen.UploadMyImportList202JSONResponse(out), nil
+	}
+	return apigen.UploadMyImportList200JSONResponse(out), nil
+}
+
+// uploadImport hands the multipart field file to upload. what names the
+// file for the caller.
+func (s *Server) uploadImport(ctx context.Context, body *multipart.Reader, what string,
+	upload func(context.Context, library.Viewer, io.Reader) (db.Import, bool, error),
+) (apigen.Import, bool, error) {
+	missing := fieldProblem("file", "send the "+what+" as the multipart field file")
+	if body == nil {
+		return apigen.Import{}, false, missing
 	}
 	for {
-		part, err := req.Body.NextPart()
+		part, err := body.NextPart()
 		if errors.Is(err, io.EOF) {
-			return nil, fieldProblem("file", "send the backup as the multipart field file")
+			return apigen.Import{}, false, missing
 		}
 		if err != nil {
 			var mb *http.MaxBytesError
 			if errors.As(err, &mb) {
-				return nil, tooLargeUpload()
+				return apigen.Import{}, false, tooLargeUpload()
 			}
-			return nil, NewProblem(http.StatusBadRequest, CodeInvalidRequest, "not a valid multipart body")
+			return apigen.Import{}, false, NewProblem(http.StatusBadRequest, CodeInvalidRequest, "not a valid multipart body")
 		}
 		if part.FormName() != "file" {
 			_ = part.Close()
 			continue
 		}
-		imp, created, err := s.deps.Importer.Upload(ctx, s.libraryViewer(ctx), part)
+		imp, created, err := upload(ctx, s.libraryViewer(ctx), part)
 		_ = part.Close()
 		if err != nil {
-			return nil, importError(ctx, err)
+			return apigen.Import{}, false, importError(ctx, err)
 		}
 		out, err := s.toImport(ctx, imp)
-		if err != nil {
-			return nil, err
-		}
-		if created {
-			return apigen.CreateMyImport202JSONResponse(out), nil
-		}
-		return apigen.CreateMyImport200JSONResponse(out), nil
+		return out, created, err
 	}
+}
+
+// StartMyImportList opens a draft for the caller, or returns their open
+// one of the same name.
+func (s *Server) StartMyImportList(ctx context.Context, req apigen.StartMyImportListRequestObject) (apigen.StartMyImportListResponseObject, error) {
+	imp, created, err := s.deps.Importer.StartList(ctx, callerID(ctx), req.Body.Name)
+	if err != nil {
+		return nil, importError(ctx, err)
+	}
+	out, err := s.toImport(ctx, imp)
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		return apigen.StartMyImportList201JSONResponse(out), nil
+	}
+	return apigen.StartMyImportList200JSONResponse(out), nil
+}
+
+// AddMyImportItems adds items to the caller's draft.
+func (s *Server) AddMyImportItems(ctx context.Context, req apigen.AddMyImportItemsRequestObject) (apigen.AddMyImportItemsResponseObject, error) {
+	items := make([]importer.ListItem, len(req.Body.Items))
+	for i, it := range req.Body.Items {
+		items[i] = fromImportListItem(it)
+	}
+	added, err := s.deps.Importer.AddItems(ctx, callerID(ctx), req.Id, items)
+	if err != nil {
+		return nil, importError(ctx, err)
+	}
+	out := apigen.AddMyImportItems200JSONResponse{Items: added.Items, Results: make([]apigen.ImportItemAdded, len(added.Results))}
+	for i, r := range added.Results {
+		out.Results[i] = apigen.ImportItemAdded{Ref: r.Ref, Status: apigen.ImportItemAddedStatus(r.Status)}
+		switch r.Status {
+		case importer.ItemAccepted:
+			out.Accepted++
+		case importer.ItemReplaced:
+			out.Replaced++
+		default:
+			out.Invalid++
+			out.Results[i].Field, out.Results[i].Reason = nonEmpty(r.Err.Field), &r.Err.Message
+		}
+	}
+	return out, nil
+}
+
+func fromImportListItem(it apigen.ImportListItem) importer.ListItem {
+	out := importer.ListItem{
+		Ref: it.Ref, Title: it.Title, AltTitles: deref(it.AltTitles), Authors: deref(it.Authors), Year: it.Year, Type: it.Type,
+		EntryID: it.EntryId, AddedAt: it.AddedAt, LastReadAt: it.LastReadAt, ReadThrough: it.ReadThrough, Categories: deref(it.Categories),
+	}
+	for _, x := range deref(it.ExternalIds) {
+		out.ExternalIDs = append(out.ExternalIDs, importer.ExternalID{Provider: x.Provider, ID: x.Id})
+	}
+	for _, c := range deref(it.Chapters) {
+		out.Chapters = append(out.Chapters, importer.ListChapter{
+			Number: &c.Number, Read: deref(c.Read), Page: deref(c.Page), ReadAt: c.ReadAt, Bookmark: deref(c.Bookmark),
+		})
+	}
+	return out
+}
+
+// PreviewMyImport starts matching the items of the caller's draft.
+func (s *Server) PreviewMyImport(ctx context.Context, req apigen.PreviewMyImportRequestObject) (apigen.PreviewMyImportResponseObject, error) {
+	imp, err := s.deps.Importer.StartPreview(ctx, callerID(ctx), req.Id)
+	if err != nil {
+		return nil, importError(ctx, err)
+	}
+	out, err := s.toImport(ctx, imp)
+	if err != nil {
+		return nil, err
+	}
+	return apigen.PreviewMyImport202JSONResponse(out), nil
 }
 
 func tooLargeUpload() error {
@@ -336,6 +451,13 @@ func toImportItem(it db.ListImportItemsRow) (apigen.ImportItem, error) {
 		Bookmarks: int(it.Bookmarks), Candidates: []apigen.ImportCandidate{}, AppliedAt: it.AppliedAt,
 		Placed: int(it.Placed), Unplaced: int(it.Unplaced), Pending: int(it.Pending),
 	}
+	list, err := importer.Details(it.List)
+	if err != nil {
+		return apigen.ImportItem{}, err
+	}
+	if list != nil {
+		item.Ref, item.List = nonEmpty(it.Ref), toImportListDetails(*list)
+	}
 	if it.Result != "" {
 		item.Result = ptr(apigen.ImportResult(it.Result))
 	}
@@ -354,4 +476,27 @@ func toImportItem(it db.ListImportItemsRow) (apigen.ImportItem, error) {
 		item.Candidates = append(item.Candidates, ic)
 	}
 	return item, nil
+}
+
+func toImportListDetails(d importer.ListDetails) *apigen.ImportListDetails {
+	out := &apigen.ImportListDetails{
+		EntryId: nonEmpty(d.EntryID), LastReadAt: d.LastReadAt, ReadThrough: d.ReadThrough, Type: nonEmpty(d.Type),
+	}
+	if len(d.AltTitles) > 0 {
+		out.AltTitles = &d.AltTitles
+	}
+	if len(d.Authors) > 0 {
+		out.Authors = &d.Authors
+	}
+	if d.Year != 0 {
+		out.Year = &d.Year
+	}
+	if len(d.ExternalIDs) > 0 {
+		ids := make([]apigen.ImportExternalId, len(d.ExternalIDs))
+		for i, x := range d.ExternalIDs {
+			ids[i] = apigen.ImportExternalId{Provider: x.Provider, Id: x.ID}
+		}
+		out.ExternalIds = &ids
+	}
+	return out
 }

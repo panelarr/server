@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/panelarr/server/internal/api/apigen"
+	"github.com/panelarr/server/internal/importer"
+)
+
+const listsPath = "/api/v1/me/imports/lists"
+
+type obj = map[string]any
+
+func (c *client) startList(name string, want int) apigen.Import {
+	c.h.t.Helper()
+	return call[apigen.Import](c, http.MethodPost, listsPath, obj{"name": name}, want)
+}
+
+func (c *client) addItems(id uuid.UUID, items ...obj) apigen.ImportItemsAdded {
+	c.h.t.Helper()
+	return call[apigen.ImportItemsAdded](c, http.MethodPost, importPath(id, "/items"), obj{"items": items}, 200)
+}
+
+// uploadList posts a file to /me/imports/lists/upload.
+func (c *client) uploadList(file []byte) response {
+	c.h.t.Helper()
+	return c.uploadTo(listsPath+"/upload", "file", bytes.NewReader(file))
+}
+
+func statuses(a apigen.ImportItemsAdded) string {
+	var out []string
+	for _, r := range a.Results {
+		s := r.Ref + ":" + string(r.Status)
+		if r.Field != nil {
+			s += "(" + *r.Field + ")"
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, " ")
+}
+
+func unused(imp apigen.Import) string {
+	var out []string
+	for _, f := range deref(imp.Summary.NotUsedYet) {
+		out = append(out, fmt.Sprintf("%s=%d", f.Field, f.Series))
+	}
+	return strings.Join(out, " ")
+}
+
+// TestImportListThroughSmallCalls imports a list as an assistant does,
+// with an API key and nothing but small calls: a draft, batches, a
+// preview, a choice, apply.
+func TestImportListThroughSmallCalls(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, true)
+	c := f.h.keyClient(f.user.newAPIKey("read", "write"))
+
+	draft := c.startList("  My old list ", 201)
+	if draft.State != apigen.ImportStateDraft || draft.Format != apigen.ImportFormatList || deref(draft.Name) != "My old list" || draft.Progress.Total != 0 {
+		t.Fatalf("draft %+v", draft)
+	}
+	// Started again under the same name: the same draft. Another name: refused.
+	if again := c.startList("My old list", 200); again.Id != draft.Id {
+		t.Fatal("the same name opened another draft")
+	}
+	if p := c.expectProblem(http.MethodPost, listsPath, obj{"name": "Other"}, 409, "import_draft_open"); !strings.Contains(deref(p.Detail), "My old list") {
+		t.Fatalf("detail %q", deref(p.Detail))
+	}
+	c.expectProblem(http.MethodPost, importPath(draft.Id, "/preview"), nil, 409, "import_empty")
+	c.expectProblem(http.MethodPost, importPath(draft.Id, "/apply"), nil, 409, "import_state")
+	c.expectProblem(http.MethodPost, importPath(draft.Id, "/cancel"), nil, 409, "import_not_running")
+
+	added := c.addItems(draft.Id,
+		obj{"ref": "1", "title": "A wrong title"},
+		obj{"ref": "2", "title": "Salt and Iron", "authors": []string{"A. Author"}, "year": 2001, "type": "manga"},
+		obj{"ref": "3", "title": " "},
+		obj{"ref": "2", "title": "Twice in a call"},
+	)
+	if got := statuses(added); got != "1:accepted 2:accepted 3:invalid(title) 2:invalid(ref)" || added.Items != 2 ||
+		added.Accepted != 2 || added.Invalid != 2 || deref(added.Results[2].Reason) == "" {
+		t.Fatalf("first batch %s %+v", got, added)
+	}
+	second := []obj{
+		{
+			"ref": "1", "title": "Lantern Keeper", "alt_titles": []string{"The Lantern Keeper"}, "authors": []string{"B. Other", "A. Author"},
+			"added_at": backupAdded, "categories": []string{"Reading"}, "external_ids": []obj{{"provider": "anilist", "id": "123"}},
+			"chapters": []obj{
+				{"number": 1, "read": true, "read_at": readFirst}, {"number": 2, "read": true, "read_at": readSecond, "bookmark": true},
+				{"number": 3, "page": 2, "read_at": fetchedAt}, {"number": 4},
+			},
+		},
+		{"ref": "4", "title": "No title match at all", "entry_id": "e3", "last_read_at": readFirst, "read_through": 10.5},
+		{"ref": "5", "title": "Nothing Like This", "authors": []string{"A. Author"}},
+		{"ref": "6", "title": "Paper Cranes", "authors": []string{"A. Author"}, "entry_id": "gone"},
+		{"ref": "7", "title": "Night Garden", "authors": []string{"A. Author"}},
+		{"ref": "8", "title": "Night Garden", "entry_id": "e4"},
+	}
+	if got := statuses(c.addItems(draft.Id, second...)); got != "1:replaced 4:accepted 5:accepted 6:accepted 7:accepted 8:accepted" {
+		t.Fatalf("second batch %s", got)
+	}
+	// Repeated after a lost answer: nothing twice.
+	if again := c.addItems(draft.Id, second...); again.Replaced != 6 || again.Items != 7 {
+		t.Fatalf("repeated %+v", again)
+	}
+	draft = call[apigen.Import](c, http.MethodGet, importPath(draft.Id, ""), nil, 200)
+	if s := draft.Summary; s.Series != 7 || s.Chapters != 3 || s.ChaptersRead != 2 || s.InProgress != 1 || s.Bookmarks != 1 || s.History != 3 ||
+		len(s.Categories) != 1 || s.Categories[0] != (apigen.ImportCategory{Name: "Reading", Series: 1}) {
+		t.Fatalf("draft summary %+v", s)
+	}
+	if got := unused(draft); got != "year=1 type=1 external_ids=1 last_read_at=1 read_through=1 categories=1" {
+		t.Fatalf("not used yet: %s", got)
+	}
+
+	imp := call[apigen.Import](c, http.MethodPost, importPath(draft.Id, "/preview"), nil, 202)
+	if imp.State != apigen.ImportStatePreviewing || imp.Progress.Total != 7 {
+		t.Fatalf("previewing %+v", imp)
+	}
+	imp = waitImport(t, c, draft.Id)
+	c.expectProblem(http.MethodPost, importPath(draft.Id, "/items"), obj{"items": []obj{{"ref": "9", "title": "Late"}}}, 409, "import_not_draft")
+	c.expectProblem(http.MethodPost, importPath(draft.Id, "/preview"), nil, 409, "import_state")
+
+	// A clear work is ready, never source_missing; no package is hinted at.
+	items := importItems(t, c, draft.Id, "")
+	want := "0:ready 1:needs_choice 2:ready 3:not_found 4:needs_choice 5:not_allowed 6:not_found"
+	if got := outcomes(items); got != want {
+		t.Fatalf("outcomes\n got %s\nwant %s", got, want)
+	}
+	if len(imp.Summary.PackageHints) != 0 || unused(imp) != unused(draft) {
+		t.Fatalf("summary %+v", imp.Summary)
+	}
+	if it := items[0]; deref(it.EntryId) != "e1" || it.SourceId != nil || it.SourceCompatId != "" || deref(it.Ref) != "1" || it.Author != "B. Other, A. Author" ||
+		it.List == nil || deref(it.List.ExternalIds)[0].Id != "123" || deref(it.List.AltTitles)[0] != "The Lantern Keeper" {
+		t.Fatalf("lantern keeper %+v", it)
+	}
+	if it := items[2]; deref(it.EntryId) != "e3" || deref(it.List.ReadThrough) != 10.5 {
+		t.Fatalf("chosen entry %+v", it)
+	}
+	// A chosen entry that is gone isn't replaced by a guess, though the
+	// title and author are clear; one above the user's rating limit isn't
+	// told apart from a missing one.
+	for _, i := range []int{4, 6} {
+		if it := items[i]; it.EntryId != nil || !strings.Contains(deref(it.Message), "the catalogue entry is gone") {
+			t.Fatalf("entry gone %+v", it)
+		}
+	}
+
+	// A choice needs no source either.
+	if it := call[apigen.ImportItem](c, http.MethodPost, importPath(draft.Id, "/items/1/resolve"), obj{"entry_id": "e2"}, 200); it.Outcome != apigen.ImportOutcomeReady {
+		t.Fatalf("resolved %+v", it)
+	}
+	done := applyAndWait(t, c, draft.Id)
+	if done.State != apigen.ImportStateDone || len(done.Results) != 1 || done.Results[0].Series != 3 {
+		t.Fatalf("applied %+v", done)
+	}
+	if at, ok := entryAddedAt(t, f.h, f.userID, "e1"); !ok || !at.Equal(backupAdded) {
+		t.Fatalf("added_at %v (%v)", at, ok)
+	}
+	// Placed by number, now or once the work's chapters are known.
+	waitPlaced(t, c, draft.Id, 0, 3)
+	p := progressOf(t, f.h, f.userID, "e1")
+	for n, w := range map[float64]progressRow{1: {0, true, readFirst}, 2: {0, true, readSecond}, 3: {2, false, fetchedAt}} {
+		if g := p[n]; g.page != w.page || g.completed != w.completed || !g.at.Equal(w.at) {
+			t.Fatalf("chapter %v: %+v, want %+v", n, g, w)
+		}
+	}
+	if b := bookmarksOf(t, f.h, f.userID, "e1"); len(b) != 1 || !b[2].Equal(readSecond) {
+		t.Fatalf("bookmarks %+v", b)
+	}
+	// read_through marks nothing yet, as the summary says.
+	if p := progressOf(t, f.h, f.userID, "e3"); len(p) != 0 {
+		t.Fatalf("read_through placed %+v", p)
+	}
+
+	// The same list again adds nothing twice.
+	waitQuiet(t, f.h)
+	before := countRows(t, f.h, f.userID)
+	second[0]["ref"] = "again"
+	next := c.startList("My old list", 201)
+	c.addItems(next.Id, second[0])
+	call[apigen.Import](c, http.MethodPost, importPath(next.Id, "/preview"), nil, 202)
+	waitImport(t, c, next.Id)
+	if done := applyAndWait(t, c, next.Id); len(done.Results) != 1 || done.Results[0].Result != apigen.ImportResultAlreadyImported {
+		t.Fatalf("again %+v", done.Results)
+	}
+	if after := countRows(t, f.h, f.userID); after != before {
+		t.Fatalf("rows\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+func waitPlaced(t *testing.T, c *client, id uuid.UUID, idx, want int) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		it := importItems(t, c, id, "")[idx]
+		if it.Placed == want && it.Pending == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("placed %d, pending %d, want %d placed", it.Placed, it.Pending, want)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestImportListIsolatedPerUser: another user's draft and list answer 404
+// on every call, admins included, and a read-only key changes nothing.
+func TestImportListIsolatedPerUser(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	other, _ := f.h.createUser(f.admin, "other", nil)
+	draft := f.user.startList("Mine", 201)
+	f.user.addItems(draft.Id, obj{"ref": "1", "title": "Paper Cranes", "authors": []string{"A. Author"}})
+	batch := obj{"items": []obj{{"ref": "1", "title": "Changed"}}}
+	for _, c := range []*client{other, f.admin} {
+		for _, r := range []struct {
+			method, rest string
+			body         any
+		}{
+			{http.MethodGet, "", nil},
+			{http.MethodGet, "/items", nil},
+			{http.MethodPost, "/items", batch},
+			{http.MethodPost, "/preview", nil},
+			{http.MethodPost, "/apply", nil},
+			{http.MethodPost, "/cancel", nil},
+			{http.MethodPost, "/items/0/resolve", obj{"skip": true}},
+			{http.MethodDelete, "", nil},
+		} {
+			c.expectProblem(r.method, importPath(draft.Id, r.rest), r.body, 404, CodeNotFound)
+		}
+		if l := call[apigen.ImportList](c, http.MethodGet, "/api/v1/me/imports", nil, 200); len(l.Imports) != 0 {
+			t.Fatalf("sees %+v", l)
+		}
+	}
+	// One open draft is per user: another user's name says nothing of mine.
+	if o := other.startList("Mine", 201); o.Id == draft.Id {
+		t.Fatal("got another user's draft")
+	}
+	ro := f.h.keyClient(f.user.newAPIKey("read"))
+	ro.expectProblem(http.MethodPost, listsPath, obj{"name": "x"}, 403, "insufficient_scope")
+	ro.expectProblem(http.MethodPost, importPath(draft.Id, "/items"), batch, 403, "insufficient_scope")
+	ro.expectProblem(http.MethodPost, importPath(draft.Id, "/preview"), nil, 403, "insufficient_scope")
+	if res := ro.uploadList([]byte("{}")); res.status != 403 {
+		t.Fatalf("upload with a read key: %d", res.status)
+	}
+	if it := importItems(t, f.user, draft.Id, "")[0]; it.Title != "Paper Cranes" || it.Outcome != apigen.ImportOutcomePending {
+		t.Fatalf("changed %+v", it)
+	}
+	// The draft is the owner's to delete, which makes room for another.
+	call[struct{}](f.user, http.MethodDelete, importPath(draft.Id, ""), nil, 204)
+	f.user.startList("Next", 201)
+}
+
+// TestImportListRequests: what a call can't send at all answers 400 (or
+// 413) naming the field, and adds nothing.
+func TestImportListRequests(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	f.user.expectProblem(http.MethodPost, listsPath, obj{"name": "   "}, 400, CodeInvalidRequest)
+	f.user.expectProblem(http.MethodPost, listsPath, obj{"name": strings.Repeat("x", 101)}, 400, CodeInvalidRequest)
+	draft := f.user.startList("Rules", 201)
+	many := make([]obj, importer.MaxListBatch+1)
+	for i := range many {
+		many[i] = obj{"ref": fmt.Sprint(i), "title": "T"}
+	}
+	for _, c := range []struct {
+		body  any
+		field string
+	}{
+		{obj{"items": many}, "items"},
+		{obj{"items": []obj{}}, "items"},
+		{obj{"items": []obj{{"ref": "1", "title": "T"}, {"ref": "2", "title": "T", "score": 9}}}, "items.1"},
+		{obj{"items": []obj{{"title": "T"}}}, "items.0.ref"},
+		{obj{"items": []obj{{"ref": "1", "title": "T", "year": "2001"}}}, "items.0.year"},
+		{obj{"items": []obj{{"ref": "1", "title": "T", "chapters": []obj{{"read": true}}}}}, "items.0.chapters.0.number"},
+		{obj{"items": []obj{{"ref": "1", "title": "T\x00"}}}, "items.0.title"},
+	} {
+		p := f.user.expectProblem(http.MethodPost, importPath(draft.Id, "/items"), c.body, 400, CodeInvalidRequest)
+		if p.Errors == nil || !strings.HasPrefix((*p.Errors)[0].Field, c.field) {
+			t.Errorf("want an error on %s, got %+v", c.field, p.Errors)
+		}
+	}
+	big := obj{"items": []obj{{"ref": "1", "title": strings.Repeat("x", 1<<20)}}}
+	res := f.user.do(http.MethodPost, importPath(draft.Id, "/items"), big)
+	if res.status != 413 || res.problem(t).Code != "too_large" {
+		t.Errorf("over 1 MiB: %d %s", res.status, res.body)
+	}
+	if n := len(importItems(t, f.user, draft.Id, "")); n != 0 {
+		t.Fatalf("%d items added", n)
+	}
+	// A backup's import takes no items and previews by itself.
+	imp := waitImport(t, f.user, f.user.uploadImport(importBackup().File(), 202).Id)
+	f.user.expectProblem(http.MethodPost, importPath(imp.Id, "/items"), obj{"items": many[:1]}, 409, "import_not_draft")
+	f.user.expectProblem(http.MethodPost, importPath(imp.Id, "/preview"), nil, 409, "import_state")
+}
+
+// TestImportListUpload: the same list as a JSON file is taken whole or
+// not at all, and goes on like a backup, next to an open draft.
+func TestImportListUpload(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	draft := f.user.startList("Open", 201)
+	bad := func(file, field string) {
+		t.Helper()
+		res := f.user.uploadList([]byte(file))
+		p := res.problem(t)
+		if res.status != 422 || p.Code != "bad_list" || p.Errors == nil || (*p.Errors)[0].Field != field {
+			t.Errorf("%.60s: %d %s, want an error on %s", file, res.status, res.body, field)
+		}
+	}
+	bad("", "file")
+	bad("not json", "file")
+	bad(string(importBackup().File()), "file")
+	bad(`{"items":[{"ref":"1","title":"Paper Cranes"},{"ref":"2","title":""}]}`, "items.1.title")
+	if l := call[apigen.ImportList](f.user, http.MethodGet, "/api/v1/me/imports", nil, 200); len(l.Imports) != 1 {
+		t.Fatalf("bad files left imports: %+v", l)
+	}
+	if res := f.user.uploadTo(listsPath+"/upload", "other", strings.NewReader("{}")); res.status != 400 {
+		t.Fatalf("no file field: %d", res.status)
+	}
+
+	file, err := json.Marshal(obj{"name": "From a file", "items": []obj{
+		{"ref": "a", "title": "Paper Cranes", "authors": []string{"A. Author"}, "chapters": []obj{{"number": 1, "read": true}}},
+		{"ref": "b", "title": "Nothing Like This", "year": nil, "read_through": 3},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := f.user.uploadList(file)
+	var imp apigen.Import
+	if err := json.Unmarshal(res.body, &imp); err != nil || res.status != 202 {
+		t.Fatalf("upload: %d %s", res.status, res.body)
+	}
+	if imp.State != apigen.ImportStatePreviewing || imp.Format != apigen.ImportFormatList || deref(imp.Name) != "From a file" ||
+		imp.Summary.Series != 2 || imp.Summary.ChaptersRead != 1 || unused(imp) != "read_through=1" {
+		t.Fatalf("new import %+v", imp)
+	}
+	waitImport(t, f.user, imp.Id)
+	if got := outcomes(importItems(t, f.user, imp.Id, "")); got != "0:ready 1:not_found" {
+		t.Fatalf("outcomes %s", got)
+	}
+	// The same file again: the same import.
+	res = f.user.uploadList(file)
+	var again apigen.Import
+	if err := json.Unmarshal(res.body, &again); err != nil || res.status != 200 || again.Id != imp.Id {
+		t.Fatalf("again: %d %s", res.status, res.body)
+	}
+	if cur := call[apigen.Import](f.user, http.MethodGet, importPath(draft.Id, ""), nil, 200); cur.State != apigen.ImportStateDraft {
+		t.Fatalf("the draft became %s", cur.State)
+	}
+	// One file is read at a time, backups included.
+	if !f.h.gate.Acquire(context.Background(), 0) {
+		t.Fatal("gate")
+	}
+	res = f.user.uploadList([]byte(`{"items":[{"ref":"1","title":"Another"}]}`))
+	f.h.gate.Release()
+	if res.status != 429 || res.header.Get("Retry-After") == "" {
+		t.Fatalf("busy: %d %s", res.status, res.body)
+	}
+}
+
+// TestImportListStartedTwiceAtOnce: calls that race to open the same
+// draft all get the same one.
+func TestImportListStartedTwiceAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	const n = 8
+	res := make([]response, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res[i] = f.user.do(http.MethodPost, listsPath, obj{"name": "Same"})
+		}()
+	}
+	wg.Wait()
+	created := 0
+	ids := map[uuid.UUID]bool{}
+	for _, r := range res {
+		var imp apigen.Import
+		if err := json.Unmarshal(r.body, &imp); err != nil || (r.status != 200 && r.status != 201) {
+			t.Fatalf("%d %s", r.status, r.body)
+		}
+		if ids[imp.Id] = true; r.status == 201 {
+			created++
+		}
+	}
+	if created != 1 || len(ids) != 1 {
+		t.Fatalf("%d created, %d drafts", created, len(ids))
+	}
+}

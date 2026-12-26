@@ -44,7 +44,8 @@ const (
 
 // PendingFor is how long chapters an apply couldn't place wait for their
 // work's chapters (a newly attached series has none until its first
-// check) before they are reported as not placed.
+// check) before they are reported as not placed. Only for backups: what a
+// list has waits without a deadline.
 const PendingFor = 24 * time.Hour
 
 // Errors callers map to responses.
@@ -267,8 +268,9 @@ type prepared struct {
 	// sourceID is set when the backup's series is the work's attached
 	// series on it: chapters are then placed by key first.
 	sourceID string
-	// changed: the entry was added or the series attached.
-	changed bool
+	// changed: the entry was added or the series attached; added: this
+	// import added it to the user's library.
+	changed, added bool
 }
 
 // prepareItem checks the user's grants as they are now, adds the work to
@@ -316,6 +318,13 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		if si.state == sourceNotAllowed {
 			return refuse(whySource)
 		}
+		if !it.Added {
+			// First, so an apply interrupted right after adding it still
+			// knows that it did.
+			if err := s.st.SetImportItemAdded(ctx, db.SetImportItemAddedParams{ImportID: it.ImportID, Idx: it.Idx}); err != nil {
+				return prepared{}, err
+			}
+		}
 		var addedAt *time.Time
 		if it.AddedAt != nil {
 			at := earliest(*it.AddedAt, s.now())
@@ -329,8 +338,11 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 			return prepared{}, err
 		}
 		p.workID = uuid.NullUUID{UUID: added.Work.ID, Valid: true}
-		p.changed = added.New
+		p.added = added.New
+	} else {
+		p.added = it.Added // by an attempt that was interrupted
 	}
+	p.changed = p.added
 	if si.usable != nil && !mayAttach(m.v) {
 		// Works are shared: attaching changes them for everyone, which
 		// this user may do neither by adding (may_add) nor by fixing
@@ -384,6 +396,11 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 	}
 	waiting := false
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if p.outcome == "" {
+			if err := lockWork(ctx, q, p.workID.UUID); err != nil {
+				return err
+			}
+		}
 		row, err := q.LockImportItem(ctx, db.LockImportItemParams{ImportID: it.ImportID, Idx: it.Idx})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // deleted meanwhile
@@ -396,7 +413,7 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		}
 		fin := db.FinishImportItemParams{
 			ImportID: it.ImportID, Idx: it.Idx, Outcome: p.outcome, WorkID: p.workID, EntryID: p.entryID,
-			SourceID: p.sourceID, Message: p.message, PendingChapters: nil,
+			SourceID: p.sourceID, Message: p.message, PendingChapters: nil, Added: p.added,
 		}
 		if p.outcome != "" {
 			// Not applied: keep what the preview found.
@@ -407,15 +424,29 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		if err := json.Unmarshal(it.Chapters, &chs); err != nil {
 			return err
 		}
-		res, err := s.place(ctx, q, imp.UserID, p.workID.UUID, p.sourceID, it.SeriesKey, chs, imp.CreatedAt)
-		if err != nil {
-			return err
+		var res placement
+		var deadline *time.Time
+		if it.List != nil {
+			lp, err := s.placeList(ctx, q, imp.UserID, it, p.workID.UUID, chs, nil, false, imp.CreatedAt, s.now())
+			if err != nil {
+				return err
+			}
+			res, fin.ReadNumbers, fin.ReadMarked = lp.placement, lp.readNumbers, lp.marked
+			if lp.keptUnread > 0 {
+				fin.Message = joinMessage(fin.Message, fmt.Sprintf(whyKeptUnreadFmt, lp.keptUnread))
+			}
+		} else {
+			if res, err = s.place(ctx, q, imp.UserID, p.workID.UUID, p.sourceID, it.SeriesKey, chs, imp.CreatedAt); err != nil {
+				return err
+			}
+			until := s.now().Add(PendingFor)
+			deadline = &until
 		}
 		fin.Placed, fin.Unplaced = res.placed, res.unplaced
 		if err := res.count(ctx, q, it.ImportID); err != nil {
 			return err
 		}
-		if err := res.setPending(&fin.Pending, &fin.PendingChapters, &fin.PendingUntil, s.now().Add(PendingFor)); err != nil {
+		if err := res.setPending(&fin.Pending, &fin.PendingChapters, &fin.PendingUntil, deadline); err != nil {
 			return err
 		}
 		fin.Outcome, fin.Result = it.Outcome, ResultAlreadyImported
@@ -425,7 +456,9 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		if res.unplaced > 0 && len(res.pending) == 0 {
 			fin.Message = joinMessage(fin.Message, fmt.Sprintf(whyNotPlacedFmt, res.unplaced))
 		}
-		waiting = fin.Pending > 0
+		// A list's placing holds the work's chapters in place, so nothing
+		// can have come in between.
+		waiting = fin.Pending > 0 && it.List == nil
 		return q.FinishImportItem(ctx, fin)
 	})
 	if err != nil || !waiting {
@@ -451,17 +484,26 @@ type placement struct {
 	changed int64
 	// clamped counts read times from the future, capped at now.
 	clamped int32
+	// droppedDates counts exact dates of a list left out so that
+	// "continue" doesn't move back.
+	droppedDates int32
 }
 
-// count adds the read times placing capped to the import's report.
+// count adds the read times placing capped or dropped to the import's
+// report.
 func (r placement) count(ctx context.Context, q *db.Queries, importID uuid.UUID) error {
+	if r.droppedDates > 0 {
+		if err := q.AddImportDroppedDates(ctx, db.AddImportDroppedDatesParams{ID: importID, Dropped: r.droppedDates}); err != nil {
+			return err
+		}
+	}
 	if r.clamped == 0 {
 		return nil
 	}
 	return q.AddImportClampedTimes(ctx, db.AddImportClampedTimesParams{ID: importID, Clamped: r.clamped})
 }
 
-func (r placement) setPending(n *int32, raw *[]byte, until **time.Time, deadline time.Time) error {
+func (r placement) setPending(n *int32, raw *[]byte, until **time.Time, deadline *time.Time) error {
 	*n, *raw, *until = int32(len(r.pending)), nil, nil //nolint:gosec // a series' chapters
 	if len(r.pending) == 0 {
 		return nil
@@ -470,7 +512,7 @@ func (r placement) setPending(n *int32, raw *[]byte, until **time.Time, deadline
 	if err != nil {
 		return err
 	}
-	*raw, *until = b, &deadline
+	*raw, *until = b, deadline
 	return nil
 }
 
@@ -508,6 +550,11 @@ func (s *Service) place(ctx context.Context, q *db.Queries, userID, workID uuid.
 	var out placement
 	if len(chs) == 0 {
 		return out, nil
+	}
+	// A list's placing and bulk marking take this lock too: without it they
+	// and this lock the same progress rows in different orders.
+	if err := q.LockReading(ctx, db.LockReadingParams{UserID: userID, WorkID: workID}); err != nil {
+		return out, err
 	}
 	byKey := map[string]uuid.UUID{}
 	if sourceID != "" {
@@ -682,11 +729,11 @@ func pendingBackoff(attempt int32) time.Duration {
 	return min(d, 3*time.Hour)
 }
 
-// WorkChaptersChanged queues placing the chapters imports left waiting for
-// a work, after its chapters were rebuilt. Cheap when nothing waits.
+// WorkChaptersChanged queues placing the reading imports have for a work's
+// chapters, after those were rebuilt. Cheap when there is nothing to place.
 func (s *Service) WorkChaptersChanged(ctx context.Context, workID uuid.UUID) {
-	ok, err := s.st.WorkHasPendingImports(ctx, uuid.NullUUID{UUID: workID, Valid: true})
-	if err != nil || !ok {
+	rows, err := s.st.PlaceableImportItems(ctx, workID)
+	if err != nil || len(rows) == 0 {
 		if err != nil && ctx.Err() == nil {
 			s.log.WarnContext(ctx, "pending imports of a work", "work", workID, "err", err)
 		}
@@ -708,16 +755,22 @@ func (s *Service) handlePlace(ctx context.Context, t *queue.Task) (any, error) {
 	if err := t.Decode(&p); err != nil {
 		return nil, queue.Permanent(err)
 	}
-	rows, err := s.st.PendingImportItemsOnWork(ctx, uuid.NullUUID{UUID: p.WorkID, Valid: true})
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		if _, err := s.placePending(ctx, r.ImportID, r.Idx); err != nil {
+	// Chapters that arrive while this runs queue nothing, as this task is
+	// still live, so look once more at the end.
+	series := 0
+	for range 2 {
+		rows, err := s.st.PlaceableImportItems(ctx, p.WorkID)
+		if err != nil {
 			return nil, err
 		}
+		series = max(series, len(rows))
+		for _, r := range rows {
+			if _, err := s.placePending(ctx, r.ImportID, r.Idx); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return map[string]int{"series": len(rows)}, nil
+	return map[string]int{"series": series}, nil
 }
 
 func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error) {
@@ -757,7 +810,17 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 // up and reported.
 func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int32) (int32, error) {
 	var left int32
-	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+	cur, err := s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: importID, Idx: idx})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !cur.WorkID.Valid) {
+		return 0, nil // deleted, or its work was
+	}
+	if err != nil {
+		return 0, err
+	}
+	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := lockWork(ctx, q, cur.WorkID.UUID); err != nil {
+			return err
+		}
 		row, err := q.LockImportItem(ctx, db.LockImportItemParams{ImportID: importID, Idx: idx})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -766,7 +829,17 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 			return err
 		}
 		it := row.ImportItem
-		if it.Pending == 0 || !it.WorkID.Valid {
+		if it.WorkID != cur.WorkID {
+			return errWorkGone
+		}
+		if it.List != nil {
+			if it.Result != ResultApplied && it.Result != ResultAlreadyImported {
+				return nil
+			}
+			left, err = s.placeWaitingList(ctx, q, row.UserID, it, row.ImportCreatedAt)
+			return err
+		}
+		if it.Pending == 0 {
 			return nil
 		}
 		upd := db.SetImportItemPendingParams{ImportID: importID, Idx: idx, Placed: it.Placed, Unplaced: it.Unplaced, Message: it.Message}
@@ -796,7 +869,7 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 		if it.PendingUntil != nil {
 			deadline = *it.PendingUntil
 		}
-		if err := res.setPending(&upd.Pending, &upd.PendingChapters, &upd.PendingUntil, deadline); err != nil {
+		if err := res.setPending(&upd.Pending, &upd.PendingChapters, &upd.PendingUntil, &deadline); err != nil {
 			return err
 		}
 		left = upd.Pending

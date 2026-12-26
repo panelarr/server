@@ -314,7 +314,7 @@ mark's time and never removed. A series with nothing left to change gets the res
 backup again adds nothing. A series' reading and its record are written in one transaction, so a series interrupted
 midway is applied again from the start (adding the work and attaching are idempotent).
 
-**Chapters that arrive later.** A newly attached series has no chapters until its first check, and a new work gets
+**Chapters that arrive later.** (For a list, see [Reading of a list](#reading-of-a-list).) A newly attached series has no chapters until its first check, and a new work gets
 its sources from matching. Chapters that can't be placed yet are kept with the series (`pending`), and are placed:
 
 - whenever the work's chapters are rebuilt. The chapters service calls `OnUnified` hooks, and the importer queues
@@ -373,15 +373,102 @@ The format is complete, so it doesn't change when later versions use more of it.
 | `entry_id` | The catalogue entry, already chosen: taken without matching the title |
 | `added_at` | The date of a new library entry |
 | `chapters` | Read marks, pages, times and bookmarks, placed by chapter number |
+| `read_through`, `last_read_at` | Read marks for every numbered chapter up to a number, and when it was last read: see [Reading of a list](#reading-of-a-list) |
 | `year`, `type`, `external_ids` | **Kept, not used for matching yet** |
-| `read_through`, `last_read_at` | **Kept, not used yet**: they mark nothing as read |
 | `categories` | **Kept, not applied yet**, as for backups |
 
 Nothing is ignored silently. The import's `summary.not_used_yet` names each kept field with how many items have it,
 in the draft and in the preview, and an unknown field (a score, a status, notes) is refused.
 
-Two things to know until later versions change them: a chapter without `read_at` counts as read when the import was
-created, so History shows it at that time; and chapters Panelarr doesn't know yet wait 24 hours, as for backups.
+### Reading of a list
+
+These are the rules for a list's `read_through`, `last_read_at` and `chapters`. A backup's reading follows
+[Applying](#applying-importapply) and is unchanged. Read marks are personal data that can't be taken back in bulk, so
+where a rule had to choose, it leaves reading out rather than making some up, and never removes any.
+
+**What "read up to N" covers**
+
+| Chapter | With `read_through` 45 |
+|---|---|
+| 0, 1, 12.5, 45 | Read: every chapter whose number is at most 45, compared as a decimal number |
+| 45.5 | Not read. `read_through` 45.5 covers it |
+| Without a number (specials, side stories, notices) | Not read, and not waited for: nothing says whether they were |
+| On several sources or in several languages | One chapter per number in Panelarr, so marked once, whoever has a copy |
+| Known, but no source lists it now | Read |
+| Also in `chapters` | Read, with the page, date and bookmark given there |
+
+**Later chapters.** The rule stays with the item for as long as the import is kept:
+
+- A chapter up to N that appears later (a second source has 12.5, or the first check brings the first chapters) is marked
+  read then. One above N never is.
+- Listed chapters wait for theirs in the same way. Neither has a deadline, unlike a backup's 24 hours: a list brings no
+  source series, so its chapters may appear only when somebody confirms a match, weeks later.
+- **Each number is marked once per item.** The item remembers the numbers it marked (`import_items.read_numbers`),
+  whether or not the chapter was read already. So a chapter the user marks unread stays unread: also when new chapters
+  arrive, and when a chapter is deleted and made again because its source was replaced.
+- Reading a chapter again gives it a newer date and page, which nothing from the list touches.
+
+**Reading that exists already**
+
+- A read chapter stays read, and a newer date or page stays.
+- A chapter started before the import was made is marked read, with its page and date kept (unless the list's date is
+  newer). One the user opened after that is left as it is: they are reading it.
+
+**Several imports.** Each keeps its own rule, so the higher N counts. A chapter that an earlier **list** of the user
+marked read and that isn't read now was marked unread by them, so another list doesn't mark it again; the item's message
+says how many. That holds also for one the earlier list left as it was because the user was reading it. Deleting the
+earlier import deletes this memory: importing again after that marks them. Only lists keep it: a chapter a **backup**
+marked read and the user marked unread since is marked read again by a later list. Applying the same list again changes
+nothing (`already_imported`).
+
+**Dates**
+
+- Reading without a date is stored with the time `1970-01-01T00:00:00Z` (`reader.Undated`), since `progress.updated_at`
+  can't be empty and API clients expect it. It is older than any real reading, so everything that compares times is right
+  as it is, and any real reading replaces it. History leaves such rows out, and they don't count for `last_read_at`, which
+  the "recently read" sorting uses. A series with nothing but undated reading is `started` without a `last_read_at`.
+- `last_read_at` goes to the item's last chapter: the highest one it marked read or started. That is not done when the
+  chapter has its own `read_at`, or when another chapter in the list is dated as late, which already tells it.
+- **It is given once**, by the first placement that marks anything for the item (`import_items.read_marked`). Chapters
+  marked later from `read_through` have no date, also higher ones, so they stay out of History; the dated chapter keeps
+  its date. When nothing is known at first, the first chapters to arrive get it. A listed chapter's own `read_at` is used
+  whenever it is placed. One consequence: with chapter 50 started (and unfinished) and a higher one listed as read that
+  appears only after 50 got the date, "Continue" opens 50, not the chapter after the higher one.
+- A date in the future counts as the time of the apply, also for chapters placed much later.
+- **"Continue" never moves back.** With everything undated, it opens the chapter after the highest one read. If the list's
+  dates would make it open an earlier chapter than now (the user is at 50 here, the list says 30 was read last month), those
+  dates that are later than the user's last reading here are dropped, and the chapters are marked without a date. The
+  import's `summary.dropped_dates` says for how many chapters.
+
+**The library entry and the work**
+
+| What happens | The reading |
+|---|---|
+| The user removes the work from their library and adds it again | Nothing changes: reading isn't deleted with the entry, and what waits is still placed |
+| The catalogue merges the entry into another | The work stays, or its entry changes: what waits goes with the work |
+| The work itself is deleted | Its reading goes with it. The item's message and the import's `waiting.works_gone` say that the rest can't be placed. Importing the title again brings it back |
+| The import is deleted | What was placed stays, what waits is given up: `DELETE` answers how much. Chapters that appear later aren't marked any more |
+
+**In the report.** An item says whether apply `added` its work to the library, how many chapters were `placed` (marked by
+either rule), how many listed ones are `pending`, and the `highest_chapter` Panelarr knows. Its `message` warns when N is
+above that: a mistyped number, or chapters no source has. The import's `waiting` sums up what still waits.
+
+**How it stays correct while other things run**
+
+- Placing locks the work's row (`FOR KEY SHARE`) before the item's. A rebuild of the chapters and deleting the work wait for
+  it, so it sees all of a rebuild or none, and a rebuild that comes after it finds the item waiting. Whoever deletes or joins
+  works should lock in the same order, work first.
+- Placing (a list's or a backup's) and marking chapters read or unread in bulk take one lock per user and work, so the user's change comes fully before
+  or after, never in between.
+- After every rebuild of a work's chapters one query looks for items that can place something
+  (`PlaceableImportItems`). For a list that is only when a chapter exists that it hasn't handled, so thousands of waiting
+  works cost each check one index lookup and queue nothing. If chapters arrive in the moment `import.place` ends, the work's next
+  chapter check places them.
+
+**Lists applied before this existed** need no new upload: at the work's next chapter check their `read_through` is
+applied, and chapters they had given up on after 24 hours wait again. One that had placed something then gets no
+`last_read_at` any more, as that was its first placement. Undated reading they already placed keeps the import's
+time, as dates are never moved back.
 
 ### Limits
 

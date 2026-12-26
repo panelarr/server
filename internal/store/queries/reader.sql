@@ -21,21 +21,23 @@ DELETE FROM progress WHERE user_id = @user_id AND chapter_id = ANY(@chapter_ids:
 
 -- name: History :many
 -- A user's reading, newest first, without what they took out of view;
--- one entry per chapter, or per series (the latest chapter) with
--- per_series; narrowed to a series or by its title.
+-- one entry per chapter, or per series (the latest chapter, of several at
+-- the same time the furthest) with per_series; narrowed to a series or by
+-- its title. Reading without a date ('epoch', from a list) isn't listed.
 WITH visible AS (
     SELECT progress.* FROM progress
     LEFT JOIN history_hidden ON history_hidden.user_id = progress.user_id AND history_hidden.work_id = progress.work_id
     LEFT JOIN history_cleared ON history_cleared.user_id = progress.user_id
-    WHERE progress.user_id = @user_id
+    WHERE progress.user_id = @user_id AND progress.updated_at <> 'epoch'
       AND (history_hidden.before IS NULL OR progress.updated_at > history_hidden.before)
       AND (history_cleared.before IS NULL OR progress.updated_at > history_cleared.before)
       AND (sqlc.narg(work_id)::uuid IS NULL OR progress.work_id = sqlc.narg(work_id)::uuid)
 ), entries AS (
     SELECT * FROM visible WHERE NOT @per_series::boolean
     UNION ALL
-    (SELECT DISTINCT ON (work_id) * FROM visible WHERE @per_series::boolean
-     ORDER BY work_id, updated_at DESC, chapter_id DESC)
+    (SELECT DISTINCT ON (visible.work_id) visible.*
+     FROM visible JOIN chapters ON chapters.id = visible.chapter_id WHERE @per_series::boolean
+     ORDER BY visible.work_id, visible.updated_at DESC, chapters.number DESC NULLS FIRST, visible.chapter_id DESC)
 )
 SELECT sqlc.embed(progress), sqlc.embed(chapters), works.title AS work_title, works.cover_url AS work_cover_url
 FROM entries AS progress

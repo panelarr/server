@@ -17,6 +17,8 @@ type Querier interface {
 	AddBookmarks(ctx context.Context, arg AddBookmarksParams) error
 	// Counts read times from the future that apply capped, for the report.
 	AddImportClampedTimes(ctx context.Context, arg AddImportClampedTimesParams) error
+	// Counts a list's exact dates that were left out, for the report.
+	AddImportDroppedDates(ctx context.Context, arg AddImportDroppedDatesParams) error
 	// added_at defaults to now (an import passes the date from its backup).
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
 	AssignVariants(ctx context.Context, arg AssignVariantsParams) error
@@ -166,8 +168,9 @@ type Querier interface {
 	GetWorkByEntry(ctx context.Context, metaEntryID string) (Work, error)
 	HideHistory(ctx context.Context, arg HideHistoryParams) error
 	// A user's reading, newest first, without what they took out of view;
-	// one entry per chapter, or per series (the latest chapter) with
-	// per_series; narrowed to a series or by its title.
+	// one entry per chapter, or per series (the latest chapter, of several at
+	// the same time the furthest) with per_series; narrowed to a series or by
+	// its title. Reading without a date ('epoch', from a list) isn't listed.
 	History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error)
 	// Asking again for queued work brings it forward (e.g. a refresh while a
 	// retry waits out its back-off).
@@ -183,6 +186,15 @@ type Querier interface {
 	ImportItemsToApply(ctx context.Context, arg ImportItemsToApplyParams) ([]ImportItem, error)
 	// The categories of a list's items with how many items each has.
 	ImportListCategories(ctx context.Context, importID uuid.UUID) ([]ImportListCategoriesRow, error)
+	// A list's reading. Undated reading has the time 'epoch', which is older
+	// than any other: it never moves a page or time. As with a backup, a read
+	// chapter stays read and a newer page or time is kept. A chapter the user
+	// opened after they made the import (since) isn't marked read.
+	ImportListProgress(ctx context.Context, arg ImportListProgressParams) (int64, error)
+	// The same for chapters an earlier list marked read. It never marks one
+	// read again: without progress, or unread, the user marked it so since.
+	// Only a newer page or time is taken.
+	ImportListProgressAgain(ctx context.Context, arg ImportListProgressAgainParams) (int64, error)
 	// The items of a list that have one of the refs.
 	ImportListRefs(ctx context.Context, arg ImportListRefsParams) ([]ImportListRefsRow, error)
 	// What a list holds, and how many items have the fields nothing uses yet.
@@ -200,6 +212,10 @@ type Querier interface {
 	// may add a missing row, and mark an existing one read, but never moves
 	// the page or time of reading done in Panelarr.
 	ImportUndatedProgress(ctx context.Context, arg ImportUndatedProgressParams) (int64, error)
+	// The reading of an import that still waits for chapters: listed ones, and
+	// items read up to a chapter above the highest known one. works_gone counts
+	// the items of these whose work was deleted.
+	ImportWaiting(ctx context.Context, importID uuid.UUID) (ImportWaitingRow, error)
 	InsertChapter(ctx context.Context, arg InsertChapterParams) (Chapter, error)
 	InsertChapterFile(ctx context.Context, arg InsertChapterFileParams) (ChapterFile, error)
 	InsertImportItems(ctx context.Context, arg []InsertImportItemsParams) (int64, error)
@@ -271,6 +287,10 @@ type Querier interface {
 	// Serialises changes to one user's views, so the limit, the single
 	// default and the order hold under concurrent requests.
 	LockLibraryViews(ctx context.Context, userID uuid.UUID) error
+	// Serialises changes to many of a user's chapters of one work (marking
+	// them, placing imported reading), which would otherwise lock the same
+	// rows in different orders.
+	LockReading(ctx context.Context, arg LockReadingParams) error
 	// Every transaction that writes a work's source_series (attach, demote,
 	// candidates) or its chapters takes this first, so that they queue on the
 	// work instead of deadlocking on each other's rows. Single-statement
@@ -283,17 +303,29 @@ type Querier interface {
 	MoveChapterFile(ctx context.Context, arg MoveChapterFileParams) error
 	// Chapters found after each library entry was last seen.
 	NewChaptersForUser(ctx context.Context, arg NewChaptersForUserParams) ([]NewChaptersForUserRow, error)
+	// The chapter numbers the user's other items of lists marked read on this
+	// work: one of them without progress now was marked unread by the user.
+	NumbersReadByOtherItems(ctx context.Context, arg NumbersReadByOtherItemsParams) ([]float64, error)
 	OrderLibraryViews(ctx context.Context, arg OrderLibraryViewsParams) error
 	// The next series the preview hasn't matched yet.
 	PendingImportItems(ctx context.Context, arg PendingImportItemsParams) ([]PendingImportItemsRow, error)
+	// Series of a backup with waiting chapters. Lists have no deadline: a
+	// chapter check places what they wait for.
 	PendingImportItemsOfImport(ctx context.Context, importID uuid.UUID) ([]PendingImportItemsOfImportRow, error)
-	PendingImportItemsOnWork(ctx context.Context, workID uuid.NullUUID) ([]PendingImportItemsOnWorkRow, error)
+	// The applied items with reading for this work's chapters. Runs after every
+	// chapter check, and items of lists wait without a deadline, so those count
+	// only when there is a chapter to place something on: one they list, or one
+	// up to read_through they haven't marked yet (or, applied before
+	// read_numbers existed, any).
+	PlaceableImportItems(ctx context.Context, workID uuid.UUID) ([]PlaceableImportItemsRow, error)
 	PruneFinishedTasks(ctx context.Context, before *time.Time) (int64, error)
 	PruneJobRuns(ctx context.Context, arg PruneJobRunsParams) (int64, error)
 	PutImageRetrySetting(ctx context.Context, arg PutImageRetrySettingParams) (ImageRetrySetting, error)
 	PutPreferences(ctx context.Context, arg PutPreferencesParams) (UserPreference, error)
 	PutReaderSettings(ctx context.Context, arg PutReaderSettingsParams) (ReaderSetting, error)
 	PutSetting(ctx context.Context, arg PutSettingParams) error
+	// A work's chapters in reading order, as the chapter list has them.
+	ReadingOrder(ctx context.Context, workID uuid.UUID) ([]ReadingOrderRow, error)
 	RemoveLibraryEntry(ctx context.Context, arg RemoveLibraryEntryParams) (int64, error)
 	// Running tasks whose lease ran out (the server stopped) go back to the
 	// queue.
@@ -307,6 +339,9 @@ type Querier interface {
 	SetChapterExtraKey(ctx context.Context, arg SetChapterExtraKeyParams) error
 	SetChapterPin(ctx context.Context, arg SetChapterPinParams) error
 	SetDefaultStorage(ctx context.Context, id string) (int64, error)
+	// Written before the work is added, so an apply that is interrupted right
+	// after still knows that it was the one.
+	SetImportItemAdded(ctx context.Context, arg SetImportItemAddedParams) error
 	// A series resolved by hand, or skipped: not once it was applied, nor
 	// while its import runs.
 	SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error)
@@ -328,6 +363,11 @@ type Querier interface {
 	SetUnavailableReasons(ctx context.Context, arg SetUnavailableReasonsParams) error
 	SetUserPassword(ctx context.Context, arg SetUserPasswordParams) error
 	SetUserRole(ctx context.Context, arg SetUserRoleParams) (User, error)
+	// Keeps a work and its list of chapters as they are until the transaction
+	// ends: rebuilding the chapters (LockWork) and deleting the work wait.
+	// Taken before the import's item, as deleting a work locks them in that
+	// order.
+	ShareWork(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	// Closes the gap a deleted view left in the order.
 	ShiftLibraryViewsUp(ctx context.Context, arg ShiftLibraryViewsUpParams) error
 	// From preview, or again after a cancel or a failure (it resumes): once
@@ -374,7 +414,6 @@ type Querier interface {
 	UpsertWorkSourceMatch(ctx context.Context, arg UpsertWorkSourceMatchParams) error
 	// Which of the given users have a linked login.
 	UsersWithIdentities(ctx context.Context, userIds []uuid.UUID) ([]uuid.UUID, error)
-	WorkHasPendingImports(ctx context.Context, workID uuid.NullUUID) (bool, error)
 	WorkProgress(ctx context.Context, arg WorkProgressParams) ([]Progress, error)
 	// Present chapters of a work's attached series, with what decides the
 	// preferred variant.

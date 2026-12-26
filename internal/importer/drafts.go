@@ -213,14 +213,14 @@ func summarizeList(ctx context.Context, q *db.Queries, id uuid.UUID) ([]byte, er
 	}
 	sum := Summary{
 		Series: int(tot.Items), Chapters: int(tot.Chapters), ChaptersRead: int(tot.ChaptersRead), InProgress: int(tot.InProgress),
-		Bookmarks: int(tot.Bookmarks), History: int(tot.Dated), Categories: make([]Category, len(cats)),
+		Bookmarks: int(tot.Bookmarks), History: int(tot.Dated), ReadThrough: int(tot.WithReadThrough), Categories: make([]Category, len(cats)),
 	}
 	for i, c := range cats {
 		sum.Categories[i] = Category{Name: c.Name, Series: int(c.Series)}
 	}
 	for _, f := range []UnusedField{
 		{"year", int(tot.WithYear)}, {"type", int(tot.WithType)}, {"external_ids", int(tot.WithExternalIds)},
-		{"last_read_at", int(tot.WithLastReadAt)}, {"read_through", int(tot.WithReadThrough)}, {"categories", int(tot.WithCategories)},
+		{"categories", int(tot.WithCategories)},
 	} {
 		if f.Series > 0 {
 			sum.NotUsedYet = append(sum.NotUsedYet, f)

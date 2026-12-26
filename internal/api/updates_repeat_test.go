@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 	"github.com/panelarr/source-api/sdk/plugintest"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/panelarr/server/internal/api/apigen"
 )
@@ -291,5 +292,88 @@ func TestUpdatesDetachedSeriesSpecials(t *testing.T) {
 	after := f.state(t)
 	if u := after.feed[0]; u.ChapterId == old || u.Read {
 		t.Fatalf("the other source's special isn't news: %+v", u)
+	}
+}
+
+// dated is list with an upload date, and no number.
+func (f updatesFixture) dated(s *plugintest.Series, key, name string, day int) {
+	f.list(s, key, name, 0)
+	s.Chapters[0].Chapter.UploadedAt = timestamppb.New(time.Date(2026, 1, day, 0, 0, 0, 0, time.UTC))
+}
+
+// chapterOf is the work's chapter that the copy under this key stands for.
+func (f updatesFixture) chapterOf(t *testing.T, key string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := f.h.st.Pool.QueryRow(context.Background(), "SELECT chapter_id FROM source_chapters WHERE key = $1", key).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A special listed above one that changes key in the same check doesn't take
+// its chapter: the upload date tells which of the two moved.
+func TestUpdatesNewSpecialAboveAMovedOne(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	f.dated(f.en, "/series/1/extra", "Extra", 1)
+	f.refresh()
+	old := f.chapterOf(t, "/series/1/extra")
+	f.read(t, old)
+	s := f.state(t)
+
+	f.en.Chapters[0].Chapter.Key = "/series/1/extra-moved"
+	f.dated(f.en, "/series/1/extra-2", "Extra", 2)
+	f.refresh()
+	after := f.news(t, "a second extra", s)
+	if got := f.chapterOf(t, "/series/1/extra-moved"); got != old {
+		t.Fatalf("the moved extra is chapter %v, was %v", got, old)
+	}
+	if got := f.chapterOf(t, "/series/1/extra-2"); got == old || after.feed[0].ChapterId != got {
+		t.Fatalf("the new extra is chapter %v, news is %v", got, after.feed[0].ChapterId)
+	}
+}
+
+// A special that changes key keeps its own chapter, not that of one of its
+// name withdrawn earlier, whose place in the list is out of date.
+func TestUpdatesMovedSpecialAfterAWithdrawnOne(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	f.list(f.en, "/series/1/notice-b", "Notice", 0)
+	f.list(f.en, "/series/1/notice-a", "Notice", 0)
+	f.refresh()
+	withdrawn := f.chapterOf(t, "/series/1/notice-a")
+	f.read(t, withdrawn)
+	stays := f.chapterOf(t, "/series/1/notice-b")
+
+	f.en.Chapters = f.en.Chapters[1:]
+	f.refresh()
+	f.list(f.en, "/series/1/4", "Chapter 4", 4)
+	f.list(f.en, "/series/1/5", "Chapter 5", 5)
+	f.refresh()
+	f.en.Chapters[2].Chapter.Key = "/series/1/notice-b-moved"
+	f.refresh()
+	if got := f.chapterOf(t, "/series/1/notice-b-moved"); got != stays {
+		t.Fatalf("the moved notice is chapter %v, want %v (withdrawn: %v)", got, stays, withdrawn)
+	}
+}
+
+// A special that one source removed long ago doesn't silence another
+// source's of that name.
+func TestUpdatesSpecialRemovedLongAgo(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	f.list(f.en, "/series/1/notice", "Notice", 0)
+	f.refresh()
+	old := f.chapterOf(t, "/series/1/notice")
+	f.en.Chapters = f.en.Chapters[1:]
+	f.refresh()
+	f.exec(t, "UPDATE source_chapters SET last_seen_at = now() - interval '60 days' WHERE key = $1", "/series/1/notice")
+	s := f.state(t)
+
+	f.list(f.de, "/series/1/notice-de", "Notice", 0)
+	f.refresh()
+	if after := f.news(t, "the other source's notice", s); after.feed[0].ChapterId == old {
+		t.Fatal("the other source's notice took over the old one")
 	}
 }

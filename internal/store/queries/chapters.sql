@@ -98,7 +98,8 @@ UPDATE chapters SET pinned_variant_id = @pinned_variant_id, updated_at = now() W
 
 -- name: ExtraCopies :many
 -- Every copy the work's attached series have or had of its unnumbered
--- chapters, listed or not, in their sources' list order.
+-- chapters, listed or not: the last listed first, then in their sources' list
+-- order. A copy no longer listed keeps the position it had then.
 SELECT source_chapters.chapter_id, source_chapters.source_series_id, source_chapters.name,
        source_chapters.volume, source_chapters.number, source_chapters.present,
        source_chapters.last_seen_at, source_chapters.uploaded_at
@@ -106,7 +107,7 @@ FROM source_chapters
 JOIN source_series ON source_series.id = source_chapters.source_series_id
 JOIN chapters ON chapters.id = source_chapters.chapter_id
 WHERE chapters.work_id = @work_id AND chapters.number IS NULL AND source_series.state = 'attached'
-ORDER BY source_chapters.position, chapters.created_at, chapters.id;
+ORDER BY source_chapters.last_seen_at DESC, source_chapters.position, chapters.created_at, chapters.id;
 
 -- name: SetChapterExtraKey :exec
 -- An unnumbered chapter now stands for another copy.

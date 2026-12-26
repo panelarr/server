@@ -41,28 +41,61 @@ func TestMovedAndKnownExtras(t *testing.T) {
 		{chapterID: ch, seriesID: one, name: name, present: true},
 	}
 	v := Variant{SeriesID: two, Name: "Extra"}
-	if !knownExtra(known, v) {
+	now := time.Now()
+	if !knownExtra(known, v, now) {
 		t.Error("another series' copy is new")
 	}
 	// The second series already has its copy of that one: another is new,
 	// however many keys the first one has had.
 	known = append(known, extraCopy{chapterID: uuid.New(), seriesID: two, name: name, present: true})
-	if knownExtra(known, v) {
+	if knownExtra(known, v, now) {
 		t.Error("a second chapter of the name isn't new")
 	}
 
-	now := time.Now()
 	gone := []extraCopy{{chapterID: ch, seriesID: one, name: name, lastSeen: now}}
 	v.SeriesID = one
-	if id, ok := movedExtra(gone, v, map[uuid.UUID]bool{}, now); !ok || id != ch {
+	if id, ok := movedOne(gone, v, map[uuid.UUID]bool{}, now); !ok || id != ch {
 		t.Error("a moved copy isn't recognised")
 	}
-	if _, ok := movedExtra(gone, v, map[uuid.UUID]bool{ch: true}, now); ok {
+	if _, ok := movedOne(gone, v, map[uuid.UUID]bool{ch: true}, now); ok {
 		t.Error("took a chapter another copy stands for")
 	}
 	v.SeriesID = two
-	if _, ok := movedExtra(gone, v, map[uuid.UUID]bool{}, now); ok {
+	if _, ok := movedOne(gone, v, map[uuid.UUID]bool{}, now); ok {
 		t.Error("took another series' chapter")
+	}
+}
+
+// movedOne is movedExtras for a single new copy.
+func movedOne(known []extraCopy, v Variant, current map[uuid.UUID]bool, now time.Time) (uuid.UUID, bool) {
+	id, ok := movedExtras(known, []Variant{v}, current, now)[v.ID]
+	return id, ok
+}
+
+// Another series' special counts while it lists one of the name, or did
+// recently, and then with all it has had: it may have replaced some.
+func TestKnownExtraOnlyWhileListed(t *testing.T) {
+	t.Parallel()
+	one, two, now := uuid.New(), uuid.New(), time.Now()
+	name := extraNameOf("", "Notice", nil)
+	v := Variant{SeriesID: two, Name: "Notice"}
+	for _, c := range []struct {
+		ago   time.Duration
+		known bool
+	}{{6 * 24 * time.Hour, true}, {8 * 24 * time.Hour, false}} {
+		known := []extraCopy{{chapterID: uuid.New(), seriesID: one, name: name, lastSeen: now.Add(-c.ago)}}
+		if knownExtra(known, v, now) != c.known {
+			t.Errorf("gone %v: known %v", c.ago, !c.known)
+		}
+	}
+	// The second series has one, the first replaced its own a long time ago.
+	known := []extraCopy{
+		{chapterID: uuid.New(), seriesID: one, name: name, lastSeen: now.Add(-60 * 24 * time.Hour)},
+		{chapterID: uuid.New(), seriesID: one, name: name, present: true},
+		{chapterID: uuid.New(), seriesID: two, name: name, present: true},
+	}
+	if !knownExtra(known, v, now) {
+		t.Error("the second copy of a replaced notice is new")
 	}
 }
 
@@ -76,7 +109,7 @@ func TestMovedExtraOnlyRecently(t *testing.T) {
 		moved bool
 	}{{time.Hour, true}, {6 * 24 * time.Hour, true}, {8 * 24 * time.Hour, false}} {
 		known := []extraCopy{{chapterID: ch, seriesID: series, name: extraNameOf("", "Notice", nil), lastSeen: now.Add(-c.ago)}}
-		if _, ok := movedExtra(known, v, map[uuid.UUID]bool{}, now); ok != c.moved {
+		if _, ok := movedOne(known, v, map[uuid.UUID]bool{}, now); ok != c.moved {
 			t.Errorf("gone %v: moved %v", c.ago, ok)
 		}
 	}
@@ -94,11 +127,11 @@ func TestMovedExtraPairs(t *testing.T) {
 		{chapterID: b, seriesID: series, name: name, lastSeen: now, uploadedAt: &old},
 	}
 	v := Variant{SeriesID: series, Name: "Extra", UploadedAt: &old}
-	if id, _ := movedExtra(known, v, map[uuid.UUID]bool{}, now); id != b {
+	if id, _ := movedOne(known, v, map[uuid.UUID]bool{}, now); id != b {
 		t.Error("not paired by upload date")
 	}
 	v.UploadedAt = nil
-	if id, _ := movedExtra(known, v, map[uuid.UUID]bool{}, now); id != a {
+	if id, _ := movedOne(known, v, map[uuid.UUID]bool{}, now); id != a {
 		t.Error("not paired by list order")
 	}
 }

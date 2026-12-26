@@ -342,6 +342,16 @@ UPDATE imports SET state = 'previewing', message = '', finished_at = NULL
 WHERE id = @id
 RETURNING *;
 
+-- name: ResetImportItems :execrows
+-- A list's items to match again: only those nothing was decided for.
+UPDATE import_items SET outcome = 'pending', message = '', candidates = '[]'
+WHERE import_id = @import_id AND result = '' AND outcome = ANY(@outcomes::text[]);
+
+-- name: LibraryEntriesOf :many
+-- Which of some catalogue entries have a work in the user's library.
+SELECT w.meta_entry_id FROM library_entries l JOIN works w ON w.id = l.work_id
+WHERE l.user_id = @user_id AND w.meta_entry_id = ANY(@entry_ids::text[]);
+
 -- name: SetImportSummary :exec
 UPDATE imports SET summary = @summary WHERE id = @id;
 
@@ -359,17 +369,13 @@ ON CONFLICT (import_id, idx) DO UPDATE SET
     chapters = EXCLUDED.chapters, chapters_read = EXCLUDED.chapters_read, bookmarks = EXCLUDED.bookmarks, list = EXCLUDED.list;
 
 -- name: ImportListTotals :one
--- What a list holds, and how many items have the fields nothing uses yet.
+-- What a list holds.
 SELECT count(*)::int AS items, count(*) FILTER (WHERE outcome = 'pending')::int AS pending,
     coalesce(max(idx), -1)::int AS last_idx,
     coalesce(sum(chapters_read), 0)::int AS chapters_read, coalesce(sum(bookmarks), 0)::int AS bookmarks,
     coalesce(sum((list->'counts'->>'chapters')::int), 0)::int AS chapters,
     coalesce(sum((list->'counts'->>'in_progress')::int), 0)::int AS in_progress,
     coalesce(sum((list->'counts'->>'dated')::int), 0)::int AS dated,
-    count(*) FILTER (WHERE list->'year' IS NOT NULL)::int AS with_year,
-    count(*) FILTER (WHERE list->'type' IS NOT NULL)::int AS with_type,
-    count(*) FILTER (WHERE list->'external_ids' IS NOT NULL)::int AS with_external_ids,
-    count(*) FILTER (WHERE list->'last_read_at' IS NOT NULL)::int AS with_last_read_at,
     count(*) FILTER (WHERE list->'read_through' IS NOT NULL)::int AS with_read_through,
     count(*) FILTER (WHERE cardinality(categories) > 0)::int AS with_categories
 FROM import_items WHERE import_id = $1;

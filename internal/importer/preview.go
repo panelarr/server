@@ -13,6 +13,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
+	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
+
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/library"
@@ -103,7 +106,7 @@ func (s *Service) preview(ctx context.Context, t *queue.Task, imp db.Import) err
 			done += int64(c.Series)
 		}
 	}
-	m := &matcher{s: s, v: v, sources: map[string]sourceInfo{}}
+	m := s.newMatcher(v)
 	var last time.Time
 	report := func(force bool) {
 		t.SetProgress(queue.Progress{Phase: "matching", Done: done, Total: total, Unit: "series"})
@@ -198,6 +201,12 @@ type matcher struct {
 	s       *Service
 	v       library.Viewer
 	sources map[string]sourceInfo
+	// failures in a row to look up IDs, by site.
+	failures map[string]int
+}
+
+func (s *Service) newMatcher(v library.Viewer) *matcher {
+	return &matcher{s: s, v: v, sources: map[string]sourceInfo{}, failures: map[string]int{}}
 }
 
 type matchResult struct {
@@ -238,7 +247,8 @@ func (m *matcher) source(ctx context.Context, compatID string) (sourceInfo, erro
 // the same series attached on one of the backup source's Panelarr
 // sources; (2) the catalogue, by the source's own details of the series;
 // (3) when the source isn't usable, the catalogue by the backup's title
-// and people. An item of a list has no source: its chosen entry, else (3).
+// and people. An item of a list has no source: its chosen entry, else
+// matchList.
 // Then the user's grants decide the outcome.
 func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (matchResult, error) {
 	si, err := m.source(ctx, it.SourceCompatID)
@@ -286,11 +296,46 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		}
 	}
 	var strongAbove bool
-	if workID == uuid.Nil && res.entryID == "" {
-		names, people := []string{it.Title}, append(splitPeople(it.Author), splitPeople(it.Artist)...)
-		if list != nil {
-			names, people = append(names, list.AltTitles...), list.Authors
+	// take makes e the item's entry, unless the user may not see it.
+	take := func(id string, rating metadatav1.ContentRating) error {
+		if strongAbove = !m.v.AllowsRating(meta.RatingName(rating)); strongAbove {
+			return nil
 		}
+		return useEntry(id)
+	}
+	offer := func(cs []library.EntryCandidate) {
+		for _, c := range cs {
+			if len(res.candidates) >= maxCandidates || !m.v.AllowsRating(meta.RatingName(c.Entry.GetContentRating())) {
+				continue
+			}
+			res.candidates = append(res.candidates, Candidate{
+				EntryID: c.Entry.GetId(), Title: c.Entry.GetTitle(), Year: c.Entry.GetYear(), Type: meta.TypeName(c.Entry.GetType()),
+				Score: c.Score, MatchedTitle: c.MatchedTitle, AuthorsMatch: c.AuthorsMatch,
+			})
+		}
+	}
+	if list != nil && res.entryID == "" {
+		lm, err := m.matchList(ctx, it.Title, list, !chosen)
+		if err != nil {
+			return matchResult{}, err
+		}
+		if lm.entry != nil {
+			if err := take(lm.entry.GetId(), lm.entry.GetContentRating()); err != nil {
+				return matchResult{}, err
+			}
+		} else {
+			offer(lm.candidates)
+			// A doubt about an entry above the user's limit isn't told.
+			hidden := slices.ContainsFunc(lm.about, func(e *metav1.Entry) bool {
+				return !m.v.AllowsRating(meta.RatingName(e.GetContentRating()))
+			})
+			if !chosen && !hidden {
+				res.message = lm.why
+			}
+		}
+	}
+	if list == nil && workID == uuid.Nil {
+		names, people := []string{it.Title}, append(splitPeople(it.Author), splitPeople(it.Artist)...)
 		if si.usable != nil {
 			if se, err := m.s.host.Series(ctx, m.v.Plugins(), si.usable.ID, it.SeriesKey); err == nil {
 				names = append([]string{se.GetTitle()}, se.GetAltTitles()...)
@@ -310,29 +355,14 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		// The catalogue is searched past the user's ceiling, so a series
 		// above it shows as not allowed instead of not found; entries
 		// above it are never offered.
-		all := library.Viewer{UserID: m.v.UserID, Admin: true, Grants: users.AdminGrants()}
-		em, err := m.s.lib.MatchEntry(ctx, all, names, people)
+		em, err := m.s.lib.MatchEntry(ctx, m.everyone(), names, people)
 		if err != nil {
 			return matchResult{}, err
 		}
-		for _, c := range em.Candidates {
-			if !m.v.AllowsRating(meta.RatingName(c.Entry.GetContentRating())) {
-				continue
-			}
-			res.candidates = append(res.candidates, Candidate{
-				EntryID: c.Entry.GetId(), Title: c.Entry.GetTitle(), Year: c.Entry.GetYear(),
-				Score: c.Score, MatchedTitle: c.MatchedTitle, AuthorsMatch: c.AuthorsMatch,
-			})
-		}
-		// A chosen entry that is gone isn't replaced by a guess: the user
-		// picks from the candidates.
-		if em.Strong != nil && !chosen {
-			if !m.v.AllowsRating(meta.RatingName(em.Strong.Entry.GetContentRating())) {
-				strongAbove = true
-			} else {
-				if err := useEntry(em.Strong.Entry.GetId()); err != nil {
-					return matchResult{}, err
-				}
+		offer(em.Candidates)
+		if em.Strong != nil {
+			if err := take(em.Strong.Entry.GetId(), em.Strong.Entry.GetContentRating()); err != nil {
+				return matchResult{}, err
 			}
 		}
 	}

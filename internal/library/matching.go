@@ -195,6 +195,13 @@ func entryTitles(e *metav1.Entry, sourceLang string) []string {
 	return out
 }
 
+// EntryTitles lists an entry's titles, the main one first, without
+// normalized duplicates.
+func EntryTitles(e *metav1.Entry) []string { return entryTitles(e, "") }
+
+// EntryPeople lists an entry's creators with their other names.
+func EntryPeople(e *metav1.Entry) []string { return entryPeople(e) }
+
 // entryPeople lists an entry's creators (not voice actors and the like).
 func entryPeople(e *metav1.Entry) []string {
 	var out []string

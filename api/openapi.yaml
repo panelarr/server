@@ -4772,6 +4772,80 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /me/imports/{id}/rematch:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: rematchMyImport
+      tags: [imports]
+      summary: Match items of your list again
+      description: |
+        Matches the `not_found` items of a list once more, or those with the
+        `outcomes` you give: after duplicates in the catalogue were merged,
+        for example, or when an item's IDs couldn't be checked before. Items
+        you chose or skipped, and those applied, stay as they are.
+
+        Answers `202` with the import in state `previewing`, then it is in
+        `preview` again, also when it was `done`: apply it again to import
+        what was found, and only that. A list that is a draft, and a
+        backup, answer `409`, code `import_state`; when no item is left with
+        these outcomes, `409`, code `import_nothing_to_match`; while an
+        import of yours runs, `409`, code `import_running`.
+      x-panelarr-access: user
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImportRematch"
+      responses:
+        "202":
+          description: The import, previewing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Import"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /me/imports/{id}/items/resolve:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: resolveMyImportItems
+      tags: [imports]
+      summary: Choose the works of many series at once, or skip them
+      description: |
+        Makes up to 100 choices, each as
+        `POST /me/imports/{id}/items/{idx}/resolve` does, and answers for
+        each in the order sent: `resolved`, `skipped`, or `refused` with the
+        `code` and `message` that call answers. One refused choice doesn't stop
+        the others. A choice that was made already (a call sent again) counts
+        as made; a second one for the same series in one call is refused,
+        code `duplicate_choice`.
+
+        After the import was applied, each choice is applied right away, so
+        a call may take several seconds.
+
+        While an import of yours runs, `409`, code `import_running`, for the
+        whole call.
+      x-panelarr-access: user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveImportItemsRequest"
+      responses:
+        "200":
+          description: What became of each choice.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportItemsResolved"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /me/imports/{id}/items/{idx}/resolve:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -4800,10 +4874,11 @@ paths:
         `{"skip": true}` leaves out a series that hasn't been applied.
 
         While the import runs, `409`, code `import_running`. A series in
-        another state answers `409`, code `import_item_state`. A list whose
+        another state answers `409`, code `import_item_state`; one that isn't
+        matched yet, `409`, code `import_preview_unfinished`. A list whose
         preview was cancelled or failed before every item was matched takes
-        no entry, only `skip`: `409`, code `import_preview_unfinished`.
-        Preview it again first.
+        no entry for any item (same code), only `skip` for those matched:
+        preview it again first.
       x-panelarr-access: user
       requestBody:
         required: true
@@ -6144,10 +6219,15 @@ components:
         over one is `invalid` and doesn't stop the others. Lengths count
         characters; text can't be blank.
 
-        **Kept, but not used yet:** `year`, `type`, `external_ids` and
-        `categories` are stored with the
-        import and change neither matching nor your library so far. The
-        import's `summary.not_used_yet` counts the items that have them.
+        An item is matched by its `entry_id`; else by `external_ids`, when the
+        title fits the entry they lead to; else by title and author; else by
+        title, year and type, when only one entry has the title. When
+        anything speaks against the entry found, the item is `needs_choice`
+        and its `message` says why.
+
+        **Kept, but not used yet:** `categories` are stored with the import
+        and don't change your library so far. The import's
+        `summary.not_used_yet` counts the items that have them.
         There is no place for a reading status, a score or notes: unknown
         fields are refused, not dropped.
       additionalProperties: false
@@ -6166,18 +6246,18 @@ components:
             type: string
         authors:
           type: array
-          description: Authors and artists, for matching; at most 20 of 200 characters. A title counts as clear only with a shared author, or with `entry_id`.
+          description: Authors and artists, for matching; at most 20 of 200 characters. Without them, a title counts as clear only with an ID, or with the year and type.
           items:
             type: string
         year:
           type: integer
-          description: The year it started, 1800 to 2200. Not used yet.
+          description: The year it started, 1800 to 2200, for matching.
         type:
           type: string
-          description: As the catalogue names it, e.g. manga, manhwa, manhua, webtoon, comic, light_novel; lower case letters and `_`, at most 40. Not used yet.
+          description: As the catalogue names it, e.g. manga, manhwa, manhua, webtoon, comic, light_novel; lower case letters and `_`, at most 40. Used for matching; a novel is never taken for a comic, nor the reverse.
         external_ids:
           type: array
-          description: Its IDs at other sites, at most 20. Not used yet.
+          description: Its IDs at other sites, at most 20, for matching. An ID counts only when the title fits the entry it leads to. Give only IDs you looked up, not guesses.
           items:
             $ref: "#/components/schemas/ImportExternalId"
         entry_id:
@@ -6222,7 +6302,7 @@ components:
         A chapter's reading. One that is neither read nor bookmarked and has no
         page has nothing to import and isn't kept; with `read_at` it makes the
         item `invalid`, as the date would be lost. Of the chapters kept, each
-        number once.
+        number once; the same data twice counts once.
       additionalProperties: false
       required: [number]
       properties:
@@ -6553,7 +6633,7 @@ components:
           $ref: "#/components/schemas/ImportResult"
         message:
           type: string
-          description: Why, for `not_allowed`; after apply, what it kept (e.g. another series attached on the source). Also a warning when `read_through` is above the highest chapter Panelarr knows, or when the work was deleted while reading waited.
+          description: Why, for `not_allowed`; what was unclear, for `needs_choice` and `not_found`; after apply, what it kept (e.g. another series attached on the source). Also a warning when `read_through` is above the highest chapter Panelarr knows, or when the work was deleted while reading waited.
         added:
           type: boolean
           description: Whether apply added the work to your library (after apply). Always false for imports applied before the server recorded it.
@@ -6573,7 +6653,7 @@ components:
           description: The Panelarr source the series would be attached on.
         candidates:
           type: array
-          description: Catalogue entries it could be (for `needs_choice`), best first.
+          description: Catalogue entries it could be (for `needs_choice`), best first; entries an item's IDs lead to before those found by title.
           items:
             $ref: "#/components/schemas/ImportCandidate"
         chapters:
@@ -6618,10 +6698,88 @@ components:
         score:
           type: number
           format: float
+        type:
+          type: string
+          description: As in the catalogue, e.g. `manga`. Absent when unknown, and for imports matched before the server recorded it.
+        in_library:
+          type: boolean
+          description: Whether the work is in your library now.
         matched_title:
           type: string
         authors_match:
           type: boolean
+    ImportRematch:
+      type: object
+      additionalProperties: false
+      properties:
+        outcomes:
+          type: array
+          description: Which items to match again; `not_found` when left out.
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: [not_found, needs_choice]
+    ResolveImportItemsRequest:
+      type: object
+      additionalProperties: false
+      required: [choices]
+      properties:
+        choices:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ImportChoice"
+    ImportChoice:
+      type: object
+      description: Either a catalogue entry or skip, for one series.
+      additionalProperties: false
+      required: [idx]
+      properties:
+        idx:
+          type: integer
+          format: int32
+          minimum: 0
+          description: The series' position in the backup or list.
+        entry_id:
+          type: string
+        skip:
+          type: boolean
+    ImportItemsResolved:
+      type: object
+      required: [results, resolved, skipped, refused]
+      properties:
+        results:
+          type: array
+          description: One per choice, in the order sent.
+          items:
+            $ref: "#/components/schemas/ImportChoiceResult"
+        resolved:
+          type: integer
+        skipped:
+          type: integer
+        refused:
+          type: integer
+    ImportChoiceResult:
+      type: object
+      required: [idx, status]
+      properties:
+        idx:
+          type: integer
+        status:
+          type: string
+          enum: [resolved, skipped, refused]
+        code:
+          type: string
+          description: Why it was `refused`, e.g. `import_item_state`, `not_allowed`, or `invalid_request` for an entry you may not see.
+        message:
+          type: string
+          description: The same, for people.
+        outcome:
+          $ref: "#/components/schemas/ImportOutcome"
+        result:
+          $ref: "#/components/schemas/ImportResult"
     ImportItemPage:
       type: object
       required: [items, next_page_token]

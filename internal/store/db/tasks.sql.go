@@ -277,7 +277,9 @@ func (q *Queries) GetTask(ctx context.Context, id uuid.UUID) (Task, error) {
 }
 
 const hurryTask = `-- name: HurryTask :one
-UPDATE tasks SET run_after = least(run_after, $1), priority = greatest(priority, $2), updated_at = now()
+UPDATE tasks SET run_after = least(run_after, $1),
+    priority = CASE WHEN $2::integer = 0 THEN priority ELSE greatest(priority, $2::integer) END,
+    updated_at = now()
 WHERE dedupe_key = $3 AND state = 'queued'
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
@@ -289,7 +291,8 @@ type HurryTaskParams struct {
 }
 
 // Asking again for queued work brings it forward (e.g. a refresh while a
-// retry waits out its back-off).
+// retry waits out its back-off). Asking at the normal priority (0), as
+// the schedule does, leaves a background task's negative priority.
 func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, hurryTask, arg.RunAfter, arg.Priority, arg.DedupeKey)
 	var i Task

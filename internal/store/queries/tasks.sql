@@ -87,8 +87,11 @@ RETURNING *;
 
 -- name: HurryTask :one
 -- Asking again for queued work brings it forward (e.g. a refresh while a
--- retry waits out its back-off).
-UPDATE tasks SET run_after = least(run_after, @run_after), priority = greatest(priority, @priority), updated_at = now()
+-- retry waits out its back-off). Asking at the normal priority (0), as
+-- the schedule does, leaves a background task's negative priority.
+UPDATE tasks SET run_after = least(run_after, @run_after),
+    priority = CASE WHEN @priority::integer = 0 THEN priority ELSE greatest(priority, @priority::integer) END,
+    updated_at = now()
 WHERE dedupe_key = @dedupe_key AND state = 'queued'
 RETURNING *;
 

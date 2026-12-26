@@ -321,7 +321,7 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 			at := earliest(*it.AddedAt, s.now())
 			addedAt = &at
 		}
-		added, err := s.lib.AddWith(ctx, m.v, p.entryID, nil, library.AddOptions{AddedAt: addedAt})
+		added, err := s.lib.AddWith(ctx, m.v, p.entryID, nil, library.AddOptions{AddedAt: addedAt, Bulk: true})
 		switch {
 		case errors.Is(err, meta.ErrNotFound):
 			return refuse(whyEntryGone)

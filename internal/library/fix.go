@@ -67,7 +67,7 @@ func (s *Service) Attach(ctx context.Context, v Viewer, workID, seriesID uuid.UU
 		return db.SourceSeries{}, err
 	}
 	s.log.InfoContext(ctx, "series attached", "component", "audit", "actor", v.UserID, "work", workID, "series", seriesID)
-	s.hooks.SeriesAttached(ctx, out)
+	s.hooks.SeriesAttached(ctx, out, false)
 	s.hooks.WorkChanged(ctx, workID)
 	s.notify(ctx, workID)
 	return out, nil
@@ -189,7 +189,7 @@ func (s *Service) attachSeries(ctx context.Context, v Viewer, workID uuid.UUID, 
 		return db.SourceSeries{}, err
 	}
 	s.log.InfoContext(ctx, "series attached", "component", "audit", "actor", v.UserID, "work", workID, "source", sourceID)
-	s.hooks.SeriesAttached(ctx, out)
+	s.hooks.SeriesAttached(ctx, out, false)
 	s.hooks.WorkChanged(ctx, workID)
 	s.notify(ctx, workID)
 	return out, nil

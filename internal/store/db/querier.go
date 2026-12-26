@@ -170,7 +170,8 @@ type Querier interface {
 	// per_series; narrowed to a series or by its title.
 	History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error)
 	// Asking again for queued work brings it forward (e.g. a refresh while a
-	// retry waits out its back-off).
+	// retry waits out its back-off). Asking at the normal priority (0), as
+	// the schedule does, leaves a background task's negative priority.
 	HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error)
 	// A source's own setting and its package's.
 	ImageRetrySettingsFor(ctx context.Context, arg ImageRetrySettingsForParams) ([]ImageRetrySetting, error)

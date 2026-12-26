@@ -79,8 +79,9 @@ type Service struct {
 
 // ChapterHooks lets the chapters service follow a work's series.
 type ChapterHooks interface {
-	// SeriesAttached: a series was attached to a work; load its chapters.
-	SeriesAttached(ctx context.Context, se db.SourceSeries)
+	// SeriesAttached: a series was attached to a work; load its chapters,
+	// behind people's own actions when it was added in bulk.
+	SeriesAttached(ctx context.Context, se db.SourceSeries, bulk bool)
 	// WorkChanged: a work's series changed (detached, priorities); rebuild
 	// its chapters.
 	WorkChanged(ctx context.Context, workID uuid.UUID)
@@ -88,8 +89,8 @@ type ChapterHooks interface {
 
 type noHooks struct{}
 
-func (noHooks) SeriesAttached(context.Context, db.SourceSeries) {}
-func (noHooks) WorkChanged(context.Context, uuid.UUID)          {}
+func (noHooks) SeriesAttached(context.Context, db.SourceSeries, bool) {}
+func (noHooks) WorkChanged(context.Context, uuid.UUID)                {}
 
 // SetChapterHooks connects the chapters service.
 func (s *Service) SetChapterHooks(h ChapterHooks) { s.hooks = h }
@@ -181,6 +182,10 @@ type AddOptions struct {
 	// keeps the date from the other app); now when nil. An entry that
 	// exists keeps its date.
 	AddedAt *time.Time
+	// Bulk: the work is one of many added at once (an import), so its
+	// matching and first chapter check wait behind downloads and behind
+	// what people ask for themselves.
+	Bulk bool
 }
 
 // Add puts the work of a metadata entry into v's library, creating the
@@ -222,7 +227,11 @@ func (s *Service) AddWith(ctx context.Context, v Viewer, entryID string, attach 
 		s.hub.Publish("library.changed", map[string]any{"work_id": w.ID}, events.Audience{Users: []uuid.UUID{v.UserID}})
 	}
 	if row.Inserted {
-		if _, err := s.Rematch(ctx, w.ID, v.UserID, false); err != nil {
+		priority := int32(matchPriority)
+		if opts.Bulk {
+			priority = bulkMatchPriority
+		}
+		if _, err := s.rematch(ctx, w.ID, v.UserID, false, priority); err != nil {
 			s.log.WarnContext(ctx, "start matching", "work", w.ID, "err", err)
 		}
 	}

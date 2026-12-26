@@ -107,9 +107,20 @@ func (s *Service) QueueUpdate(ctx context.Context, se db.SourceSeries, by uuid.U
 	return t, err
 }
 
+// The priorities of a newly attached series' first check: ahead of
+// downloads (priority 0), or behind them for a work added in bulk.
+const (
+	firstCheckPriority     = 15
+	bulkFirstCheckPriority = -5
+)
+
 // SeriesAttached checks a newly attached series' chapters soon.
-func (s *Service) SeriesAttached(ctx context.Context, se db.SourceSeries) {
-	if _, err := s.QueueUpdate(ctx, se, uuid.Nil, 15, time.Time{}); err != nil {
+func (s *Service) SeriesAttached(ctx context.Context, se db.SourceSeries, bulk bool) {
+	priority := int32(firstCheckPriority)
+	if bulk {
+		priority = bulkFirstCheckPriority
+	}
+	if _, err := s.QueueUpdate(ctx, se, uuid.Nil, priority, time.Time{}); err != nil {
 		s.log.WarnContext(ctx, "queue chapter check", "series", se.ID, "err", err)
 	}
 }

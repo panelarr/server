@@ -30,6 +30,15 @@ const (
 	KindMatchSource = "match.source"
 )
 
+// Priorities of matching. A work a person added goes ahead of downloads
+// (priority 0); works added in bulk, by an import, wait behind them, so
+// that a thousand adds don't hold up anyone's own actions. The source
+// searches and the chapter check after a match keep to the same side.
+const (
+	matchPriority     = 10
+	bulkMatchPriority = -6
+)
+
 // Series states and origins.
 const (
 	StateAttached  = "attached"
@@ -97,6 +106,10 @@ type matchSourcePayload struct {
 
 // Rematch queues matching of a work against every usable source.
 func (s *Service) Rematch(ctx context.Context, workID, by uuid.UUID, force bool) (db.Task, error) {
+	return s.rematch(ctx, workID, by, force, matchPriority)
+}
+
+func (s *Service) rematch(ctx context.Context, workID, by uuid.UUID, force bool, priority int32) (db.Task, error) {
 	if _, err := s.st.GetWork(ctx, workID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return db.Task{}, ErrNotFound
@@ -105,7 +118,7 @@ func (s *Service) Rematch(ctx context.Context, workID, by uuid.UUID, force bool)
 	}
 	t, _, err := s.queue.Enqueue(ctx, queue.NewTask{
 		Kind: KindMatchWork, Payload: matchWorkPayload{WorkID: workID, Force: force},
-		DedupeKey: "match:" + workID.String(), CreatedBy: by, Priority: 10,
+		DedupeKey: "match:" + workID.String(), CreatedBy: by, Priority: priority,
 	})
 	return t, err
 }
@@ -144,7 +157,7 @@ func (s *Service) handleMatchWork(ctx context.Context, t *queue.Task) (any, erro
 		}
 		if _, _, err := s.queue.Enqueue(ctx, queue.NewTask{
 			Kind: KindMatchSource, Payload: matchSourcePayload{WorkID: p.WorkID, SourceID: src.ID},
-			DedupeKey: "match:" + p.WorkID.String() + ":" + src.ID, LimitKey: "source:" + src.ID, CreatedBy: by, Priority: 10,
+			DedupeKey: "match:" + p.WorkID.String() + ":" + src.ID, LimitKey: "source:" + src.ID, CreatedBy: by, Priority: t.Priority,
 		}); err != nil {
 			return nil, err
 		}
@@ -368,7 +381,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	msg := fmt.Sprintf("%d candidates", len(cands))
 	if attached != nil {
 		msg = "attached " + attached.Title
-		s.hooks.SeriesAttached(ctx, *attached)
+		s.hooks.SeriesAttached(ctx, *attached, t.Priority < 0)
 	}
 	if err := s.st.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
 		WorkID: p.WorkID, SourceID: src.ID, Status: status, Message: msg, Queries: nonNil(queries),

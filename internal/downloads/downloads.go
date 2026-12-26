@@ -190,24 +190,6 @@ func (s *Service) template(ctx context.Context) string {
 	return t
 }
 
-// pluginError turns a plugin's rate limit into a retry hint and gone
-// chapters into permanent failures.
-func pluginError(err error) error {
-	var pe *plugin.Error
-	if errors.As(err, &pe) {
-		switch pe.Code {
-		case plugin.CodeResourceExhausted:
-			return &queue.RetryAfterError{Err: err, After: pe.RetryAfter}
-		case plugin.CodeNotFound, plugin.CodeInvalidArgument:
-			return queue.Permanent(err)
-		}
-	}
-	if errors.Is(err, plugins.ErrNotFound) {
-		return queue.Permanent(err)
-	}
-	return err
-}
-
 func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error) {
 	var p downloadPayload
 	if err := t.Decode(&p); err != nil {
@@ -256,7 +238,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 	}
 	pages, err := s.host.Pages(ctx, adminView, v.SourceID, v.SourceChapter.Key)
 	if err != nil {
-		return nil, pluginError(err)
+		return nil, plugins.TaskError(err, plugin.CodeInvalidArgument)
 	}
 	if len(pages) == 0 {
 		return nil, errors.New("the source lists no pages for this chapter")
@@ -285,7 +267,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 		// Errors that may pass are tried again (each attempt paced).
 		ct, data, err := s.host.PageImage(ctx, adminView, v.SourceID, ref, img.Wait)
 		if err != nil {
-			return nil, fmt.Errorf("page %d: %w", i+1, pluginError(err))
+			return nil, fmt.Errorf("page %d: %w", i+1, plugins.TaskError(err, plugin.CodeInvalidArgument))
 		}
 		if err := arc.AddPage(ct, bytes.NewReader(data)); err != nil {
 			return nil, fmt.Errorf("page %d: %w", i+1, err)

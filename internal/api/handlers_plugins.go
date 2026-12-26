@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -65,7 +67,13 @@ func pluginError(ctx context.Context, err error) error {
 		case plugin.CodeNotFound:
 			return NewProblem(http.StatusNotFound, CodeNotFound, pe.Message)
 		case plugin.CodeUnimplemented:
-			return NewProblem(http.StatusUnprocessableEntity, "unsupported", "the plugin doesn't support this")
+			detail := "the plugin doesn't support this"
+			// Admins also see what the plugin said: it names the HTTP
+			// status or what is missing.
+			if msg := safeMessage(pe.Message); msg != "" && auth.FromContext(ctx).IsAdmin() {
+				detail += ": " + msg
+			}
+			return NewProblem(http.StatusUnprocessableEntity, "unsupported", detail)
 		case plugin.CodeResourceExhausted:
 			if pe.RetryAfter > 0 {
 				if w := responseWriter(ctx); w != nil {
@@ -83,6 +91,21 @@ func pluginError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusBadGateway, "source_failed", "the plugin didn't answer")
 	}
 	return err
+}
+
+// maxMessageRunes caps a plugin's message in a problem's detail.
+const maxMessageRunes = 300
+
+var urlPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+
+// safeMessage is a plugin's message fit to show: one line, without URLs
+// (which may carry keys or tokens), and not too long.
+func safeMessage(msg string) string {
+	msg = strings.Join(strings.Fields(urlPattern.ReplaceAllString(msg, "(URL)")), " ")
+	if r := []rune(msg); len(r) > maxMessageRunes {
+		msg = string(r[:maxMessageRunes]) + "…"
+	}
+	return msg
 }
 
 func toPlugin(p plugins.Plugin) apigen.Plugin {

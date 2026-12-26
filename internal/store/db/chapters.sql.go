@@ -232,7 +232,7 @@ FROM source_chapters
 JOIN source_series ON source_series.id = source_chapters.source_series_id
 JOIN chapters ON chapters.id = source_chapters.chapter_id
 WHERE chapters.work_id = $1 AND chapters.number IS NULL AND source_series.state = 'attached'
-ORDER BY source_chapters.position, chapters.created_at, chapters.id
+ORDER BY source_chapters.last_seen_at DESC, source_chapters.position, chapters.created_at, chapters.id
 `
 
 type ExtraCopiesRow struct {
@@ -247,7 +247,8 @@ type ExtraCopiesRow struct {
 }
 
 // Every copy the work's attached series have or had of its unnumbered
-// chapters, listed or not, in their sources' list order.
+// chapters, listed or not: the last listed first, then in their sources' list
+// order. A copy no longer listed keeps the position it had then.
 func (q *Queries) ExtraCopies(ctx context.Context, workID uuid.UUID) ([]ExtraCopiesRow, error) {
 	rows, err := q.db.Query(ctx, extraCopies, workID)
 	if err != nil {

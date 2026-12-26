@@ -46,8 +46,16 @@ Every attached series' chapters are kept exactly as its source lists them (the p
 
 A chapter a later check finds is **news** (the updates feed, and the library's "Recently updated" order) only when the work didn't have it. Numbered chapters are told apart by number. Chapters without one are compared by name, ignoring case, punctuation and bracketed tags (tags with a digit, such as "[Part 2]", count), and by volume and source-given number when both copies give one:
 
-- A source that moves such a chapter to a new key keeps the same chapter, with reading progress and downloads, when the old key was listed within the last 7 days. After that, a chapter of the same name is a new one.
-- Another source's copy of one is listed as its own chapter but isn't news. A source listing more chapters of a name than any other has found a new one.
+- A source that moves such a chapter to a new key keeps the same chapter, with reading progress and downloads, when the old key was listed within the last 7 days and it is clear which chapter the new key is. After that, a chapter of the same name is a new one.
+- Which is which. A new copy with the same upload date as a chapter that the same series listed within the last 7 days takes that chapter, even if the source has dropped it since.
+- Otherwise copies are paired only when as many chapters of the name went as came in one check, counting only chapters listed until then. Where several are alike, they pair in list order. So a special that moves keeps its progress, and so do several that move together. The exception: when their volumes are given for only some of them and no dates tell them apart, all of them come up as new.
+- Otherwise the special comes up as new and unread, and the old chapter stays, unavailable, with its progress and downloads. This happens when one of the name is new or withdrawn in the same check in which others move, or when a source left one out of a listing and then moved it without a date that tells. A new chapter without progress is a smaller loss than progress and a downloaded file on the wrong one.
+- It can still go wrong:
+  - When one is withdrawn and a new one of the name appears in the same check, it looks like one special moving: the new one takes the withdrawn one's chapter, even when their dates differ, because sources sometimes change a date. The same happens when a special that was missing from an earlier listing comes back under a new key in that check.
+  - A new one with the same upload date as one withdrawn up to 7 days before takes its chapter.
+  - When one is withdrawn, a new one appears and others move in the same check, the moved ones can shift too.
+  - Several that move together can swap when they are listed in another order and their dates don't tell them apart.
+- Another source's copy of one is listed as its own chapter but isn't news while the first source lists a chapter of that name, or did within the last 7 days. A source listing more chapters of a name than any other has found a new one.
 
 Each chapter shows one chosen copy and why:
 

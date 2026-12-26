@@ -76,6 +76,9 @@ type Kind struct {
 	Concurrency int
 	// MaxAttempts before a task fails. Default 5.
 	MaxAttempts int
+	// LogAttrs gives extra fields for the "task failed" log line, from the
+	// task's payload. Keep them to identifiers: no URLs, titles or secrets.
+	LogAttrs func(payload []byte) []any
 }
 
 // Progress is how far a running task is.
@@ -497,7 +500,11 @@ func (q *Queue) finish(t db.Task, result any, err error, cancelled, shuttingDown
 		return outcome
 	}
 	if outcome == StateFailed {
-		q.log.Warn("task failed", "task", t.ID, "kind", t.Kind, "attempts", t.Attempts, "err", err)
+		args := []any{"task", t.ID, "kind", t.Kind, "attempts", t.Attempts, "err", err}
+		if k, ok := q.kinds[t.Kind]; ok && k.LogAttrs != nil {
+			args = append(args, k.LogAttrs(t.Payload)...)
+		}
+		q.log.Warn("task failed", args...)
 	}
 	q.publish("task.updated", out, nil)
 	return outcome

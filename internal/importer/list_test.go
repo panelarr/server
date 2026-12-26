@@ -325,8 +325,10 @@ func TestListIsFull(t *testing.T) {
 }
 
 // TestPreviewWaitsForABatch: a preview started while a batch is being
-// added starts with the whole batch, and a batch that comes after it is
-// refused: no item is ever added to a list that is being matched.
+// added starts with the whole batch. A batch that waits beside the preview is
+// either refused or complete before the matching starts: no item is ever added
+// to a list that is being matched. PostgreSQL doesn't promise which of the two
+// gets the row first.
 func TestPreviewWaitsForABatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -374,11 +376,14 @@ func TestPreviewWaitsForABatch(t *testing.T) {
 	if err := <-previewed; err != nil {
 		t.Fatalf("preview: %v", err)
 	}
-	if err := <-late; !errors.Is(err, ErrNotDraft) {
+	want := 200
+	if err := <-late; errors.Is(err, ErrNotDraft) {
+		want = 100
+	} else if err != nil {
 		t.Fatalf("late batch: %v", err)
 	}
-	if n := len(items(t, st, id)); n != 100 {
-		t.Fatalf("%d items", n)
+	if n := len(items(t, st, id)); n != want {
+		t.Fatalf("%d items, want %d", n, want)
 	}
 }
 

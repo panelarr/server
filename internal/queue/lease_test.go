@@ -4,6 +4,7 @@ package queue_test
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -84,6 +85,25 @@ func longTask(starts *atomic.Int32, release <-chan struct{}, queues ...*queue.Qu
 	}
 }
 
+// releaser lets the long tasks end, also when the test fails first: stopping
+// their queue waits for them. Call it after the queues are started.
+func releaser(t *testing.T, release chan struct{}) func() {
+	done := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(done)
+	return done
+}
+
+// waitStarted waits until the handler runs: the task's row says so a moment
+// before its queue does.
+func waitStarted(t *testing.T, starts *atomic.Int32) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); starts.Load() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("not started")
+		}
+	}
+}
+
 // secondServer is another queue on the same database.
 func secondServer(f *fixture) *fixture {
 	q := queue.New(f.st, f.hub, f.limits, nil, nil)
@@ -113,8 +133,9 @@ func TestRunningTaskIsNotTakenBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitState(t, f.st, task.ID, queue.StateRunning)
+			waitStarted(t, &starts)
 			other.start(t)
+			end := releaser(t, release)
 			if cancelled {
 				if _, err := f.q.Cancel(ctx, task.ID); err != nil {
 					t.Fatal(err)
@@ -122,7 +143,7 @@ func TestRunningTaskIsNotTakenBack(t *testing.T) {
 			}
 			time.Sleep(2 * leaseFor)
 			got, err := f.st.GetTask(ctx, task.ID)
-			close(release)
+			end()
 			if err != nil || got.State != queue.StateRunning || got.Attempts != 1 || starts.Load() != 1 {
 				t.Fatalf("%+v, %d starts (%v)", got, starts.Load(), err)
 			}
@@ -139,11 +160,12 @@ func TestSlowDatabaseStartsNoTaskTwice(t *testing.T) {
 	longTask(&starts, release, f.q)
 	ctx := context.Background()
 	f.start(t)
+	end := releaser(t, release)
 	task, _, err := f.q.Enqueue(ctx, queue.NewTask{Kind: "demo.long"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitState(t, f.st, task.ID, queue.StateRunning)
+	waitStarted(t, &starts)
 	// The row is locked for longer than the lease, so no renewal gets
 	// through, and the lease has run out when it is free again.
 	tx, err := f.st.Pool.Begin(ctx)
@@ -159,7 +181,7 @@ func TestSlowDatabaseStartsNoTaskTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(leaseFor)
-	close(release)
+	end()
 	if got := waitState(t, f.st, task.ID, queue.StateSucceeded); got.Attempts != 1 || starts.Load() != 1 {
 		t.Fatalf("%+v, %d starts", got, starts.Load())
 	}

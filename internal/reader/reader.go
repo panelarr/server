@@ -46,6 +46,12 @@ const (
 	OriginFile   = "file"
 )
 
+// Undated is the time of reading nobody knows the date of (progress's
+// updated_at): marks from a list without dates. It is older than any real
+// reading, so "continue" and newer reading work as ever, and everything
+// that shows or sorts by when something was read must leave it out.
+var Undated = time.Unix(0, 0).UTC()
+
 // Service serves the reader.
 type Service struct {
 	st       *store.Store
@@ -438,10 +444,13 @@ func (s *Service) MarkRead(ctx context.Context, v library.Viewer, workID uuid.UU
 			return fmt.Errorf("%w: chapter %s isn't part of the work", ErrNotFound, id)
 		}
 	}
-	if !read {
-		return s.st.DeleteProgress(ctx, db.DeleteProgressParams{UserID: v.UserID, ChapterIds: chapterIDs})
-	}
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := q.LockReading(ctx, db.LockReadingParams{UserID: v.UserID, WorkID: workID}); err != nil {
+			return err
+		}
+		if !read {
+			return q.DeleteProgress(ctx, db.DeleteProgressParams{UserID: v.UserID, ChapterIds: chapterIDs})
+		}
 		for _, id := range chapterIDs {
 			cur, err := q.GetProgress(ctx, db.GetProgressParams{UserID: v.UserID, ChapterID: id})
 			page, pages := int32(0), (*int32)(nil)
@@ -461,7 +470,7 @@ func (s *Service) MarkRead(ctx context.Context, v library.Viewer, workID uuid.UU
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !read {
 		return err
 	}
 	s.hub.Publish("progress.synced", map[string]any{"work_id": workID}, events.Audience{Users: []uuid.UUID{v.UserID}})
@@ -485,24 +494,24 @@ func (s *Service) WorkProgress(ctx context.Context, v library.Viewer, workID uui
 	if err != nil {
 		return nil, nil, err
 	}
-	order := make([]readingChapter, len(list))
+	order := make([]ReadingChapter, len(list))
 	for i, c := range list {
-		order[i] = readingChapter{ID: c.ID, Available: c.Available}
+		order[i] = ReadingChapter{ID: c.ID, Available: c.Available}
 	}
-	return rows, continueAt(order, rows), nil
+	return rows, ContinueAt(order, rows), nil
 }
 
-// readingChapter is a chapter in reading order, for continueAt.
-type readingChapter struct {
+// ReadingChapter is a chapter in reading order, for ContinueAt.
+type ReadingChapter struct {
 	ID        uuid.UUID
 	Available bool
 }
 
-// continueAt is where to continue a work: the chapter read last when it
+// ContinueAt is where to continue a work: the chapter read last when it
 // isn't finished, else the first available chapter after it that isn't
 // read (from the start when nothing was read). Ties (chapters marked read
 // together) go to the later one in reading order.
-func continueAt(order []readingChapter, rows []db.Progress) *uuid.UUID {
+func ContinueAt(order []ReadingChapter, rows []db.Progress) *uuid.UUID {
 	pos := make(map[uuid.UUID]int, len(order))
 	for i, c := range order {
 		pos[c.ID] = i
@@ -686,7 +695,8 @@ type ReadingStats struct {
 	Chapters, Unread, Downloaded int64
 	// Started: the user read some of it.
 	Started bool
-	// LastReadAt is when the user last read in it; LatestChapterAt when
+	// LastReadAt is when the user last read in it (nil when nobody knows:
+	// Started, but only by an import without dates); LatestChapterAt when
 	// its newest chapter came out (or was first seen); LastUpdatedAt when
 	// a later check last found a chapter of it that is available or that
 	// the user finished (nil when there is none).
@@ -734,15 +744,15 @@ func (s *Service) LibraryStats(ctx context.Context, userID uuid.UUID, workIDs []
 		finished[p.ChapterID] = p.Completed
 		st := out[p.WorkID]
 		st.Started = true
-		if st.LastReadAt == nil || p.UpdatedAt.After(*st.LastReadAt) {
+		if !p.UpdatedAt.Equal(Undated) && (st.LastReadAt == nil || p.UpdatedAt.After(*st.LastReadAt)) {
 			at := p.UpdatedAt
 			st.LastReadAt = &at
 		}
 		out[p.WorkID] = st
 	}
-	order := map[uuid.UUID][]readingChapter{}
+	order := map[uuid.UUID][]ReadingChapter{}
 	for _, c := range chs {
-		order[c.WorkID] = append(order[c.WorkID], readingChapter{ID: c.ID, Available: c.Available})
+		order[c.WorkID] = append(order[c.WorkID], ReadingChapter{ID: c.ID, Available: c.Available})
 		st := out[c.WorkID]
 		// A finished chapter keeps counting while no source lists it, so
 		// the work doesn't move when one drops it and lists it again.
@@ -774,7 +784,7 @@ func (s *Service) LibraryStats(ctx context.Context, userID uuid.UUID, workIDs []
 	}
 	for id, list := range order {
 		st := out[id]
-		st.Continue = continueAt(list, byWork[id])
+		st.Continue = ContinueAt(list, byWork[id])
 		out[id] = st
 	}
 	return out, nil

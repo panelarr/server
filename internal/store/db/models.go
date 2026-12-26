@@ -121,6 +121,8 @@ type ImportItem struct {
 	PendingUntil    *time.Time
 	Ref             string
 	List            []byte
+	Added           bool
+	ReadNumbers     []float64
 }
 
 type Invite struct {

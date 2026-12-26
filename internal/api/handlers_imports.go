@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,6 +105,17 @@ func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, er
 	if out.Summary.PackageHints == nil {
 		out.Summary.PackageHints = []apigen.ImportPackageHint{}
 	}
+	if out.Summary.NotUsedYet != nil {
+		left := slices.DeleteFunc(*out.Summary.NotUsedYet, func(f apigen.ImportUnusedField) bool { return importer.UsedSince(f.Field) })
+		if out.Summary.NotUsedYet = &left; len(left) == 0 {
+			out.Summary.NotUsedYet = nil
+		}
+	}
+	waiting, err := s.deps.Importer.Waiting(ctx, imp.ID)
+	if err != nil {
+		return apigen.Import{}, err
+	}
+	out.Waiting = toImportWaiting(waiting)
 	counts, err := s.deps.Importer.Counts(ctx, imp.ID)
 	if err != nil {
 		return apigen.Import{}, err
@@ -225,30 +237,29 @@ func (s *Server) ResolveMyImportItem(ctx context.Context, req apigen.ResolveMyIm
 	default:
 		return nil, fieldProblem("entry_id", "give entry_id or skip")
 	}
-	it, err := s.deps.Importer.Resolve(ctx, callerID(ctx), req.Id, req.Idx, r)
+	if _, err := s.deps.Importer.Resolve(ctx, callerID(ctx), req.Id, req.Idx, r); err != nil {
+		return nil, importError(ctx, err)
+	}
+	page, err := s.deps.Importer.Items(ctx, callerID(ctx), req.Id, "", "", req.Idx-1, 1)
 	if err != nil {
 		return nil, importError(ctx, err)
 	}
-	item, err := toImportItem(db.ListImportItemsRow{
-		ImportID: it.ImportID, Idx: it.Idx, Title: it.Title, Author: it.Author, Artist: it.Artist, SourceCompatID: it.SourceCompatID,
-		SourceName: it.SourceName, SeriesKey: it.SeriesKey, AddedAt: it.AddedAt, Categories: it.Categories, Outcome: it.Outcome,
-		WorkID: it.WorkID, EntryID: it.EntryID, SourceID: it.SourceID, SourceState: it.SourceState, Candidates: it.Candidates,
-		Ref: it.Ref, List: it.List, ChaptersRead: it.ChaptersRead, Bookmarks: it.Bookmarks, Pending: it.Pending, Message: it.Message, Result: it.Result, AppliedAt: it.AppliedAt,
-		Placed: it.Placed, Unplaced: it.Unplaced, Chapters: chapterCount(it.Chapters),
-	})
+	if len(page.Items) == 0 || page.Items[0].Idx != req.Idx {
+		return nil, importError(ctx, importer.ErrNoSuchItem) // deleted meanwhile
+	}
+	item, err := toImportItem(page.Items[0])
 	if err != nil {
 		return nil, err
 	}
 	return apigen.ResolveMyImportItem200JSONResponse(item), nil
 }
 
-// chapterCount counts an import series' stored chapters.
-func chapterCount(raw []byte) int32 {
-	var chs []json.RawMessage
-	if json.Unmarshal(raw, &chs) != nil {
-		return 0
+// toImportWaiting is what of an import still waits; nil when nothing does.
+func toImportWaiting(w db.ImportWaitingRow) *apigen.ImportWaiting {
+	if w.Series == 0 {
+		return nil
 	}
-	return int32(len(chs)) //nolint:gosec // a series' chapters
+	return &apigen.ImportWaiting{Series: int(w.Series), Chapters: int(w.Chapters), ReadThrough: int(w.ReadThrough), WorksGone: int(w.WorksGone)}
 }
 
 // CreateMyImport reads an uploaded backup and starts its preview.
@@ -401,8 +412,12 @@ func (s *Server) GetMyImport(ctx context.Context, req apigen.GetMyImportRequestO
 
 // DeleteMyImport deletes one of the caller's imports.
 func (s *Server) DeleteMyImport(ctx context.Context, req apigen.DeleteMyImportRequestObject) (apigen.DeleteMyImportResponseObject, error) {
-	if err := s.deps.Importer.Delete(ctx, callerID(ctx), req.Id); err != nil {
+	lost, err := s.deps.Importer.Delete(ctx, callerID(ctx), req.Id)
+	if err != nil {
 		return nil, importError(ctx, err)
+	}
+	if w := toImportWaiting(lost); w != nil {
+		return apigen.DeleteMyImport200JSONResponse{Waiting: *w}, nil
 	}
 	return apigen.DeleteMyImport204Response{}, nil
 }
@@ -460,8 +475,22 @@ func toImportItem(it db.ListImportItemsRow) (apigen.ImportItem, error) {
 	if list != nil {
 		item.Ref, item.List = nonEmpty(it.Ref), toImportListDetails(*list)
 	}
+	note, err := importer.ItemNote(it)
+	if err != nil {
+		return apigen.ImportItem{}, err
+	}
+	if note != "" {
+		if it.Message != "" {
+			note = it.Message + "; " + note
+		}
+		item.Message = &note
+	}
 	if it.Result != "" {
 		item.Result = ptr(apigen.ImportResult(it.Result))
+		item.Added = &it.Added
+	}
+	if it.HighestChapter >= 0 {
+		item.HighestChapter = &it.HighestChapter
 	}
 	if it.WorkID.Valid {
 		item.WorkId = ptr(it.WorkID.UUID)

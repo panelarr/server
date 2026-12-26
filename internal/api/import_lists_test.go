@@ -17,6 +17,7 @@ import (
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/importer"
+	"github.com/panelarr/server/internal/reader"
 )
 
 const listsPath = "/api/v1/me/imports/lists"
@@ -119,7 +120,7 @@ func TestImportListThroughSmallCalls(t *testing.T) {
 		len(s.Categories) != 1 || s.Categories[0] != (apigen.ImportCategory{Name: "Reading", Series: 1}) {
 		t.Fatalf("draft summary %+v", s)
 	}
-	if got := unused(draft); got != "year=1 type=1 external_ids=1 last_read_at=1 read_through=1 categories=1" {
+	if got := unused(draft); got != "year=1 type=1 external_ids=1 categories=1" || deref(draft.Summary.ReadThrough) != 1 {
 		t.Fatalf("not used yet: %s", got)
 	}
 
@@ -178,9 +179,25 @@ func TestImportListThroughSmallCalls(t *testing.T) {
 	if b := bookmarksOf(t, f.h, f.userID, "e1"); len(b) != 1 || !b[2].Equal(readSecond) {
 		t.Fatalf("bookmarks %+v", b)
 	}
-	// read_through marks nothing yet, as the summary says.
-	if p := progressOf(t, f.h, f.userID, "e3"); len(p) != 0 {
-		t.Fatalf("read_through placed %+v", p)
+	// read_through 10.5 waits: no source has the work's chapters.
+	items = importItems(t, c, draft.Id, "")
+	if it := items[2]; !deref(it.Added) || it.HighestChapter != nil || !strings.Contains(deref(it.Message), "read up to 10.5") {
+		t.Fatalf("read_through %+v", it)
+	}
+	if it := items[0]; !deref(it.Added) || deref(it.HighestChapter) < 3 || it.Message != nil {
+		t.Fatalf("lantern keeper %+v", it)
+	}
+	waits := apigen.ImportWaiting{Series: 1, ReadThrough: 1}
+	if imp := call[apigen.Import](c, http.MethodGet, importPath(draft.Id, ""), nil, 200); deref(imp.Waiting) != waits {
+		t.Fatalf("waiting %+v", imp.Waiting)
+	}
+	// Summaries stored before read_through was used named it as unused.
+	if _, err := f.h.st.Pool.Exec(t.Context(), `UPDATE imports SET summary = jsonb_set(summary, '{not_used_yet}',
+		'[{"field": "read_through", "series": 1}, {"field": "last_read_at", "series": 1}]') WHERE id = $1`, draft.Id); err != nil {
+		t.Fatal(err)
+	}
+	if imp := call[apigen.Import](c, http.MethodGet, importPath(draft.Id, ""), nil, 200); imp.Summary.NotUsedYet != nil {
+		t.Fatalf("not used yet %s", unused(imp))
 	}
 
 	// The same list again adds nothing twice.
@@ -196,6 +213,50 @@ func TestImportListThroughSmallCalls(t *testing.T) {
 	}
 	if after := countRows(t, f.h, f.userID); after != before {
 		t.Fatalf("rows\nbefore %s\nafter  %s", before, after)
+	}
+
+	// Deleting says what is given up, or nothing.
+	if out := call[apigen.ImportDeleted](c, http.MethodDelete, importPath(draft.Id, ""), nil, 200); out.Waiting != waits {
+		t.Fatalf("deleted %+v", out)
+	}
+	call[any](c, http.MethodDelete, importPath(next.Id, ""), nil, 204)
+}
+
+// TestImportListReadThrough: a list that says only how far the user read,
+// against sources: marks, "continue", history and the library.
+func TestImportListReadThrough(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, true)
+	c := f.user
+	draft := c.startList("Read", 201)
+	c.addItems(draft.Id, obj{"ref": "1", "title": "Lantern Keeper", "authors": []string{"A. Author"}, "read_through": 2})
+	call[apigen.Import](c, http.MethodPost, importPath(draft.Id, "/preview"), nil, 202)
+	waitImport(t, c, draft.Id)
+	applyAndWait(t, c, draft.Id)
+	waitQuiet(t, f.h)
+	p := progressOf(t, f.h, f.userID, "e1")
+	for _, n := range []float64{1, 2} {
+		if g := p[n]; !g.completed || !g.at.Equal(reader.Undated) {
+			t.Fatalf("chapter %v: %+v", n, g)
+		}
+	}
+	if len(p) != 2 {
+		t.Fatalf("progress %+v", p)
+	}
+	work := workOf(t, f.h, "e1")
+	wp := call[apigen.WorkProgress](c, http.MethodGet, "/api/v1/works/"+work+"/progress", nil, 200)
+	chs := call[apigen.UnifiedChapterList](c, http.MethodGet, "/api/v1/works/"+work+"/chapters", nil, 200)
+	for _, ch := range chs.Chapters {
+		if ch.Number != nil && *ch.Number == 3 && (wp.ContinueChapterId == nil || *wp.ContinueChapterId != ch.Id) {
+			t.Fatalf("continues at %v, want %v", wp.ContinueChapterId, ch.Id)
+		}
+	}
+	if h := call[apigen.HistoryPage](c, http.MethodGet, "/api/v1/me/history", nil, 200); len(h.Items) != 0 {
+		t.Fatalf("history %+v", h.Items)
+	}
+	lib := call[apigen.LibraryPage](c, http.MethodGet, "/api/v1/library", nil, 200)
+	if len(lib.Entries) != 1 || !lib.Entries[0].Started || lib.Entries[0].LastReadAt != nil {
+		t.Fatalf("library %+v", lib.Entries)
 	}
 }
 

@@ -2,7 +2,7 @@
 
 // Package webui serves the Panelarr web app next to the API, following the
 // web app's embedding contract: files at the root, a single-page fallback
-// to index.html (never for API, feed, asset or probe paths), long caching
+// to index.html (never for API, feed, asset, well-known or probe paths), long caching
 // for content-hashed assets, and the app's security headers.
 package webui
 
@@ -41,9 +41,11 @@ var securityHeaders = map[string]string{
 }
 
 // noFallback are paths that never get the app's page: the API, feeds,
-// assets (a missing script must 404, not turn into HTML) and probes.
-var noFallback = []string{"/api/", "/opds/", "/assets/"}
-var noFallbackExact = []string{"/api", "/opds", "/healthz", "/readyz", "/metrics"}
+// assets (a missing script must 404, not turn into HTML), well-known URIs
+// (a client looking for sign-in metadata must not read a page as an answer)
+// and probes.
+var noFallback = []string{"/api/", "/opds/", "/assets/", "/.well-known/"}
+var noFallbackExact = []string{"/api", "/opds", "/.well-known", "/healthz", "/readyz", "/metrics"}
 
 func init() {
 	// Not every system's MIME table knows these.
@@ -84,13 +86,14 @@ func Handler(files fs.FS) http.Handler {
 			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 			return
 		}
+		clean := path.Clean("/" + p)
 		for _, x := range noFallbackExact {
-			if p == x {
+			if p == x || clean == x {
 				http.NotFound(w, r)
 				return
 			}
 		}
-		name := strings.TrimPrefix(path.Clean("/"+p), "/")
+		name := strings.TrimPrefix(clean, "/")
 		if name != "" && name != "index.html" {
 			if st, err := fs.Stat(files, name); err == nil && !st.IsDir() {
 				serve(w, r, files, name)
@@ -98,7 +101,7 @@ func Handler(files fs.FS) http.Handler {
 			}
 		}
 		for _, x := range noFallback {
-			if strings.HasPrefix(p, x) {
+			if strings.HasPrefix(p, x) || strings.HasPrefix(clean, x) {
 				http.NotFound(w, r)
 				return
 			}

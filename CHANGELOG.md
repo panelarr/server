@@ -1,5 +1,86 @@
 # Changelog
 
+## [0.1.1](https://github.com/panelarr/server/compare/v0.1.0...v0.1.1) (2026-12-26)
+
+
+### Features
+
+* add an optional MCP endpoint with catalogue search ([81c150d](https://github.com/panelarr/server/commit/81c150d09afd0b740ab6489f411edab22b4eff41))
+* add an optional MCP endpoint with catalogue search ([13c409f](https://github.com/panelarr/server/commit/13c409fd751b2ae64cd2b0627b0430ecc1cd58db))
+* **auth:** link, provision and sync roles with OIDC; admins-only password login and provider logout ([66112c4](https://github.com/panelarr/server/commit/66112c4bff67a27cb1c8733271d35f2a7c925caf))
+* **auth:** OIDC linking, provisioning, roles and provider logout ([422bc21](https://github.com/panelarr/server/commit/422bc218587c6634e1612cbe9ca2e2c84dae9dcc))
+* **auth:** sign in with an OIDC provider for linked users ([24d605f](https://github.com/panelarr/server/commit/24d605f038dd7197ab38ac6f41897b11b6a16f54))
+* **auth:** sign in with an OIDC provider for linked users ([84b429e](https://github.com/panelarr/server/commit/84b429ecd58703bbcf096ab9aa13325108689a50))
+* **auth:** start SSO linking with a CSRF-checked POST, refuse return_to into the API ([c6f2c6c](https://github.com/panelarr/server/commit/c6f2c6c5f40ca7b717d73a0eaa75c25b48e6e0ba))
+* **importer:** apply imports, resolve series by hand and cancel ([6f4202e](https://github.com/panelarr/server/commit/6f4202e753d039c7e66016c0188352dd51c8cf42))
+* **importer:** apply imports, resolve series by hand and cancel ([c2e47b8](https://github.com/panelarr/server/commit/c2e47b8e134be3648b8750f69a56459716ac5b24))
+* **importer:** preview imports of Suwayomi and Mihon backups ([c0ae08c](https://github.com/panelarr/server/commit/c0ae08cc34bca00fe3aeedeb274422085e0d50c7))
+* **importer:** preview imports of Suwayomi and Mihon backups ([4458c5e](https://github.com/panelarr/server/commit/4458c5e044d8086a20979b3610c3376f4a388c08))
+* **importer:** read Mihon and Suwayomi backups ([37964c3](https://github.com/panelarr/server/commit/37964c3bb584eb1da89807abadbb853d81308ea6))
+* **importer:** read Mihon and Suwayomi backups ([0f5a018](https://github.com/panelarr/server/commit/0f5a01809f0d6ed0fe36d28d7726c1a56bd57777))
+* **imports:** import a list of titles ([fdf8c4f](https://github.com/panelarr/server/commit/fdf8c4f4ac43d10ab8ca7b408e5012ecc97d9691))
+* **imports:** import a list of titles ([b1fb908](https://github.com/panelarr/server/commit/b1fb908a152d112f99e912a8df8d21a83fcdb4bc))
+* **imports:** match and first check imported works behind people's own actions ([2c416f1](https://github.com/panelarr/server/commit/2c416f1b52d12abc971ffec808b04ae2d3dbaad2))
+* **imports:** match and first check imported works behind people's own actions ([f3eed2e](https://github.com/panelarr/server/commit/f3eed2e9b5a2f4d9f373bfb8fa08800cda64cc28))
+* **imports:** read up to N, and reading that waits, for lists ([3a56eb7](https://github.com/panelarr/server/commit/3a56eb7c6738e9d6c2dacdb4ac99a00b606e0193))
+* **imports:** read up to N, and reading that waits, for lists ([25ae31a](https://github.com/panelarr/server/commit/25ae31aab6971816142b749e034d8a0586442d99))
+* **library:** saved library views and last_updated_at ([#10](https://github.com/panelarr/server/issues/10)) ([b094e7d](https://github.com/panelarr/server/commit/b094e7d0b73ec80d7e91dd7c3082542411b1ae2a))
+* **library:** views filter by content rating ([4ea116c](https://github.com/panelarr/server/commit/4ea116c0e6b78ed473ec65218e0b4ec1fd691d4a))
+* **library:** views filter by content rating ([8096aa8](https://github.com/panelarr/server/commit/8096aa8218f627e8d7d89a093128af2d2ea2c573))
+* **plugins:** store sources' compat IDs and look sources up by them ([6986645](https://github.com/panelarr/server/commit/6986645416dd3050f717c9d4fc64b8110229614d))
+* **plugins:** store sources' compat IDs and look sources up by them ([ff81773](https://github.com/panelarr/server/commit/ff817732f592d7ba6079389dcc8ff57cfb0e19da))
+
+
+### Bug Fixes
+
+* **api:** answer NUL in text input with 400 instead of 500 ([#12](https://github.com/panelarr/server/issues/12)) ([61b71af](https://github.com/panelarr/server/commit/61b71af01769ed541a6e0158b85f9ae8a2d2796a))
+* **auth:** answer a non-admin's password login like a wrong password ([10d0461](https://github.com/panelarr/server/commit/10d0461fdca596686399913939ce1115c051aeda))
+* **auth:** bind SSO link start to the CSRF token, refuse return_to into the API ([1811dd2](https://github.com/panelarr/server/commit/1811dd2a41bd9d005ae7138160656ccc9917fb2a))
+* **auth:** keep SSO failures from locking out password login ([55997f8](https://github.com/panelarr/server/commit/55997f8785111f6c19d78a0d2915fa05c0ac3433))
+* **auth:** redirect browsers to the login page when an SSO start is refused ([a5da85e](https://github.com/panelarr/server/commit/a5da85e7d24f19bbc1882d3dea5973cea4e4fbaf))
+* **auth:** redirect browsers to the login page when an SSO start is refused ([f0c0116](https://github.com/panelarr/server/commit/f0c01169665aea854930adb63e904202bd6800be))
+* **chapters:** close three gaps in matching same-named specials ([b327ccb](https://github.com/panelarr/server/commit/b327ccb0ed67c27b6443abd30c9839dcc2d42131))
+* **chapters:** close three gaps in matching same-named specials ([8b15a57](https://github.com/panelarr/server/commit/8b15a5745f24098c7da051509f6c8e7ad4cf61aa))
+* **chapters:** don't announce a chapter the work already has ([3f74e79](https://github.com/panelarr/server/commit/3f74e79f9d0730acec78189b404c65324df65cf3))
+* **chapters:** don't announce a chapter the work already has ([bb603ef](https://github.com/panelarr/server/commit/bb603ef76f5f9ca6f718b00c256d9948c93c71dc))
+* **chapters:** keep a later special apart from the one the work had ([6c0c607](https://github.com/panelarr/server/commit/6c0c607d7865bc23557ea0f5a4a47d94e511eca5))
+* **chapters:** name the series and source in failed update log lines ([5aeeac2](https://github.com/panelarr/server/commit/5aeeac2cd87a339afc37bc81096cb11795f43b06))
+* **chapters:** name the series and source in failed update log lines ([f5409bf](https://github.com/panelarr/server/commit/f5409bf68c99acedd4d8b096910eaf4f3efbbec6))
+* **chapters:** pair moved specials from the older end of the list ([73a2dea](https://github.com/panelarr/server/commit/73a2deaa3c93d821861f004a2b0d2138d44bbbc4))
+* **chapters:** pair moved specials only when the counts match ([ff1b14d](https://github.com/panelarr/server/commit/ff1b14dca8655a8320362b89cd25b8d4fab84448))
+* clean more secrets and keep the server's own failure reasons ([4430e36](https://github.com/panelarr/server/commit/4430e3674cf777fe36409b55c3818c52129e740a))
+* close gaps in the MCP endpoint found in review ([3ee1daa](https://github.com/panelarr/server/commit/3ee1daad6cc35f6693c4c001a3d4a1f215445f3e))
+* **deps:** Go 1.27.4 for GO-2026-6859 ([dfcbb6e](https://github.com/panelarr/server/commit/dfcbb6e285aad0f55c20db3512480489ffb3e47a))
+* don't retry a source's definite errors, and keep their message ([57b9c42](https://github.com/panelarr/server/commit/57b9c426b2b6c7cafc654538226b32957a964b0a))
+* don't retry a source's definite errors, and keep their message ([8b54c20](https://github.com/panelarr/server/commit/8b54c2016163e6cc16af7c7be4d9949620f3a395))
+* hide more secret forms, and general metadata errors for non-admins ([b87edf9](https://github.com/panelarr/server/commit/b87edf9fade4375b0d2a7d2a92080fdb8ec71bbb))
+* hide more secret forms, and general metadata errors for non-admins ([870f211](https://github.com/panelarr/server/commit/870f211ae0717756723ce2b01fcdaa4153c0f704))
+* **importer:** bound every collection a backup reader keeps ([423ae9a](https://github.com/panelarr/server/commit/423ae9ae0cf15aa7049f4b5399bd941324071474))
+* **importer:** join categories on integer indexes, not names ([b2e0460](https://github.com/panelarr/server/commit/b2e046004c904f43b9d07e7e8b516bdcd7e52b7f))
+* **importer:** keep Panelarr's reading from undated marks and gate attaching ([3b26e3e](https://github.com/panelarr/server/commit/3b26e3e7b75a3381c7d7b51fa8a6795c066eb6a7))
+* **imports:** cut a search to the 500 bytes the metadata service takes ([6852ceb](https://github.com/panelarr/server/commit/6852ceb19c0eaaf32d62c7fdb95a36070623dafd))
+* **imports:** keep unread marks, date a list's last reading once ([494458c](https://github.com/panelarr/server/commit/494458c2b81a1974487e67e30a5c9806e5a43239))
+* **imports:** keep waiting reading and let asking reach a waiting work ([f2a6d99](https://github.com/panelarr/server/commit/f2a6d999a0939af253dad51e915f6ddfd4b894e9))
+* **imports:** place chapters that arrive while apply records a series ([09765df](https://github.com/panelarr/server/commit/09765dfc62458ce8b656755abb8d267433815594))
+* **imports:** refuse list input that would be lost, and hold a stopped preview ([915a4e1](https://github.com/panelarr/server/commit/915a4e13904113200814579c5bdffc061061f3e0))
+* keep finished chapters counting for a work's last update ([c53c86a](https://github.com/panelarr/server/commit/c53c86adadd8ba6c25b1e4f4c11a1259580b43a9))
+* keep finished chapters counting for a work's last update ([7c0a6cb](https://github.com/panelarr/server/commit/7c0a6cb0a0a4e0fc46f98fc851ee7270539b33e2))
+* keep plugin and source failure messages for admins ([2b7ec71](https://github.com/panelarr/server/commit/2b7ec71d9e9bf741599507039f776287ca87ae48))
+* keep plugin and source failure messages for admins ([908872e](https://github.com/panelarr/server/commit/908872e5677d834fb65ef5fb035d0ca842254163))
+* **library:** lock the work before attaching a series by hand ([cb59239](https://github.com/panelarr/server/commit/cb59239f01c6ef8becf75a6ddfe028d236cb05ca))
+* **library:** lock the work first when matching saves candidates and on attach ([d30de35](https://github.com/panelarr/server/commit/d30de35c9a07abd7f94e4f02a38ff94291689bed))
+* **library:** resolve URLs with every plugin, remove ghost chapters ([#11](https://github.com/panelarr/server/issues/11)) ([1ff659e](https://github.com/panelarr/server/commit/1ff659e4528fac463a1baf9f3de32ecc46b856b9))
+* pair moved specials only when as many went as came ([32c4778](https://github.com/panelarr/server/commit/32c47782698ac10e1b22de90c1f0393f71095339))
+* **queue:** don't drop an enqueue when the live duplicate just ended ([#7](https://github.com/panelarr/server/issues/7)) ([d17c68e](https://github.com/panelarr/server/commit/d17c68e35e1069633dc1ee0c202da5f3f6264484))
+* **reader:** a read chapter stays read when opened again ([#9](https://github.com/panelarr/server/issues/9)) ([6094de0](https://github.com/panelarr/server/commit/6094de0726ac5524d204164ffcb72869d59838fd))
+* **reader:** chapters un-read by reopening them before this fix stay as they are; mark them read again ([6094de0](https://github.com/panelarr/server/commit/6094de0726ac5524d204164ffcb72869d59838fd))
+* retry refused requests and unexplained invalid answers again ([4f72cdc](https://github.com/panelarr/server/commit/4f72cdc2a3cd227295ba8dbee77d171398a6158a))
+
+
+### Performance Improvements
+
+* **chapters:** skip the date pass for copies without a date ([55bbeaa](https://github.com/panelarr/server/commit/55bbeaa8b21ce880104513cb5f77508063736f1e))
+
 ## 0.1.0 (2026-11-09)
 
 

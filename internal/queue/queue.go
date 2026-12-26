@@ -149,17 +149,22 @@ type Queue struct {
 
 	// Workers caps all running tasks. Default 8.
 	Workers int
-	// Lease is how long a claimed task stays claimed without a heartbeat.
+	// Lease is how long a claimed task stays claimed without a heartbeat. A
+	// tenth of it is how often heartbeats are sent and expired tasks of a
+	// stopped server are taken back.
 	Lease time.Duration
 	// Poll is how often the queue looks for due tasks without a wake-up.
 	Poll time.Duration
 	// Backoff gives the delay before attempt n+1 after n failed attempts.
 	Backoff func(attempts int32) time.Duration
 
-	mu       sync.Mutex
-	kinds    map[string]Kind
-	paused   map[string]bool
-	running  map[uuid.UUID]*running
+	mu      sync.Mutex
+	kinds   map[string]Kind
+	paused  map[string]bool
+	running map[uuid.UUID]*running
+	// held are the tasks this queue started and hasn't recorded an end for:
+	// they are never taken back, even with a lease that ran out.
+	held     map[uuid.UUID]bool
 	byKind   map[string]int
 	wake     chan struct{}
 	wg       sync.WaitGroup
@@ -183,7 +188,7 @@ func New(st *store.Store, hub *events.Hub, lim *limits.Registry, m *metrics.Metr
 	return &Queue{
 		st: st, hub: hub, limits: lim, metrics: m, log: log,
 		Workers: 8, Lease: 5 * time.Minute, Poll: 2 * time.Second, Backoff: DefaultBackoff,
-		kinds: map[string]Kind{}, paused: map[string]bool{}, running: map[uuid.UUID]*running{},
+		kinds: map[string]Kind{}, paused: map[string]bool{}, running: map[uuid.UUID]*running{}, held: map[uuid.UUID]bool{},
 		byKind: map[string]int{}, wake: make(chan struct{}, 1),
 	}
 }
@@ -292,17 +297,19 @@ func (q *Queue) EnqueueWith(ctx context.Context, dbq *db.Queries, n NewTask) (db
 // Run claims and runs tasks until ctx ends, then waits for running tasks
 // to stop (they see ctx cancelled and go back to the queue).
 func (q *Queue) Run(ctx context.Context) error {
-	if n, err := q.st.RequeueExpiredTasks(ctx); err != nil {
+	if err := q.takeBack(ctx); err != nil {
 		return err
-	} else if n > 0 {
-		q.log.InfoContext(ctx, "interrupted tasks requeued", "count", n)
 	}
+	// Again and again while running: a task of a server stopped moments ago
+	// still has its lease when the next one starts.
+	sweep := sweeper{every: q.Lease / beatsPerLease, next: time.Now().Add(q.Lease / beatsPerLease)}
 	q.mu.Lock()
 	q.runCtx = ctx
 	q.mu.Unlock()
 	t := time.NewTicker(q.Poll)
 	defer t.Stop()
 	for {
+		sweep.run(ctx, time.Now(), q.st.Pool.Ping, q.takeBack, q.log)
 		if err := q.claim(ctx); err != nil && ctx.Err() == nil {
 			q.log.WarnContext(ctx, "claim tasks", "err", err)
 		}
@@ -316,6 +323,67 @@ func (q *Queue) Run(ctx context.Context) error {
 		case <-t.C:
 		case <-q.wake:
 		}
+	}
+}
+
+// beatsPerLease is how many heartbeats fit into a lease: that many must go
+// missing before a running task counts as abandoned.
+const beatsPerLease = 10
+
+// takeBack requeues the running tasks whose lease ran out, and fails those
+// that were on their last attempt.
+func (q *Queue) takeBack(ctx context.Context) error {
+	q.mu.Lock()
+	held := slices.AppendSeq([]uuid.UUID{}, maps.Keys(q.held))
+	q.mu.Unlock()
+	tasks, err := q.st.RequeueExpiredTasks(ctx, db.RequeueExpiredTasksParams{
+		Held: held, Interrupted: ReasonInterrupted, GaveUp: ReasonGaveUp,
+	})
+	if err != nil {
+		return err
+	}
+	for _, t := range tasks {
+		if t.State == StateFailed {
+			q.log.WarnContext(ctx, "task failed", "task", t.ID, "kind", t.Kind, "attempts", t.Attempts, "err", t.LastError)
+			q.publish("task.updated", t, nil)
+			continue
+		}
+		q.log.InfoContext(ctx, "interrupted task requeued", "task", t.ID, "kind", t.Kind)
+		q.publish("task.queued", t, nil)
+	}
+	return nil
+}
+
+// sweeper says when to take expired tasks back. After the database failed or
+// this process stood still, other servers sharing the database may have
+// expired leases only because they couldn't renew them: it waits for their
+// heartbeats first.
+type sweeper struct {
+	every time.Duration
+	next  time.Time
+	hold  bool
+}
+
+func (s *sweeper) run(ctx context.Context, now time.Time, ping, take func(context.Context) error, log *slog.Logger) {
+	if now.Before(s.next) {
+		return
+	}
+	// Round(0): by the wall clock, which goes on while a machine sleeps.
+	late := now.Round(0).Sub(s.next.Round(0)) > s.every
+	s.next = now.Add(s.every)
+	var err error
+	switch {
+	case s.hold || late:
+		if err = ping(ctx); err == nil {
+			s.next = now.Add(2 * s.every)
+		}
+		s.hold = err != nil
+	default:
+		err = take(ctx)
+		s.hold = err != nil
+	}
+	if err != nil && ctx.Err() == nil {
+		log.WarnContext(ctx, "take back expired tasks", "err", err)
 	}
 }
 
@@ -405,7 +473,7 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 					continue
 				}
 			}
-			t, err := dbq.StartTask(ctx, db.StartTaskParams{ID: c.ID, LeaseUntil: ptr(time.Now().Add(q.Lease))})
+			t, err := dbq.StartTask(ctx, db.StartTaskParams{ID: c.ID, LeaseSeconds: q.Lease.Seconds()})
 			if err != nil {
 				if key != nil {
 					key.Release()
@@ -428,6 +496,7 @@ func (q *Queue) start(t db.Task, key *limits.Key) {
 	ctx, cancel := context.WithCancel(base)
 	r := &running{cancel: cancel}
 	q.running[t.ID] = r
+	q.held[t.ID] = true
 	q.byKind[t.Kind]++
 	q.wg.Add(1)
 	q.mu.Unlock()
@@ -440,7 +509,7 @@ func (q *Queue) start(t db.Task, key *limits.Key) {
 		begin := time.Now()
 
 		hbDone := make(chan struct{})
-		go q.heartbeat(ctx, t.ID, hbDone)
+		go q.heartbeat(t.ID, hbDone)
 		task := &Task{Task: t, q: q}
 		result, err := q.call(ctx, k.Handler, task)
 		close(hbDone)
@@ -456,6 +525,9 @@ func (q *Queue) start(t db.Task, key *limits.Key) {
 		q.mu.Unlock()
 
 		outcome := q.finish(t, result, err, wasCancelled, shuttingDown)
+		q.mu.Lock()
+		delete(q.held, t.ID)
+		q.mu.Unlock()
 		q.metrics.TaskEnded(t.Kind, outcome, time.Since(begin))
 		q.poke()
 	}()
@@ -471,17 +543,20 @@ func (q *Queue) call(ctx context.Context, h Handler, t *Task) (result any, err e
 	return h(ctx, t)
 }
 
-func (q *Queue) heartbeat(ctx context.Context, id uuid.UUID, done <-chan struct{}) {
-	t := time.NewTicker(q.Lease / 3)
+// heartbeat renews the task's lease until its handler returns, also after
+// it was asked to stop: until then it is still running.
+func (q *Queue) heartbeat(id uuid.UUID, done <-chan struct{}) {
+	t := time.NewTicker(q.Lease / beatsPerLease)
 	defer t.Stop()
 	for {
 		select {
 		case <-done:
 			return
-		case <-ctx.Done():
-			return
 		case <-t.C:
-			if err := q.st.ExtendTaskLease(context.WithoutCancel(ctx), db.ExtendTaskLeaseParams{ID: id, LeaseUntil: ptr(time.Now().Add(q.Lease))}); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), q.Lease/3)
+			err := q.st.ExtendTaskLease(ctx, db.ExtendTaskLeaseParams{ID: id, LeaseSeconds: q.Lease.Seconds()})
+			cancel()
+			if err != nil {
 				q.log.Warn("extend task lease", "task", id, "err", err)
 			}
 		}
@@ -677,8 +752,6 @@ func (q *Queue) publish(typ string, t db.Task, p *Progress) {
 	}
 	q.hub.Publish(typ, Event{ID: t.ID, Kind: t.Kind, State: t.State, Attempts: t.Attempts, LastError: t.LastError, Progress: p}, to)
 }
-
-func ptr[T any](v T) *T { return &v }
 
 func isUniqueViolation(err error) bool {
 	var pg *pgconn.PgError

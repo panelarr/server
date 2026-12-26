@@ -498,6 +498,13 @@ func readList(r io.Reader) (string, []listRow, error) {
 	return name, rows, nil
 }
 
+// CheckListItem says what is wrong with one item as JSON, or nil: what a
+// call or a file takes of it.
+func CheckListItem(raw json.RawMessage) *FieldError {
+	_, ferr := rowOfRaw(raw)
+	return ferr
+}
+
 // rowOfRaw decodes one item of a file, as strictly as the API's own
 // validation.
 func rowOfRaw(raw json.RawMessage) (listRow, *FieldError) {
@@ -577,12 +584,39 @@ func decodeStrict(path string, raw json.RawMessage, v reflect.Value) *FieldError
 		if err := json.Unmarshal(raw, v.Addr().Interface()); err != nil {
 			var te *json.UnmarshalTypeError
 			if errors.As(err, &te) {
-				return &FieldError{path, "wrong type: " + te.Value}
+				return &FieldError{path, "must be " + wantedType(v.Kind()) + ", not " + givenType(te.Value)}
 			}
 			return &FieldError{path, strings.TrimPrefix(err.Error(), "json: ")}
 		}
 	}
 	return nil
+}
+
+func wantedType(k reflect.Kind) string {
+	switch k { //nolint:exhaustive // the kinds a list's fields have
+	case reflect.String:
+		return "text"
+	case reflect.Bool:
+		return "true or false"
+	case reflect.Int:
+		return "a whole number"
+	}
+	return "a number"
+}
+
+// givenType names what encoding/json says it found.
+func givenType(value string) string {
+	switch value {
+	case "string":
+		return "text"
+	case "bool":
+		return "true or false"
+	case "object":
+		return "an object"
+	case "array":
+		return "a list"
+	}
+	return value // "number 1.5"
 }
 
 // clip shortens a message that may quote the file.

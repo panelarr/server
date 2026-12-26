@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -72,12 +74,18 @@ type importInfo struct {
 	Items        int            `json:"items" jsonschema:"items the import holds"`
 	ChaptersRead int            `json:"chapters_read" jsonschema:"chapters listed as read, not counting read_through"`
 	Counts       importCounts   `json:"counts" jsonschema:"items per outcome, without the skipped ones (see results)"`
+	CheckAgainIn int            `json:"check_again_in_seconds,omitempty" jsonschema:"while previewing or applying: when to call import_status again"`
 	Revision     string         `json:"revision" jsonschema:"changes with every choice and skip; import_apply takes it back"`
 	Results      map[string]int `json:"results" jsonschema:"items per result: applied, already_imported, skipped"`
 	Waiting      *importWaiting `json:"waiting,omitempty" jsonschema:"applied reading that waits for chapters not known yet"`
 	NotUsedYet   map[string]int `json:"not_used_yet,omitempty" jsonschema:"fields kept but not used, with how many items have them"`
 	URL          string         `json:"url,omitempty" jsonschema:"the import's page in the web app"`
 }
+
+// checkAgainIn is how many seconds to wait before asking how a running import
+// is doing, with left items to go: longer the more there are, so that a long
+// one doesn't use up the call rate.
+func checkAgainIn(left int) int { return min(max(left/10, 5), 60) }
 
 type importWaiting struct {
 	Series      int `json:"series"`
@@ -94,6 +102,9 @@ func (a *API) importInfo(in apigen.Import) importInfo {
 		State: string(in.State), Message: clean(deref(in.Message), maxMessage), CreatedAt: in.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		Done: in.Progress.Done, Total: in.Progress.Total, Items: in.Summary.Series, ChaptersRead: in.Summary.ChaptersRead,
 		Results: map[string]int{}, Revision: deref(in.Revision),
+	}
+	if in.State == apigen.ImportStatePreviewing || in.State == apigen.ImportStateApplying {
+		out.CheckAgainIn = checkAgainIn(in.Progress.Total - in.Progress.Done)
 	}
 	for _, o := range in.Outcomes {
 		if n := out.Counts.of(o.Outcome); n != nil {
@@ -169,6 +180,7 @@ var importStartTool = Tool[importStartInput, importStartOutput]{
 	Title: "Start an import",
 	Description: "Step 1 of importing a list of titles into the user's library: opens a draft. Nothing changes in the library before import_apply. " +
 		"The same name returns the open draft with the items it holds, so a lost call can be repeated. One draft is open at a time. " +
+		"Once its preview started, an import isn't a draft any more: the same name then opens a new, empty one; find the earlier import with import_status. " +
 		"Next: import_add_items, import_preview, import_status, import_items and import_resolve for what is unclear, then import_apply.",
 	Scope: auth.ScopeWrite,
 	Input: object([]string{"name"}, map[string]*jsonschema.Schema{
@@ -204,8 +216,11 @@ type importAddOutput struct {
 type addedItem struct {
 	Ref    string `json:"ref"`
 	Status string `json:"status" jsonschema:"accepted, replaced or invalid"`
-	Field  string `json:"field,omitempty"`
-	Reason string `json:"reason,omitempty"`
+	// Which item an invalid one is, also without a usable ref.
+	Position int    `json:"position,omitempty" jsonschema:"of an invalid item: its place in this call, from 1"`
+	Title    string `json:"title,omitempty" jsonschema:"of an invalid item: its title"`
+	Field    string `json:"field,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // listItemSchema is the API's ImportListItem. The limits of its fields are
@@ -230,8 +245,8 @@ func listItemSchema() *jsonschema.Schema {
 			}),
 		},
 		"entry_id":     str("the catalogue entry, when you know it from search_catalogue"),
-		"added_at":     str("when it was added to the old library, RFC 3339, e.g. 2024-03-01T10:00:00Z"),
-		"last_read_at": str("when it was last read, RFC 3339"),
+		"added_at":     str("when it was added to the old library, RFC 3339, e.g. 2024-03-01T10:00:00Z, or a day, e.g. 2024-03-01"),
+		"last_read_at": str("when it was last read, RFC 3339 or a day"),
 		"read_through": {Type: "number", Description: "every numbered chapter up to and including this one is read"},
 		"chapters": {
 			Type: "array", Description: "reading per chapter",
@@ -239,7 +254,7 @@ func listItemSchema() *jsonschema.Schema {
 				"number":   {Type: "number", Description: "the chapter number, e.g. 10.5"},
 				"read":     {Type: "boolean"},
 				"page":     {Type: "integer", Description: "the page you were on, from 0"},
-				"read_at":  str("when it was read, RFC 3339"),
+				"read_at":  str("when it was read, RFC 3339 or a day"),
 				"bookmark": {Type: "boolean"},
 			}),
 		},
@@ -254,29 +269,121 @@ var importAddItemsTool = Tool[importAddInput, importAddOutput]{
 		"Send authors, year and type with every item you have them for, also with an ID: a bare title nearly always needs a choice. " +
 		"external_ids come from the person's own library data, never from the first hit of a search: a wrong ID is the likeliest way to a wrong match, and no ID is better than a guess. " +
 		"Sending a ref again replaces that item, so a batch can be repeated safely. " +
-		"An invalid item changes nothing and doesn't stop the others: read its reason and send it again.",
+		"An invalid item changes nothing and doesn't stop the others: read its field and reason, correct it and send it again.",
 	Scope: auth.ScopeWrite,
-	Input: object([]string{"import_id", "items"}, map[string]*jsonschema.Schema{
+	// The items are checked one by one, not by the schema.
+	Input: addItemsSchema(&jsonschema.Schema{}),
+	Shown: addItemsSchema(listItemSchema()),
+	Run:   addItems,
+}
+
+func addItemsSchema(item *jsonschema.Schema) *jsonschema.Schema {
+	return object([]string{"import_id", "items"}, map[string]*jsonschema.Schema{
 		"import_id": importIDSchema(),
-		"items":     {Type: "array", MinItems: ptr(1), MaxItems: ptr(importer.MaxListBatch), Items: listItemSchema()},
-	}),
-	Run: func(ctx context.Context, api *API, in importAddInput) (importAddOutput, error) {
+		"items":     {Type: "array", MinItems: ptr(1), MaxItems: ptr(importer.MaxListBatch), Items: item},
+	})
+}
+
+// addItems sends the API the items it can read, and answers for the others
+// itself: the API refuses a body with one wrong value as a whole.
+func addItems(ctx context.Context, api *API, in importAddInput) (importAddOutput, error) {
+	out := importAddOutput{Results: make([]addedItem, len(in.Items))}
+	var send []json.RawMessage
+	var at []int // the position of each item sent
+	for i, raw := range in.Items {
+		raw = wholeDays(raw)
+		if ferr := importer.CheckListItem(raw); ferr != nil {
+			out.Results[i] = addedItem{
+				Ref: clean(member(in.Items[i], "ref"), maxName), Status: importer.ItemInvalid,
+				Field: clean(ferr.Field, maxName), Reason: clean(ferr.Message, maxMessage),
+			}
+			out.Invalid++
+			continue
+		}
+		send, at = append(send, raw), append(at, i)
+	}
+	if len(send) > 0 {
 		var res apigen.ImportItemsAdded
-		body := map[string]any{"items": in.Items}
-		if err := api.Do(ctx, http.MethodPost, importPath(in.ImportID, "/items"), nil, body, &res); err != nil {
+		if err := api.Do(ctx, http.MethodPost, importPath(in.ImportID, "/items"), nil, map[string]any{"items": send}, &res); err != nil {
 			return importAddOutput{}, err
 		}
-		out := importAddOutput{
-			Results: make([]addedItem, len(res.Results)), Accepted: res.Accepted, Replaced: res.Replaced, Invalid: res.Invalid, Items: res.Items,
-		}
-		for i, r := range res.Results {
-			out.Results[i] = addedItem{
+		out.Accepted, out.Replaced, out.Items = res.Accepted, res.Replaced, res.Items
+		out.Invalid += res.Invalid
+		for j, r := range res.Results {
+			out.Results[at[j]] = addedItem{
 				Ref: clean(r.Ref, maxName), Status: string(r.Status),
 				Field: clean(deref(r.Field), maxName), Reason: clean(deref(r.Reason), maxMessage),
 			}
 		}
-		return out, nil
-	},
+	} else {
+		var imp apigen.Import
+		if err := api.Get(ctx, importPath(in.ImportID, ""), nil, &imp); err != nil {
+			return importAddOutput{}, err
+		}
+		if imp.State != apigen.ImportStateDraft {
+			return importAddOutput{}, &APIError{Status: http.StatusConflict, Code: "import_not_draft", Detail: "items can only be added to a draft"}
+		}
+		out.Items = imp.Summary.Series
+	}
+	for i := range out.Results {
+		if r := &out.Results[i]; r.Status == importer.ItemInvalid {
+			r.Position, r.Title = i+1, clean(member(in.Items[i], "title"), maxTitle)
+		}
+	}
+	return out, nil
+}
+
+// member is a text or number member of an item as text, or "".
+func member(raw json.RawMessage, name string) string {
+	var item map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&item) != nil {
+		return ""
+	}
+	switch v := item[name].(type) {
+	case string:
+		return v
+	case json.Number:
+		return v.String()
+	}
+	return ""
+}
+
+// wholeDays gives the item's dates that are a day without a time the time
+// noon UTC, which is that day nearly everywhere. Anything else stays as it
+// is, to be checked.
+func wholeDays(raw json.RawMessage) json.RawMessage {
+	var item map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&item) != nil {
+		return raw
+	}
+	changed := false
+	noon := func(m map[string]any, name string) {
+		if s, is := m[name].(string); is {
+			if _, err := time.Parse(time.DateOnly, s); err == nil {
+				m[name], changed = s+"T12:00:00Z", true
+			}
+		}
+	}
+	noon(item, "added_at")
+	noon(item, "last_read_at")
+	chapters, _ := item["chapters"].([]any)
+	for _, c := range chapters {
+		if chapter, is := c.(map[string]any); is {
+			noon(chapter, "read_at")
+		}
+	}
+	if !changed {
+		return raw
+	}
+	day, err := json.Marshal(item)
+	if err != nil {
+		return raw
+	}
+	return day
 }
 
 // import_preview
@@ -328,7 +435,7 @@ var importStatusTool = Tool[importStatusInput, importStatusOutput]{
 	Name:  "import_status",
 	Title: "Status of imports",
 	Description: "State, progress and counts per outcome and result of one import, or of all the user's imports without import_id " +
-		"(also lists uploaded as a file or in the web app). While it matches or applies, call again after some seconds.",
+		"(also lists uploaded as a file or in the web app). While it matches or applies, call again after check_again_in_seconds.",
 	Scope: auth.ScopeRead,
 	Input: object(nil, map[string]*jsonschema.Schema{"import_id": importIDSchema()}),
 	Run: func(ctx context.Context, api *API, in importStatusInput) (importStatusOutput, error) {

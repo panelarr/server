@@ -238,6 +238,11 @@ end the new apply with it), so the client tries again a moment later.
 
 ## Applying (`import.apply`)
 
+The counts don't show every change since a preview: a skip leaves them as they were, and so does choosing another
+entry. So an import has a `revision`, a short hash over each series' outcome, chosen entry and result. Apply takes it
+(optional in the API, required by the assistant tool `import_apply`) and compares it in the transaction that starts
+the apply. A choice locks the import's row while it is written, so it is made before that comparison or refused.
+
 `POST /me/imports/{id}/apply` moves an import to `applying` and queues the task `import.apply`. The task goes through
 each series that is `ready`, `in_library` or `source_missing` and hasn't been applied or skipped, in file order. A
 restart therefore resumes after the last series applied, and a cancel (`POST …/cancel`) stops between two series.

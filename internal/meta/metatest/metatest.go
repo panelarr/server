@@ -46,6 +46,8 @@ type Fake struct {
 	explicit     bool
 	// failWith makes catalogue calls answer with this error code.
 	failWith connect.Code
+	// failEntry makes GetEntry of an entry answer with an error code.
+	failEntry map[string]connect.Code
 	// legacy: no jobs API (an older service).
 	legacy bool
 	// delay slows every call down.
@@ -209,6 +211,17 @@ func (f *Fake) FailWith(code connect.Code) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failWith = code
+}
+
+// FailEntry makes reading one entry answer with an error of this code,
+// while searches still find it.
+func (f *Fake) FailEntry(id string, code connect.Code) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failEntry == nil {
+		f.failEntry = map[string]connect.Code{}
+	}
+	f.failEntry[id] = code
 }
 
 // SetLegacy makes the service lack the jobs API, like an older version.
@@ -553,6 +566,9 @@ func (h *metaHandler) GetEntry(_ context.Context, req *connect.Request[metav1.Ge
 	h.f.count("entry")
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
+	if code := h.f.failEntry[req.Msg.GetId()]; code != 0 {
+		return nil, connect.NewError(code, errors.New("the entry can't be read"))
+	}
 	if e := h.f.entry(req.Msg.GetId()); e != nil {
 		return connect.NewResponse(&metav1.GetEntryResponse{Entry: e}), nil
 	}

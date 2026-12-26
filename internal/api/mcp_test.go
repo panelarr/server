@@ -576,3 +576,50 @@ func TestMCPLogs(t *testing.T) {
 		}
 	}
 }
+
+// A call the SDK refuses before the tool runs is audited like any other,
+// with nothing of what was sent.
+func TestMCPRefusedCallIsAudited(t *testing.T) {
+	t.Parallel()
+	var logs lockedBuffer
+	f := newCatalogFixture(t, withMCP(), withLog(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+	key := f.user.newAPIKey("read")
+	id := call[apigen.ApiKeyList](f.user, http.MethodGet, "/api/v1/me/api-keys", nil, 200).ApiKeys[0].Id.String()
+	s := f.h.mcpConnect(t, mcpVersions[0], bearer(key))
+	audited := func() []string {
+		var lines []string
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, `"msg":"mcp tool call"`) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
+	for i, tc := range []struct {
+		tool, logged string
+		args         map[string]any
+	}{
+		{"search_catalogue", "search_catalogue", map[string]any{"queries": "secret-text"}},
+		{"search_catalogue", "search_catalogue", map[string]any{"queries": []any{}, "secret-text": 1}},
+		{"get_catalogue_entries", "get_catalogue_entries", map[string]any{"ids": []string{"../secret-text"}}},
+		{"secret-text", "unknown", nil},
+	} {
+		res, err := s.CallTool(t.Context(), &sdk.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err == nil && !res.IsError {
+			t.Fatalf("%d: not refused", i)
+		}
+		lines := audited()
+		if len(lines) != i+1 {
+			t.Fatalf("%d: %d audit lines:\n%s", i, len(lines), logs.String())
+		}
+		for _, want := range []string{`"tool":"` + tc.logged + `"`, `"api_key":"` + id + `"`, `"ok":false`} {
+			if !strings.Contains(lines[i], want) {
+				t.Errorf("%d: no %s in %s", i, want, lines[i])
+			}
+		}
+	}
+	if strings.Contains(logs.String(), "secret-text") {
+		t.Fatalf("what was sent is logged:\n%s", logs.String())
+	}
+}

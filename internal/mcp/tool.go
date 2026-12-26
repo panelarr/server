@@ -50,6 +50,7 @@ var errInternal = errors.New("internal error")
 
 // Add registers a tool.
 func Add[In, Out any](s *Server, t Tool[In, Out]) {
+	s.names[t.Name] = true
 	s.tools = append(s.tools, func(srv *sdk.Server, sess *session) {
 		def := &sdk.Tool{
 			Name: t.Name, Title: t.Title, Description: t.Description,
@@ -67,9 +68,6 @@ func Add[In, Out any](s *Server, t Tool[In, Out]) {
 					log.ErrorContext(ctx, "panic in an MCP tool", "panic", v, "tool", t.Name, "stack", string(debug.Stack()))
 					err = errInternal
 				}
-				// Never the input: only who called what.
-				log.InfoContext(ctx, "mcp tool call", "component", "audit", "tool", t.Name, "actor", sess.caller.User.ID,
-					"api_key", sess.caller.APIKeyID, "ok", err == nil, "request_id", sess.request.Header.Get("X-Request-Id"))
 			}()
 			if !sess.caller.HasScope(t.Scope) {
 				return nil, out, fmt.Errorf("%s needs an API key with the %s scope (insufficient_scope)", t.Name, t.Scope)
@@ -92,6 +90,29 @@ func Add[In, Out any](s *Server, t Tool[In, Out]) {
 			return nil, out, err
 		})
 	})
+}
+
+// audit logs every tool call: who called which tool, and whether it
+// succeeded. It is a middleware so that it also sees the calls the SDK
+// refuses before the tool runs, for their arguments or for an unknown name.
+// Nothing the caller sent is logged: the name only if it is a tool's.
+func (sess *session) audit(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		res, err := next(ctx, method, req)
+		if method != "tools/call" {
+			return res, err
+		}
+		tool, ok := "unknown", err == nil
+		if p, is := req.GetParams().(*sdk.CallToolParamsRaw); is && sess.server.names[p.Name] {
+			tool = p.Name
+		}
+		if r, is := res.(*sdk.CallToolResult); ok && is {
+			ok = !r.IsError
+		}
+		sess.server.opts.Log.InfoContext(ctx, "mcp tool call", "component", "audit", "tool", tool, "actor", sess.caller.User.ID,
+			"api_key", sess.caller.APIKeyID, "ok", ok, "request_id", sess.request.Header.Get("X-Request-Id"))
+		return res, err
+	}
 }
 
 // onlyServed refuses the methods this server doesn't serve.

@@ -16,6 +16,7 @@ func app() fstest.MapFS {
 		"sw.js":                {Data: []byte("self.addEventListener('fetch',()=>{})")},
 		"manifest.webmanifest": {Data: []byte("{}")},
 		"favicon.svg":          {Data: []byte("<svg/>")},
+		".well-known/a.txt":    {Data: []byte("hello")},
 	}
 }
 
@@ -40,6 +41,13 @@ func TestRouting(t *testing.T) {
 		{"/api/v2/whatever", "", "", "", 404},
 		{"/opds/v1.2/catalog", "", "", "", 404},
 		{"/healthz", "", "", "", 404},
+		// Clients probe these: a page would read as an answer.
+		{"/.well-known/oauth-protected-resource", "", "", "", 404},
+		{"/.well-known/oauth-protected-resource/mcp", "", "", "", 404},
+		{"/.well-known/oauth-authorization-server", "", "", "", 404},
+		{"/.well-known", "", "", "", 404},
+		{"//.well-known/openid-configuration", "", "", "", 404},
+		{"/.well-known/a.txt", "hello", "text/plain; charset=utf-8", "no-cache", 200},
 		{"/../../etc/passwd", "<!doctype html><title>app</title>", "text/html; charset=utf-8", "no-cache", 200},
 	} {
 		rec := get(h, http.MethodGet, tc.path)

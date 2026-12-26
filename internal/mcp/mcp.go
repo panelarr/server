@@ -44,7 +44,9 @@ type Server struct {
 	limits  *limiter
 	schemas *sdk.SchemaCache
 	tools   []func(*sdk.Server, *session)
-	http    http.Handler
+	// names are the registered tools'.
+	names map[string]bool
+	http  http.Handler
 }
 
 // New builds a server with the catalogue tools.
@@ -52,7 +54,7 @@ func New(opts Options) *Server {
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{opts: opts, limits: newLimiter(), schemas: sdk.NewSchemaCache()}
+	s := &Server{opts: opts, limits: newLimiter(), schemas: sdk.NewSchemaCache(), names: map[string]bool{}}
 	Add(s, searchCatalogueTool)
 	Add(s, getCatalogueEntriesTool)
 	s.http = sdk.NewStreamableHTTPHandler(s.serverFor, &sdk.StreamableHTTPOptions{
@@ -121,8 +123,8 @@ func (s *Server) serverFor(r *http.Request) *sdk.Server {
 		// Tools only: no logging, and no change notifications.
 		Capabilities: &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}},
 	})
-	srv.AddReceivingMiddleware(onlyServed)
 	sess := &session{server: s, request: r, caller: auth.FromContext(r.Context())}
+	srv.AddReceivingMiddleware(onlyServed, sess.audit)
 	for _, add := range s.tools {
 		add(srv, sess)
 	}

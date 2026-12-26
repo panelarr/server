@@ -51,7 +51,7 @@ Any client that speaks Streamable HTTP and can send a fixed header works: protoc
 
 | Tool | Input | Returns |
 |---|---|---|
-| `search_catalogue` | up to 20 queries: `text`, and optionally `year` and `type` | for each query up to 5 entries: ID, title, year, type, status |
+| `search_catalogue` | up to 20 queries: `text`, and optionally `year` and `type` | for each query up to 5 entries: ID, title, year, type, status. A call has one minute: a search that runs out keeps what it found and marks the other queries |
 | `get_catalogue_entries` | up to 10 entry `ids` | titles, authors, year, type, IDs at other sites, a short description |
 
 Both only read.
@@ -63,6 +63,6 @@ Both only read.
 - **Origin.** A request with an `Origin` header is refused (`403`) unless it is the origin of `PANELARR_BASE_URL`.
 - **Call rate.** Each user, over all their keys, has a budget of 120 calls, refilled at 2 a second. A request costs one, and a tool call one for each query or entry it asks for. Batched requests are refused, and one request is at most 1 MiB. Beyond that the server answers `429` with `Retry-After`, or the tool says when to try again.
 - **Outside text.** Titles, names and descriptions come from metadata providers and may contain text meant to steer an assistant. They are returned only as data fields, shortened, with control and invisible characters removed. That doesn't make them trustworthy: the two tools only read, but your assistant may have other tools that don't.
-- **Logs.** Every tool call is logged (`mcp tool call`, `component: audit`) with the tool, user and key ID, never its input or the key.
+- **Logs.** Every tool call, also a refused one, is logged (`mcp tool call`, `component: audit`) with the tool, user and key ID, never its input or the key.
 
 Use HTTPS for anything beyond your own machine or a network you trust: the key travels in a header.

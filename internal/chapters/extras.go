@@ -3,7 +3,6 @@
 package chapters
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -66,7 +65,9 @@ type extraCopy struct {
 	chapterID, seriesID uuid.UUID
 	name                extraName
 	// present: the source still lists it.
-	present    bool
+	present bool
+	// untilNow: its chapter was available until this check.
+	untilNow   bool
 	lastSeen   time.Time
 	uploadedAt *time.Time
 }
@@ -76,92 +77,62 @@ type extraCopy struct {
 // recently and lists no more (the source changed its key). Chapters in current
 // still have a copy listed; those taken are added to it.
 //
-// Copies pair by upload date first, all of them, so that a copy without a
-// match can't take the chapter of one further down the list. What the dates
-// leave open goes by order: a new chapter is usually listed at the newer end
-// of a list, so pairing starts at the older end, and copies left over there
-// are the new ones. A list runs newest first, unless oldestFirst has its
-// series. Each takes from the chapters listed last (known holds those first,
-// in list order) the one nearest the older end.
-func movedExtras(known []extraCopy, added []Variant, oldestFirst map[uuid.UUID]bool, current map[uuid.UUID]bool, now time.Time) map[uuid.UUID]uuid.UUID {
+// A wrong pair moves somebody's progress and downloads to another chapter,
+// which is worse than a chapter made anew, so copies are only paired when as
+// many chapters went as copies came. First those with the same upload date,
+// then what is left, among the chapters listed until this very check: one
+// that was gone before tells nothing about where a new copy belongs. Where
+// several are alike they pair in list order (known holds the chapters listed
+// last first, then in list order; added is in list order), so those too must
+// all have been listed until now.
+func movedExtras(known []extraCopy, added []Variant, current map[uuid.UUID]bool, now time.Time) map[uuid.UUID]uuid.UUID {
+	untilNow := map[uuid.UUID]bool{}
+	for _, k := range known {
+		untilNow[k.chapterID] = k.untilNow
+	}
 	moved := map[uuid.UUID]uuid.UUID{}
-	ordered := olderEndFirst(added, oldestFirst)
 	for _, byDate := range []bool{true, false} {
-		for _, v := range ordered {
+		// The chapters each copy could be, all found before any is paired.
+		could := map[uuid.UUID][]uuid.UUID{}
+		for _, v := range added {
 			if _, ok := moved[v.ID]; ok || byDate && v.UploadedAt == nil {
 				continue
 			}
 			name := extraNameOf(v.Volume, v.Name, v.Number)
-			var best *extraCopy
-			for i := range known {
-				k := &known[i]
-				if k.present || k.seriesID != v.SeriesID || current[k.chapterID] || now.Sub(k.lastSeen) > movedWithin || !k.name.same(name) {
+			for _, k := range known {
+				if k.present || k.seriesID != v.SeriesID || current[k.chapterID] || now.Sub(k.lastSeen) > movedWithin || !k.name.same(name) || slices.Contains(could[v.ID], k.chapterID) {
 					continue
 				}
-				if byDate && (k.uploadedAt == nil || !v.UploadedAt.Equal(*k.uploadedAt)) {
+				if byDate && (k.uploadedAt == nil || !v.UploadedAt.Equal(*k.uploadedAt)) || !byDate && !k.untilNow {
 					continue
 				}
-				if best != nil {
-					if !k.lastSeen.Equal(best.lastSeen) {
-						break
-					}
-					if oldestFirst[v.SeriesID] {
-						continue
-					}
-				}
-				best = k
+				could[v.ID] = append(could[v.ID], k.chapterID)
 			}
-			if best != nil {
-				moved[v.ID], current[best.chapterID] = best.chapterID, true
+		}
+		for _, v := range added {
+			chapters := could[v.ID]
+			if len(chapters) == 0 || len(chapters) > 1 && slices.ContainsFunc(chapters, func(id uuid.UUID) bool { return !untilNow[id] }) {
+				continue
+			}
+			// The copies that could be any of these, and this one's place
+			// among them. Each must have the same choice: names that leave
+			// out a volume or number match more than others do.
+			place, wanting, alike := 0, 0, true
+			for _, w := range added {
+				if w.ID == v.ID {
+					place = wanting
+				}
+				if slices.ContainsFunc(could[w.ID], func(id uuid.UUID) bool { return slices.Contains(chapters, id) }) {
+					alike = alike && slices.Equal(could[w.ID], chapters)
+					wanting++
+				}
+			}
+			if alike && wanting == len(chapters) {
+				moved[v.ID], current[chapters[place]] = chapters[place], true
 			}
 		}
 	}
 	return moved
-}
-
-// olderEndFirst puts each series' copies, given in list order, in the order
-// from the older end of its list.
-func olderEndFirst(vs []Variant, oldestFirst map[uuid.UUID]bool) []Variant {
-	out := make([]Variant, 0, len(vs))
-	for _, v := range slices.Backward(vs) {
-		if !oldestFirst[v.SeriesID] {
-			out = append(out, v)
-		}
-	}
-	for _, v := range vs {
-		if oldestFirst[v.SeriesID] {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-// oldestFirstSeries finds the series whose list runs oldest first. Sources
-// are asked for newest first but not all can be relied on, so the numbered
-// chapters are looked at: a series is one when its numbers go up down the
-// list more often than down. Without that sign the list is newest first.
-func oldestFirstSeries(vs []Variant) map[uuid.UUID]bool {
-	listed := slices.Clone(vs)
-	slices.SortFunc(listed, func(a, b Variant) int { return cmp.Compare(a.Position, b.Position) })
-	last := map[uuid.UUID]float64{}
-	up := map[uuid.UUID]int{}
-	for _, v := range listed {
-		n := NumberOf(v.Number, v.Name)
-		if n == nil {
-			continue
-		}
-		if prev, ok := last[v.SeriesID]; ok {
-			up[v.SeriesID] += cmp.Compare(*n, prev)
-		}
-		last[v.SeriesID] = *n
-	}
-	out := map[uuid.UUID]bool{}
-	for series, steps := range up {
-		if steps > 0 {
-			out[series] = true
-		}
-	}
-	return out
 }
 
 // knownExtra reports whether another series has had more chapters of this

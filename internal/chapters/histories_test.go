@@ -5,6 +5,7 @@ package chapters_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,48 +38,54 @@ func TestMovedSpecialHistories(t *testing.T) {
 		// special with a chapter made anew). A special that wasn't listed
 		// before should have a new one.
 		wrong string
+		// why starts with what that comes to: right, lost (a moved special
+		// has no progress; no chapter goes to another special) or wrong.
+		why string
 	}{
-		// The first cases up to the next comment are those the earlier rule
-		// was reviewed with. "before" is what pairing from the top of the
-		// list got wrong where it differs.
-		{"dated, new on top", []string{"B2 A1", "Z9 B'2 A'1"}, ""},
-		{"dated, new between", []string{"B2 A1", "B'2 Z9 A'1"}, ""},
-		{"dated, new at the bottom", []string{"B2 A1", "B'2 A'1 Z9"}, ""},
-		{"dated, five moved and reversed, two new", []string{"E5 D4 C3 B2 A1", "A'1 Y8 B'2 C'3 Z9 D'4 E'5"}, ""},
-		{"dated, one withdrawn, one moved, new on top", []string{"B2 A1", "Z9 A'1"}, "Z=B"},
-		{"undated, moved together", []string{"C B A", "C' B' A'"}, ""},
-		{"undated, new on top", []string{"B A", "Z B' A'"}, ""},                             // before: Z=B B'=A A'=new
-		{"undated, new between", []string{"B A", "B' Z A'"}, "B'=new Z=B"},                  // before: Z=A A'=new
-		{"undated, new at the bottom", []string{"B A", "B' A' Z"}, "B'=new A'=B Z=A"},       // before: none wrong
-		{"undated, one moved only, new on top", []string{"B A", "Z B' A"}, ""},              // before: Z=B B'=new
-		{"all dates equal, new on top with that date", []string{"B1 A1", "Z1 B'1 A'1"}, ""}, // before: Z=B B'=A A'=new
-		{"all dates equal, new on top with another", []string{"B1 A1", "Z9 B'1 A'1"}, ""},
-		{"dates changed", []string{"B2 A1", "B'5 A'4"}, ""},
-		{"dates changed, new on top", []string{"B2 A1", "Z9 B'5 A'4"}, ""},         // before: Z=B B'=A A'=new
-		{"dates gained, new on top", []string{"B A", "Z9 B'2 A'1"}, ""},            // before: Z=B B'=A A'=new
-		{"dates lost, new on top", []string{"B2 A1", "Z B' A'"}, ""},               // before: Z=B B'=A A'=new
-		{"one dated, new on top", []string{"B2 A", "Z B'2 A'"}, ""},                // before: Z=A A'=new
-		{"one dated, new between", []string{"B2 A", "B'2 Z9 A'"}, ""},              // before: Z=A A'=new
-		{"a moved date shifts onto the other's", []string{"B2 A1", "B'1 A'1"}, ""}, // before: B'=A A'=B
-		{"withdrawn A, later B moves", []string{"A B", "B", "B'"}, ""},
-		{"withdrawn A, later B moves and a new one, dated", []string{"A1 B2", "B2", "Z9 B'2"}, "Z=A"},
-		{"withdrawn A, later back under its key", []string{"A B", "B", "A B"}, ""},
-		{"withdrawn A, later a new one, dated", []string{"A1 B2", "B2", "Z9 B2"}, "Z=A"},
-		{"moved twice", []string{"B2 A1", "B'2 A'1", "B''2 A''1"}, ""},
-		{"moved and back to the old key", []string{"B2 A1", "B'2 A'1", "B2 A1"}, ""},
-		{"short listing, then new keys", []string{"A B", "B", "A' B'"}, ""}, // before: A'=B B'=A
-		{"short listing, then new keys, dated", []string{"A1 B2", "B2", "A'1 B'2"}, ""},
+		// The first cases, up to the next comment, are those earlier rules were
+		// reviewed with.
+		{"dated, new on top", []string{"B2 A1", "Z9 B'2 A'1"}, "", "right: each date is one special's"},
+		{"dated, new between", []string{"B2 A1", "B'2 Z9 A'1"}, "", "right: each date is one special's"},
+		{"dated, new at the bottom", []string{"B2 A1", "B'2 A'1 Z9"}, "", "right: each date is one special's"},
+		{"dated, five moved and reversed, two new", []string{"E5 D4 C3 B2 A1", "A'1 Y8 B'2 C'3 Z9 D'4 E'5"}, "", "right: each date is one special's, wherever it is listed"},
+		{"dated, one withdrawn, one moved, new on top", []string{"B2 A1", "Z9 A'1"}, "Z=B", "wrong: A goes by date; one is left that went and one that came"},
+		{"undated, moved together", []string{"C B A", "C' B' A'"}, "", "right: as many went as came, in the same order"},
+		{"undated, new on top", []string{"B A", "Z B' A'"}, "B'=new A'=new", "lost: two went, three came"},
+		{"undated, new between", []string{"B A", "B' Z A'"}, "B'=new A'=new", "lost: two went, three came"},
+		{"undated, new at the bottom", []string{"B A", "B' A' Z"}, "B'=new A'=new", "lost: two went, three came"},
+		{"undated, one moved only, new on top", []string{"B A", "Z B' A"}, "B'=new", "lost: one went, two came"},
+		{"all dates equal, new on top with that date", []string{"B1 A1", "Z1 B'1 A'1"}, "B'=new A'=new", "lost: two went, three came"},
+		{"all dates equal, new on top with another", []string{"B1 A1", "Z9 B'1 A'1"}, "", "right: two of the date went and came"},
+		{"dates changed", []string{"B2 A1", "B'5 A'4"}, "", "right: as many went as came, in the same order"},
+		{"dates changed, new on top", []string{"B2 A1", "Z9 B'5 A'4"}, "B'=new A'=new", "lost: two went, three came"},
+		{"dates gained, new on top", []string{"B A", "Z9 B'2 A'1"}, "B'=new A'=new", "lost: two went, three came"},
+		{"dates lost, new on top", []string{"B2 A1", "Z B' A'"}, "B'=new A'=new", "lost: two went, three came"},
+		{"one dated, new on top", []string{"B2 A", "Z B'2 A'"}, "A'=new", "lost: B goes by date; one went, two came"},
+		{"one dated, new between", []string{"B2 A", "B'2 Z9 A'"}, "A'=new", "lost: B goes by date; one went, two came"},
+		{"a moved date shifts onto the other's", []string{"B2 A1", "B'1 A'1"}, "", "right: one went with the date and two came, so both go by order"},
+		{"withdrawn A, later B moves", []string{"A B", "B", "B'"}, "", "right: only B was listed until the move"},
+		{"withdrawn A, later B moves and a new one, dated", []string{"A1 B2", "B2", "Z9 B'2"}, "", "right: A was gone before, so the new one takes nothing"},
+		{"withdrawn A, later back under its key", []string{"A B", "B", "A B"}, "", "right: its key tells"},
+		{"withdrawn A, later a new one, dated", []string{"A1 B2", "B2", "Z9 B2"}, "", "right: A was gone before"},
+		{"moved twice", []string{"B2 A1", "B'2 A'1", "B''2 A''1"}, "", "right: each date is one special's"},
+		{"moved and back to the old key", []string{"B2 A1", "B'2 A'1", "B2 A1"}, "", "right: each date is one special's"},
+		{"short listing, then new keys", []string{"A B", "B", "A' B'"}, "A'=new B'=new", "lost: one was listed until the move, two came"},
+		{"short listing, then new keys, dated", []string{"A1 B2", "B2", "A'1 B'2"}, "", "right: each date is one special's"},
 
-		// Also what the dates and the order can't tell apart.
-		{"short listing without the bottom one, then new keys", []string{"B A", "B", "B' A'"}, "B'=A A'=B"}, // before: none wrong
-		{"withdrawn A, later B moves and a new one on top", []string{"B A", "B", "Z B'"}, "Z=A"},            // before: Z=B B'=A
-		{"one of two withdrawn, the other moves", []string{"B A", "B'"}, "B'=A"},                            // before: none wrong
+		// More of what the dates and the order can't tell apart.
+		{"short listing, then new keys, all of one date", []string{"A1 B1", "B1", "A'1 B'1"}, "A'=new B'=new", "lost: order would have to pair two that share a date, one gone before"},
+		{"short listing without the bottom one, then new keys", []string{"B A", "B", "B' A'"}, "B'=new A'=new", "lost: one was listed until the move, two came"},
+		{"withdrawn A, later B moves and a new one on top", []string{"B A", "B", "Z B'"}, "B'=new", "lost: one went, two came"},
+		{"one of two withdrawn, the other moves", []string{"B A", "B'"}, "B'=new", "lost: two went, one came"},
+		{"one withdrawn and a new one in one check", []string{"A", "Z"}, "Z=A", "wrong: one went and one came, as when a special moves"},
+		{"the list turns round as all move", []string{"B A", "A' B'"}, "A'=B B'=A", "wrong: as many went as came, but not in the same order"},
 
-		// A list the other way round, as its numbered chapters show.
-		{"oldest first, moved together", []string{"1 A 2 B 3", "1 A' 2 B' 3"}, ""},
-		{"oldest first, new at the bottom", []string{"1 A 2 B 3", "1 A' 2 B' 3 Z"}, ""},
-		{"oldest first, new on top", []string{"1 A 2 B 3", "Z 1 A' 2 B' 3"}, "Z=A A'=B B'=new"},
-		{"newest first, new on top", []string{"3 B 2 A 1", "3 Z B' 2 A' 1"}, ""}, // before: Z=B B'=A A'=new
+		// Numbered chapters around them, listed either way round, make no
+		// difference.
+		{"oldest first, moved together", []string{"1 A 2 B 3", "1 A' 2 B' 3"}, "", "right: as many went as came, in the same order"},
+		{"oldest first, new at the bottom", []string{"1 A 2 B 3", "1 A' 2 B' 3 Z"}, "A'=new B'=new", "lost: two went, three came"},
+		{"oldest first, new on top", []string{"1 A 2 B 3", "Z 1 A' 2 B' 3"}, "A'=new B'=new", "lost: two went, three came"},
+		{"newest first, new on top", []string{"3 B 2 A 1", "3 Z B' 2 A' 1"}, "B'=new A'=new", "lost: two went, three came"},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			s := newHistory(t, st, fmt.Sprint("history-", i), 1)
@@ -111,6 +118,17 @@ func TestMovedSpecialHistories(t *testing.T) {
 				default:
 					wrong = append(wrong, it.key+"="+owner[id])
 				}
+			}
+			// The outcome the row states is the one its copies add up to.
+			outcome := "right"
+			if len(wrong) > 0 {
+				outcome = "lost"
+			}
+			if slices.ContainsFunc(wrong, func(w string) bool { return !strings.HasSuffix(w, "=new") }) {
+				outcome = "wrong"
+			}
+			if !strings.HasPrefix(c.why, outcome+": ") {
+				t.Errorf("%v: %s, the row says %q", c.steps, outcome, c.why)
 			}
 			if got := strings.Join(wrong, " "); got != c.wrong {
 				t.Errorf("%v: wrong %q, want %q", c.steps, got, c.wrong)

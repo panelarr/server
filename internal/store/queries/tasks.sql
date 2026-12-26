@@ -13,9 +13,12 @@ SELECT * FROM tasks WHERE id = $1;
 
 -- name: ClaimCandidates :many
 -- Due tasks of the given kinds, best first, locked for this transaction;
--- the caller picks the ones its limits allow and marks them running.
+-- the caller picks the ones its limits allow and marks them running. Keys
+-- at their limit are left out here: their waiting tasks, however many,
+-- must not fill the batch and hide everyone else's.
 SELECT * FROM tasks
 WHERE state = 'queued' AND run_after <= now() AND kind = ANY(@kinds::text[])
+    AND limit_key <> ALL(coalesce(@full_keys::text[], '{}'))
 ORDER BY priority DESC, run_after, created_at
 LIMIT @lim
 FOR UPDATE SKIP LOCKED;
@@ -104,12 +107,14 @@ ORDER BY created_at;
 -- name: HurryWorkStart :many
 -- A person asked for this work: raises what still has to happen before it
 -- has chapters (matching it, and the first check of a series) to the
--- priority of a person's own request, 10 and 15. It only raises, queues
--- nothing and returns the kinds of the live tasks. A running match passes
+-- priority of a person's own request, 10 and 15, and ends the wait of one
+-- that sits out a retry. It queues nothing and returns the kinds of the
+-- live tasks. A running match passes
 -- the new priority on to what it queues. A check is a first one when the
 -- attach that queued it said so: a later, scheduled check of a series that
 -- was never listed isn't.
-UPDATE tasks SET priority = greatest(priority, CASE WHEN kind = 'update.series' THEN 15 ELSE 10 END), updated_at = now()
+UPDATE tasks SET priority = greatest(priority, CASE WHEN kind = 'update.series' THEN 15 ELSE 10 END),
+    run_after = CASE WHEN state = 'queued' THEN least(run_after, now()) ELSE run_after END, updated_at = now()
 WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
         SELECT 'match:' || sqlc.arg(work_id)::uuid
         UNION ALL

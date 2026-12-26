@@ -519,7 +519,7 @@ func TestInterruptedPlacingDatesOnce(t *testing.T) {
 		$$ BEGIN IF nextval('attempts') = 1 THEN RAISE 'interrupted'; END IF; RETURN NEW; END $$`)
 	f.exec(`CREATE TRIGGER fail_once BEFORE UPDATE ON import_items FOR EACH ROW EXECUTE FUNCTION fail_once()`)
 	place := func() error {
-		_, err := f.n.imp.placePending(ctx, id, 0)
+		_, _, err := f.n.imp.placePending(ctx, id, 0)
 		return err
 	}
 	f.chapters(work, 1, 2)
@@ -531,6 +531,10 @@ func TestInterruptedPlacingDatesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.wantState(work, "1 2@2024-05-06")
+	// Nothing new: that the date was given is kept.
+	if err := place(); err != nil {
+		t.Fatal(err)
+	}
 	f.chapters(work, 3)
 	if err := place(); err != nil {
 		t.Fatal(err)
@@ -743,7 +747,7 @@ func TestReadingWhenTheWorkGoes(t *testing.T) {
 	if n, err := ItemNote(p.Items[0]); err != nil || n != whyWorkGone {
 		t.Fatalf("note %q (%v)", n, err)
 	}
-	if left, err := f.n.imp.placePending(ctx, id, 1); err != nil || left != 0 {
+	if left, _, err := f.n.imp.placePending(ctx, id, 1); err != nil || left != 0 {
 		t.Fatalf("placing on nothing: %d %v", left, err)
 	}
 	want.WorksGone = 1
@@ -858,7 +862,7 @@ func TestPlacingBesideTheUser(t *testing.T) {
 		return err
 	})
 	for _, id := range []uuid.UUID{a, b} {
-		run(func(int) error { _, err := f.n.imp.placePending(ctx, id, 0); return err })
+		run(func(int) error { _, _, err := f.n.imp.placePending(ctx, id, 0); return err })
 	}
 	run(func(int) error { // a rebuild of the chapters
 		return f.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error { return q.LockWork(ctx, work) })

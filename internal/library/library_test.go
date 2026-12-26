@@ -36,6 +36,8 @@ type fixture struct {
 	fake *plugintest.Fake
 	meta *metatest.Fake
 	user library.Viewer
+	q    *queue.Queue
+	host *plugins.Host
 }
 
 func entry(id, title string, rating metadatav1.ContentRating, author string, alts ...*metadatav1.Title) *metav1.Entry {
@@ -85,7 +87,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{st: st, lib: lib, fake: fake, meta: mf, user: library.Viewer{UserID: u.ID, Grants: users.GrantsOf(u)}}
+	return &fixture{st: st, lib: lib, fake: fake, meta: mf, q: q, host: host, user: library.Viewer{UserID: u.ID, Grants: users.GrantsOf(u)}}
 }
 
 // waitMatched waits until every source of a work has a final status.

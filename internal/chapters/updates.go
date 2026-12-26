@@ -63,7 +63,9 @@ func (s *Service) ChecksOf(ctx context.Context, workIDs []uuid.UUID) (CheckState
 func (s *Service) RefreshWorks(ctx context.Context, workIDs []uuid.UUID, by uuid.UUID) (int, error) {
 	n := 0
 	for _, id := range workIDs {
-		queued, err := s.Refresh(ctx, id, by)
+		// Not Refresh: checking everything doesn't move waiting imports
+		// ahead of downloads.
+		queued, err := s.checkSeries(ctx, id, by)
 		if err != nil {
 			return n, err
 		}

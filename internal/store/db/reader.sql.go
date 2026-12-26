@@ -491,6 +491,52 @@ func (q *Queries) PutReaderSettings(ctx context.Context, arg PutReaderSettingsPa
 	return i, err
 }
 
+const updateProgress = `-- name: UpdateProgress :one
+UPDATE progress SET
+    page = $1, pages = COALESCE($2, pages),
+    completed = CASE WHEN $3::boolean THEN $4::boolean
+                     ELSE completed OR $4::boolean END,
+    updated_at = now()
+WHERE user_id = $5 AND chapter_id = $6 AND work_id = $7
+RETURNING user_id, chapter_id, work_id, page, pages, completed, updated_at
+`
+
+type UpdateProgressParams struct {
+	Page         int32
+	Pages        *int32
+	SetCompleted bool
+	Completed    bool
+	UserID       uuid.UUID
+	ChapterID    uuid.UUID
+	WorkID       uuid.UUID
+}
+
+// UpsertProgress for a chapter the user has progress in already: it writes
+// the row alone, so it doesn't wait while the work's chapters are rebuilt. No
+// row: there is none under this work, or a join just moved it.
+func (q *Queries) UpdateProgress(ctx context.Context, arg UpdateProgressParams) (Progress, error) {
+	row := q.db.QueryRow(ctx, updateProgress,
+		arg.Page,
+		arg.Pages,
+		arg.SetCompleted,
+		arg.Completed,
+		arg.UserID,
+		arg.ChapterID,
+		arg.WorkID,
+	)
+	var i Progress
+	err := row.Scan(
+		&i.UserID,
+		&i.ChapterID,
+		&i.WorkID,
+		&i.Page,
+		&i.Pages,
+		&i.Completed,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const upsertProgress = `-- name: UpsertProgress :one
 INSERT INTO progress (user_id, chapter_id, work_id, page, pages, completed)
 VALUES ($1, $2, $3, $4, $5, $6)

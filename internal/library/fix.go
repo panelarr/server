@@ -75,20 +75,33 @@ func (s *Service) Attach(ctx context.Context, v Viewer, workID, seriesID uuid.UU
 
 // Detach rejects a series for the work: matching won't attach it again.
 func (s *Service) Detach(ctx context.Context, v Viewer, workID, seriesID uuid.UUID) (db.SourceSeries, error) {
-	se, err := s.workSeries(ctx, v, workID, seriesID)
-	if err != nil {
+	if _, err := s.workSeries(ctx, v, workID, seriesID); err != nil {
 		return db.SourceSeries{}, err
 	}
-	out, err := s.st.SetSourceSeriesState(ctx, db.SetSourceSeriesStateParams{ID: se.ID, State: StateRejected, Origin: se.Origin})
-	if err != nil {
-		return db.SourceSeries{}, err
-	}
-	if se.State == StateAttached {
-		if err := s.st.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
-			WorkID: workID, SourceID: se.SourceID, Status: MatchCandidates, Message: "detached by hand", Queries: []string{},
-		}); err != nil {
-			return db.SourceSeries{}, err
+	var out db.SourceSeries
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		// Under the work's lock and in one piece: with a join in between, the
+		// series would be rejected and the work still count as matched.
+		if err := q.LockWork(ctx, workID); err != nil {
+			return err
 		}
+		now, err := q.GetSourceSeries(ctx, seriesID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && now.WorkID != workID) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		out, err = q.SetSourceSeriesState(ctx, db.SetSourceSeriesStateParams{ID: now.ID, State: StateRejected, Origin: now.Origin})
+		if err != nil || now.State != StateAttached {
+			return err
+		}
+		return q.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
+			WorkID: workID, SourceID: now.SourceID, Status: MatchCandidates, Message: "detached by hand", Queries: []string{},
+		})
+	})
+	if err != nil {
+		return db.SourceSeries{}, err
 	}
 	s.log.InfoContext(ctx, "series detached", "component", "audit", "actor", v.UserID, "work", workID, "series", seriesID)
 	s.hooks.WorkChanged(ctx, workID)
@@ -101,8 +114,14 @@ func (s *Service) SetPriority(ctx context.Context, v Viewer, workID, seriesID uu
 	if _, err := s.workSeries(ctx, v, workID, seriesID); err != nil {
 		return db.SourceSeries{}, err
 	}
-	if _, err := s.st.SetSourcePriority(ctx, db.SetSourcePriorityParams{ID: seriesID, WorkID: workID, Priority: priority}); err != nil {
+	n, err := s.st.SetSourcePriority(ctx, db.SetSourcePriorityParams{ID: seriesID, WorkID: workID, Priority: priority})
+	if err != nil {
 		return db.SourceSeries{}, err
+	}
+	// The series was on the work a moment ago: a join moved it meanwhile, and
+	// the request has to run again.
+	if n == 0 {
+		return db.SourceSeries{}, ErrNotFound
 	}
 	s.hooks.WorkChanged(ctx, workID)
 	s.notify(ctx, workID)

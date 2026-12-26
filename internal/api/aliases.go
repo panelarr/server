@@ -55,14 +55,15 @@ func (s *Server) followJoins(next apigen.StrictHandlerFunc, operation string) ap
 // and keeps its ID, so nothing is looked up for it: what is asked of the work
 // it was read with is not found (also by a write that holds its work first),
 // and what is written under that work fails on the foreign key. Such a request
-// wrote nothing, so it can simply run again.
+// wrote nothing, so it can simply run again. A source's "not found" is not
+// ours: it would only be asked a second time.
 func movedUnder(err error) bool {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
 		return pg.Code == foreignKeyViolation
 	}
 	var p *Problem
-	return errors.As(err, &p) && p.Status == http.StatusNotFound
+	return errors.As(err, &p) && p.Status == http.StatusNotFound && !p.theirs
 }
 
 const foreignKeyViolation = "23503"

@@ -93,6 +93,13 @@ func (f *brokenFake) ListPages(ctx context.Context, r *sourcev1.ListPagesRequest
 	return f.Fake.ListPages(ctx, r)
 }
 
+func (f *brokenFake) ResolveUrl(ctx context.Context, r *sourcev1.ResolveUrlRequest) (*sourcev1.ResolveUrlResponse, error) {
+	if err := f.fail("url"); err != nil {
+		return nil, err
+	}
+	return f.Fake.ResolveUrl(ctx, r)
+}
+
 func newBrokenFixture(t *testing.T) (libraryFixture, *brokenFake) {
 	t.Helper()
 	var broken *brokenFake
@@ -247,6 +254,39 @@ func due(t *testing.T, h *harness, id uuid.UUID) {
 	if _, err := h.st.Pool.Exec(context.Background(), "UPDATE tasks SET run_after = now() WHERE id = $1", id); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A source's "not found" is its answer: the request isn't run again, as one
+// is for a "not found" of the server's own that a join may have caused
+// (aliases.go).
+func TestSourceNotFoundIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	f, broken := newBrokenFixture(t)
+	entry := call[apigen.LibraryEntry](f.user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+	id := entry.Work.Id.String()
+	chs := waitChapters(t, f.user, id, func(cs []apigen.UnifiedChapter) bool { return len(cs) == 3 })
+	settledTasks(t, f.h, chapters.KindUpdateSeries, 2)
+	gone := plugin.ErrNotFound("gone")
+	asked := func(method string, want int, request func()) {
+		t.Helper()
+		broken.set(method, gone)
+		defer broken.set(method, nil)
+		before := broken.count(method)
+		request()
+		if n := broken.count(method) - before; n != want {
+			t.Errorf("%s: asked %d times, want %d", method, n, want)
+		}
+	}
+	pages := "/api/v1/chapters/" + chs[0].Id.String() + "/pages"
+	asked("pages", 1, func() { f.user.expectProblem(http.MethodGet, pages, nil, 404, CodeNotFound) })
+	asked("image", 1, func() { f.user.expectProblem(http.MethodGet, pages+"/0", nil, 404, CodeNotFound) })
+	series := "/api/v1/works/" + id + "/series"
+	asked("series", 1, func() {
+		f.admin.expectProblem(http.MethodPost, series, map[string]string{"source_id": "fake:1001", "key": "/series/9"}, 404, CodeNotFound)
+	})
+	asked("url", 1, func() {
+		f.admin.expectProblem(http.MethodPost, series, map[string]string{"url": "https://example.com/nothing"}, 404, "url_unknown")
+	})
 }
 
 // A source may refuse a request for a moment only, so a download tries again.

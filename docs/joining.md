@@ -38,7 +38,7 @@ work. A test lists the foreign keys of the database and fails when one is added 
 | Read marks | A chapter read on either side is read. Nothing read becomes unread |
 | Date of a chapter | The later one. Undated reading loses against any date |
 | Page | Of the newer reading once the chapter is read; if it is unfinished on both sides, the further page |
-| "Continue" | Never moves back. When the newest reading is on the side that was further behind, "Continue" stays where the further side had it until the user reads something. The dates aren't changed for that; the chapter is remembered on its own |
+| "Continue" | Never moves back among numbered chapters; among chapters without a number it can still open an earlier one, as joining can change their order. When the newest reading is on the side that was further behind, "Continue" stays where the further side had it until the user reads something. The dates aren't changed for that; the chapter is remembered on its own |
 | Bookmarks | All of them, with the earlier date |
 | Hidden history | Hidden on either side stays hidden, so up to that moment the other side's reading leaves the History view as well (read marks stay) |
 | Reading nobody follows | Moves like any other, so adding the entry again finds it |

@@ -15,6 +15,8 @@ package mcp
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -105,9 +107,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
+		var msg struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(body, &msg) == nil && msg.Method == "tools/call" {
+			audited := new(bool)
+			r = r.WithContext(context.WithValue(r.Context(), auditedKey{}, audited))
+			s.http.ServeHTTP(w, r)
+			// The SDK refuses params it can't read before any
+			// middleware sees the call.
+			if !*audited {
+				s.auditCall(r, "unknown", false, "")
+			}
+			return
+		}
 	}
 	s.http.ServeHTTP(w, r)
 }
+
+// auditedKey holds a *bool: whether the request's tool call was logged.
+type auditedKey struct{}
 
 const instructions = "Tools for a Panelarr library of comics (manga, manhwa, manhua and others). " +
 	"To import a list of titles: import_start, import_add_items, import_preview, import_status, import_items and import_resolve for what is unclear, " +

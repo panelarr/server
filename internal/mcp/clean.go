@@ -59,10 +59,11 @@ func clean(s string, limit int) string {
 	return b.String()
 }
 
-// hidden reports format, private-use and other invisible characters. Cf,
+// hidden reports format, private-use, unassigned and other invisible
+// characters. Cf,
 // Variation_Selector and Other_Default_Ignorable_Code_Point together cover
 // all of Unicode's default-ignorable characters. An emoji may lose its
 // style with its selector.
 func hidden(r rune) bool {
-	return unicode.In(r, unicode.Cf, unicode.Co, unicode.Cs, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
+	return unicode.In(r, unicode.Cf, unicode.Co, unicode.Cs, unicode.Cn, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }

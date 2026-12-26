@@ -128,14 +128,26 @@ func (sess *session) audit(next sdk.MethodHandler) sdk.MethodHandler {
 		if r, is := res.(*sdk.CallToolResult); ok && is {
 			ok = !r.IsError
 		}
-		attrs := []any{"component", "audit", "tool", tool, "actor", sess.caller.User.ID,
-			"api_key", sess.caller.APIKeyID, "ok", ok, "request_id", sess.request.Header.Get("X-Request-Id")}
-		if sess.importID != "" {
-			attrs = append(attrs, "import", sess.importID)
+		if audited, is := sess.request.Context().Value(auditedKey{}).(*bool); is {
+			*audited = true
 		}
-		sess.server.opts.Log.InfoContext(ctx, "mcp tool call", attrs...)
+		sess.server.auditCall(sess.request, tool, ok, sess.importID)
 		return res, err
 	}
+}
+
+// auditCall writes the audit line of one tool call.
+func (s *Server) auditCall(r *http.Request, tool string, ok bool, importID string) {
+	caller := auth.FromContext(r.Context())
+	// The request ID is the API's own: mcpCaller sets the header to the ID
+	// the server gave the request, or took from the client, so it is also
+	// the one in the request log of the API calls the tool made.
+	attrs := []any{"component", "audit", "tool", tool, "actor", caller.User.ID,
+		"api_key", caller.APIKeyID, "ok", ok, "request_id", r.Header.Get("X-Request-Id")}
+	if importID != "" {
+		attrs = append(attrs, "import", importID)
+	}
+	s.opts.Log.InfoContext(r.Context(), "mcp tool call", attrs...)
 }
 
 // onlyServed refuses the methods this server doesn't serve.

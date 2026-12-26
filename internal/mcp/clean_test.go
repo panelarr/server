@@ -23,6 +23,8 @@ func TestClean(t *testing.T) {
 		{"abc", 3, "abc"},
 		{"ab cd", 3, "ab…"},
 		{"", 3, ""},
+		// Code points nothing is assigned to.
+		{"a" + r(0x0378, 0x2FE0, 0x40000, 0xFFFF, 0x10FFFF) + "b", 100, "ab"},
 		// Variation selectors are dropped wherever they are: a run of them,
 		// or a choice between them, could carry a hidden message. An emoji
 		// keeps its joiners and at most loses its style.

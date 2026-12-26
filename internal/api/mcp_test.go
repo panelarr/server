@@ -620,6 +620,18 @@ func TestMCPRefusedCallIsAudited(t *testing.T) {
 			}
 		}
 	}
+	// Params the SDK can't read reach no middleware; the call is audited
+	// all the same.
+	before := len(audited())
+	f.h.client().doWith(http.MethodPost, MCPPath, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"secret-text"}`, http.Header{
+		"Authorization": {"Bearer " + key}, "Accept": {"application/json, text/event-stream"}, "Content-Type": {"application/json"},
+		"Mcp-Protocol-Version": {"2025-11-25"},
+	})
+	lines := audited()
+	if len(lines) != before+1 || !strings.Contains(lines[before], `"tool":"unknown"`) || !strings.Contains(lines[before], `"ok":false`) ||
+		!strings.Contains(lines[before], `"api_key":"`+id+`"`) {
+		t.Fatalf("malformed params: %d new audit lines:\n%s", len(lines)-before, logs.String())
+	}
 	if strings.Contains(logs.String(), "secret-text") {
 		t.Fatalf("what was sent is logged:\n%s", logs.String())
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -245,6 +246,22 @@ type EntryMatch struct {
 	Candidates []EntryCandidate
 }
 
+// maxSearchBytes is the longest text the metadata service searches for.
+const maxSearchBytes = 500
+
+// searchText cuts a title to what the catalogue can be searched for, at a
+// whole character. Titles are compared in full.
+func searchText(s string) string {
+	if len(s) <= maxSearchBytes {
+		return s
+	}
+	end := maxSearchBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
 // MatchEntry searches the catalogue, as v, for a series known by names
 // (its title first, then alternatives; the first three are searched) and
 // people (its authors and artists). Nothing is guessed: Strong is set only
@@ -260,7 +277,7 @@ func (s *Service) MatchEntry(ctx context.Context, v Viewer, names, people []stri
 		if strings.TrimSpace(q) == "" {
 			continue
 		}
-		res, err := s.meta.Search(ctx, meta.Query{Text: q, PageSize: 10}, v.meta())
+		res, err := s.meta.Search(ctx, meta.Query{Text: searchText(q), PageSize: 10}, v.meta())
 		if err != nil {
 			return EntryMatch{}, err
 		}

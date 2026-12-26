@@ -87,7 +87,7 @@ tags:
   - name: library
     description: Your library, works and how they are matched on sources.
   - name: imports
-    description: Importing your library and reading state from another app's backup into your account.
+    description: Importing your library and reading state into your account, from another app's backup or from a list of titles.
   - name: chapters
     description: Works' unified chapters and update checks.
   - name: reader
@@ -4395,7 +4395,7 @@ paths:
       operationId: listMyImports
       tags: [imports]
       summary: Your imports
-      description: Your imports from other apps' backups, newest first, in pages. Each user keeps at most 20 imports.
+      description: Your imports (from backups and from lists, an open draft included), newest first, in pages. Each user keeps at most 20 imports.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/PageSize"
@@ -4442,6 +4442,96 @@ paths:
           multipart/form-data:
             schema:
               $ref: "#/components/schemas/ImportUpload"
+      responses:
+        "200":
+          description: You imported this file before; that import.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Import"
+        "202":
+          description: The new import, previewing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Import"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /me/imports/lists:
+    post:
+      operationId: startMyImportList
+      tags: [imports]
+      summary: Start a list of titles to import
+      description: |
+        Opens a draft (state `draft`) that you fill in small calls with
+        `POST /me/imports/{id}/items`, then preview with
+        `POST /me/imports/{id}/preview` and apply like any import. Nothing
+        changes in your library until you apply it.
+
+        You have one open draft at a time. Starting it again with the same
+        name (after trimming spaces) answers `200` with that draft and the
+        items it holds, so a call that may have been lost can be repeated;
+        another name answers `409`, code `import_draft_open`, naming the
+        open one. A draft is no longer open once its preview started or it
+        was deleted.
+        Each user keeps at most 20 imports, drafts included: with 20,
+        `409`, code `too_many_imports`.
+      x-panelarr-access: user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartImportListRequest"
+      responses:
+        "200":
+          description: Your open draft of that name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Import"
+        "201":
+          description: The new draft.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Import"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /me/imports/lists/upload:
+    post:
+      operationId: uploadMyImportList
+      tags: [imports]
+      summary: Upload a list of titles as a JSON file
+      description: |
+        The whole list at once, instead of a draft: a JSON file (an
+        `ImportListFile`) as the multipart field `file`, at most 64 MiB
+        (larger bodies answer `413`, code `too_large`). The items are the
+        ones `POST /me/imports/{id}/items` takes, with the same limits, and
+        are read as strictly: unknown names (letter case counts) and `null`
+        are refused. A byte order mark at the start is fine.
+
+        The file is taken whole or not at all: when anything in it isn't
+        right, `422`, code `bad_list`, with up to 20 `errors` that name
+        the field (e.g. `items.12.chapters.3.number`), and nothing is
+        created.
+
+        Otherwise it goes on like a backup: `202` with the new import in
+        state `previewing`, or `200` with the earlier import of the same
+        file unless that one failed or was cancelled; `409`, code
+        `import_running` or `too_many_imports`; `429`, code `busy`, with
+        `Retry-After` while the server reads another file. An open draft
+        isn't touched.
+      x-panelarr-access: user
+      x-panelarr-max-body: 67108864
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/ImportListUpload"
       responses:
         "200":
           description: You imported this file before; that import.
@@ -4516,6 +4606,77 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ImportItemPage"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: addMyImportItems
+      tags: [imports]
+      summary: Add items to your draft
+      description: |
+        Adds up to 100 items to a list import in state `draft`. An item
+        whose `ref` the draft already has replaces that item, in its place,
+        so sending a batch again adds nothing twice.
+
+        Each item gets a result, in the order sent: `accepted`, `replaced`
+        or `invalid` with the field and the reason. An invalid item changes
+        nothing (an earlier item with its `ref` stays) and doesn't stop the
+        others. That covers every limit in `ImportListItem`, a `ref` used
+        twice in one call, and what one import holds: at most 5,000 items,
+        1,000,000 chapters and 1,000 different categories.
+
+        A body that doesn't fit the schema (more than 100 items, a wrong
+        type, a missing or unknown field) answers `400` naming the field,
+        and adds nothing. A body over 1 MiB answers `413`, code
+        `too_large`: send fewer items at a time when they list many
+        chapters.
+
+        Once the preview started, `409`, code `import_not_draft`.
+      x-panelarr-access: user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddImportItemsRequest"
+      responses:
+        "200":
+          description: What happened to each item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportItemsAdded"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /me/imports/{id}/preview:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: previewMyImport
+      tags: [imports]
+      summary: Preview your draft
+      description: |
+        Closes a draft and starts matching its items (task
+        `import.preview`): `202` with the import in state `previewing`.
+        Progress is reported by `import.progress` and `import.finished` on
+        your event stream, and by `GET /me/imports/{id}`. Items can't be
+        added any more.
+
+        A list whose preview was cancelled or failed before every item was
+        matched can be previewed again: it goes on with the rest. A draft
+        without items answers `409`, code `import_empty`; any other import
+        (a backup's too: its preview starts by itself), `409`, code
+        `import_state`; while another import of yours runs, or the
+        previous preview's task is still stopping, `409`, code
+        `import_running`.
+      x-panelarr-access: user
+      responses:
+        "202":
+          description: The import, previewing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Import"
         default:
           $ref: "#/components/responses/Problem"
 
@@ -4619,7 +4780,10 @@ paths:
         `{"skip": true}` leaves out a series that hasn't been applied.
 
         While the import runs, `409`, code `import_running`. A series in
-        another state answers `409`, code `import_item_state`.
+        another state answers `409`, code `import_item_state`. A list whose
+        preview was cancelled or failed before every item was matched takes
+        no entry, only `skip`: `409`, code `import_preview_unfinished`.
+        Preview it again first.
       x-panelarr-access: user
       requestBody:
         required: true
@@ -5906,17 +6070,230 @@ components:
           type: string
           format: binary
           description: The backup file.
+    StartImportListRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: What you call this import, e.g. "My old list".
+    ImportListUpload:
+      type: object
+      required: [file]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: The list, as a JSON file (an `ImportListFile`).
+    ImportListFile:
+      type: object
+      description: A whole list of titles, the content of the uploaded file.
+      additionalProperties: false
+      required: [items]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          description: What you call this import.
+        items:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          description: Each `ref` once.
+          items:
+            $ref: "#/components/schemas/ImportListItem"
+    AddImportItemsRequest:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ImportListItem"
+    ImportListItem:
+      type: object
+      description: |
+        One title of a list. The limits below are checked per item: an item
+        over one is `invalid` and doesn't stop the others. Lengths count
+        characters; text can't be blank.
+
+        **Kept, but not used yet:** `year`, `type`, `external_ids`,
+        `last_read_at`, `read_through` and `categories` are stored with the
+        import and change neither matching nor your library so far. The
+        import's `summary.not_used_yet` counts the items that have them.
+        There is no place for a reading status, a score or notes: unknown
+        fields are refused, not dropped.
+      additionalProperties: false
+      required: [ref, title]
+      properties:
+        ref:
+          type: string
+          description: Your own ID for the item, unique in the import, at most 200 characters. Sending it again replaces the item.
+        title:
+          type: string
+          description: At most 500 characters.
+        alt_titles:
+          type: array
+          description: Other titles, for matching; at most 50 of 500 characters. The title and the first two are searched for (up to 500 bytes of each), all are compared.
+          items:
+            type: string
+        authors:
+          type: array
+          description: Authors and artists, for matching; at most 20 of 200 characters. A title counts as clear only with a shared author, or with `entry_id`.
+          items:
+            type: string
+        year:
+          type: integer
+          description: The year it started, 1800 to 2200. Not used yet.
+        type:
+          type: string
+          description: As the catalogue names it, e.g. manga, manhwa, manhua, webtoon, comic, light_novel; lower case letters and `_`, at most 40. Not used yet.
+        external_ids:
+          type: array
+          description: Its IDs at other sites, at most 20. Not used yet.
+          items:
+            $ref: "#/components/schemas/ImportExternalId"
+        entry_id:
+          type: string
+          description: The catalogue entry, when you know it already (from searching the catalogue), at most 200 characters. The preview then takes it without matching the title; an entry you may not see is reported, not replaced by a guess.
+        added_at:
+          type: string
+          format: date-time
+          description: When it was added to the old library, after 1970. The date of a new library entry; a date in the future counts as the time of the apply.
+        last_read_at:
+          type: string
+          format: date-time
+          description: When it was last read, after 1970. Not used yet.
+        read_through:
+          type: number
+          format: double
+          description: Every numbered chapter up to and including this one is read; 0 to 100000. Not used yet, so list the chapters in `chapters` to have them marked.
+        chapters:
+          type: array
+          description: Reading per chapter, at most 5,000. Placed on the work's chapters by number.
+          items:
+            $ref: "#/components/schemas/ImportListChapter"
+        categories:
+          type: array
+          description: Categories in the old library, at most 50 of 100 characters. Not used yet.
+          items:
+            type: string
+    ImportExternalId:
+      type: object
+      additionalProperties: false
+      required: [provider, id]
+      properties:
+        provider:
+          type: string
+          description: The site's key in the catalogue, e.g. `anilist`, `mal`, `mangaupdates`, `kitsu`; lower case letters, digits, `.`, `_` and `-`, at most 50.
+        id:
+          type: string
+          description: The ID there, as text, at most 200 characters.
+    ImportListChapter:
+      type: object
+      description: |
+        A chapter's reading. One that is neither read nor bookmarked and has no
+        page has nothing to import and isn't kept; with `read_at` it makes the
+        item `invalid`, as the date would be lost. Of the chapters kept, each
+        number once.
+      additionalProperties: false
+      required: [number]
+      properties:
+        number:
+          type: number
+          format: double
+          description: The chapter number, 0 to 100000, with at most 7 digits (e.g. 10.5).
+        read:
+          type: boolean
+        page:
+          type: integer
+          description: The page you were on, from 0 to 10000.
+        read_at:
+          type: string
+          format: date-time
+          description: When you last read it, after 1970; History shows it. Without it, the chapter counts as read when the import was created, but never moves reading you already have in Panelarr.
+        bookmark:
+          type: boolean
+    ImportItemsAdded:
+      type: object
+      required: [results, accepted, replaced, invalid, items]
+      properties:
+        results:
+          type: array
+          description: One per item, in the order sent.
+          items:
+            $ref: "#/components/schemas/ImportItemAdded"
+        accepted:
+          type: integer
+        replaced:
+          type: integer
+        invalid:
+          type: integer
+        items:
+          type: integer
+          description: Items the draft holds now.
+    ImportItemAdded:
+      type: object
+      required: [ref, status]
+      properties:
+        ref:
+          type: string
+        status:
+          type: string
+          enum: [accepted, replaced, invalid]
+        field:
+          type: string
+          description: For `invalid`, the field that isn't right, e.g. `chapters.3.number`.
+        reason:
+          type: string
+          description: Why it is `invalid`.
+    ImportListDetails:
+      type: object
+      description: What a list gave for the item, besides what every import has.
+      properties:
+        alt_titles:
+          type: array
+          items:
+            type: string
+        authors:
+          type: array
+          items:
+            type: string
+        year:
+          type: integer
+        type:
+          type: string
+        external_ids:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImportExternalId"
+        entry_id:
+          type: string
+          description: The catalogue entry the list chose.
+        last_read_at:
+          type: string
+          format: date-time
+        read_through:
+          type: number
+          format: double
     ImportState:
       type: string
       description: |
-        `previewing` (matching the series), `preview` (ready to review),
+        `draft` (a list still being filled; nothing runs), `previewing` (matching the series), `preview` (ready to review),
         `applying`, `done`, `failed` (see `message`) or `cancelled`.
-      enum: [previewing, preview, applying, done, failed, cancelled]
+      enum: [draft, previewing, preview, applying, done, failed, cancelled]
     ImportOutcome:
       type: string
       description: |
         What the preview found for a series: `pending` (not matched yet),
-        `ready` (the work is clear and its source is in Panelarr),
+        `ready` (the work is clear and its source is in Panelarr; an item
+        of a list names no source, so a clear work is enough),
         `in_library`, `needs_choice` (several catalogue entries could be
         it), `not_found`, `source_missing` (the work is clear, but the
         backup's source isn't in Panelarr: it imports without it) or
@@ -5942,8 +6319,11 @@ components:
           format: uuid
         format:
           type: string
-          enum: [mihon_backup]
-          description: A Suwayomi or Mihon backup.
+          enum: [mihon_backup, list]
+          description: A Suwayomi or Mihon backup, or a list of titles.
+        name:
+          type: string
+          description: What you called a list.
         state:
           $ref: "#/components/schemas/ImportState"
         message:
@@ -6000,7 +6380,7 @@ components:
           type: integer
     ImportSummary:
       type: object
-      description: What the backup holds. Only series in its library count; categories and tracker links aren't imported.
+      description: What the backup or list holds. Of a backup, only series in its library count; categories and tracker links aren't imported. A list has no `out_of_library`, `tracker_links` or `package_hints`, and counts only the chapters it keeps.
       required: [series, out_of_library, chapters, chapters_read, in_progress, bookmarks, history, tracker_links, categories, package_hints]
       properties:
         series:
@@ -6035,6 +6415,20 @@ components:
           description: Packages a plugin offers that would provide sources the import is missing (after the preview).
           items:
             $ref: "#/components/schemas/ImportPackageHint"
+        not_used_yet:
+          type: array
+          description: Fields of a list that are kept with the import but not used yet, with how many items have them. Absent when there are none.
+          items:
+            $ref: "#/components/schemas/ImportUnusedField"
+    ImportUnusedField:
+      type: object
+      required: [field, series]
+      properties:
+        field:
+          type: string
+          description: A field of `ImportListItem`, e.g. `read_through`.
+        series:
+          type: integer
     ImportCategory:
       type: object
       required: [name, series]
@@ -6072,7 +6466,12 @@ components:
       properties:
         idx:
           type: integer
-          description: The series' position in the backup.
+          description: The series' position in the backup or list.
+        ref:
+          type: string
+          description: Your own ID for an item of a list.
+        list:
+          $ref: "#/components/schemas/ImportListDetails"
         title:
           type: string
         author:
@@ -6081,10 +6480,10 @@ components:
           type: string
         source_name:
           type: string
-          description: The source's name in the backup (no language).
+          description: The source's name in the backup (no language). Empty for a list.
         source_compat_id:
           type: string
-          description: The source as the backup names it, e.g. `mihon:<id>`.
+          description: The source as the backup names it, e.g. `mihon:<id>`. Empty for a list.
         series_key:
           type: string
         added_at:

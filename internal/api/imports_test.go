@@ -32,6 +32,12 @@ import (
 // upload posts a file as the multipart field "file" to /me/imports.
 func (c *client) upload(field string, file io.Reader) response {
 	c.h.t.Helper()
+	return c.uploadTo("/api/v1/me/imports", field, file)
+}
+
+// uploadTo posts a file as a multipart field to a path.
+func (c *client) uploadTo(path, field string, file io.Reader) response {
+	c.h.t.Helper()
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	go func() {
@@ -44,7 +50,7 @@ func (c *client) upload(field string, file io.Reader) response {
 		}
 		_ = pw.CloseWithError(err)
 	}()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, c.h.srv.URL+"/api/v1/me/imports", pr)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, c.h.srv.URL+path, pr)
 	if err != nil {
 		c.h.t.Fatal(err)
 	}

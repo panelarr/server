@@ -326,8 +326,7 @@ func TestExpiredLeasesRequeued(t *testing.T) {
 	ctx := context.Background()
 	task, _, _ := f.q.Enqueue(ctx, queue.NewTask{Kind: "demo.ok"})
 	// Simulate a crash: claimed with a lease that ran out.
-	past := time.Now().Add(-time.Minute)
-	if _, err := f.st.StartTask(ctx, db.StartTaskParams{ID: task.ID, LeaseUntil: &past}); err != nil {
+	if _, err := f.st.StartTask(ctx, db.StartTaskParams{ID: task.ID, LeaseSeconds: -60}); err != nil {
 		t.Fatal(err)
 	}
 	f.start(t)
@@ -364,7 +363,7 @@ func TestExpiredTaskReason(t *testing.T) {
 	if _, err := f.st.Pool.Exec(ctx, "UPDATE tasks SET state = 'running', lease_until = now() - interval '1 minute' WHERE id = $1", task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.RequeueExpiredTasks(ctx); err != nil {
+	if _, err := f.st.RequeueExpiredTasks(ctx, db.RequeueExpiredTasksParams{Interrupted: queue.ReasonInterrupted}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.st.GetTask(ctx, task.ID); err != nil || got.LastError != queue.ReasonInterrupted {

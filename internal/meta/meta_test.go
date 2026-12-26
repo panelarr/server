@@ -359,9 +359,41 @@ func TestLookupExternal(t *testing.T) {
 		{"anilist", "1", user, "a"}, {"anilist", "2", user, "a"}, {"anilist", "3", admin, "x"},
 		{"anilist", "3", user, ""}, {"anilist", "4", admin, ""}, {"mal", "1", admin, ""},
 	} {
-		e, err := s.LookupExternal(ctx, c.provider, c.id, c.v)
-		if (c.want == "") != errors.Is(err, meta.ErrNotFound) || e.GetId() != c.want {
-			t.Errorf("%s %s: %s %v", c.provider, c.id, e.GetId(), err)
+		m, err := s.LookupExternal(ctx, c.provider, c.id, c.v)
+		got := ""
+		if m != nil {
+			got = m.Entry.GetId()
+		}
+		if (c.want == "") != errors.Is(err, meta.ErrNotFound) || got != c.want {
+			t.Errorf("%s %s: %s %v", c.provider, c.id, got, err)
+		}
+	}
+	// A shared ID: every entry the viewer may see, and no sign of another.
+	add("adult1", "5", metadatav1.ContentRating_CONTENT_RATING_EROTIC)
+	add("b", "5", metadatav1.ContentRating_CONTENT_RATING_SAFE)
+	add("c", "5", metadatav1.ContentRating_CONTENT_RATING_SAFE)
+	add("d", "6", metadatav1.ContentRating_CONTENT_RATING_SAFE)
+	add("adult2", "6", metadatav1.ContentRating_CONTENT_RATING_EROTIC)
+	fake.SetMoreEntries("anilist", "1")
+	fake.SetMoreEntries("anilist", "5")
+	for _, c := range []struct {
+		id   string
+		v    meta.Viewer
+		want string
+		more bool
+	}{
+		{"5", admin, "adult1 b c", true}, {"5", user, "b c", false}, {"6", user, "d", false}, {"1", user, "a", true},
+	} {
+		m, err := s.LookupExternal(ctx, "anilist", c.id, c.v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{m.Entry.GetId()}
+		for _, e := range m.Others {
+			got = append(got, e.GetId())
+		}
+		if strings.Join(got, " ") != c.want || m.More != c.more {
+			t.Errorf("shared %s: %q more %t, want %q %t", c.id, got, m.More, c.want, c.more)
 		}
 	}
 	for _, explicit := range []bool{true, false} {

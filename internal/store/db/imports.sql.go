@@ -948,7 +948,7 @@ func (q *Queries) ImportMissingSources(ctx context.Context, importID uuid.UUID) 
 
 const importOutcomeCounts = `-- name: ImportOutcomeCounts :many
 SELECT outcome, count(*)::int AS series, coalesce(sum(chapters_read), 0)::int AS chapters_read,
-    coalesce(sum(bookmarks), 0)::int AS bookmarks
+    coalesce(sum(bookmarks), 0)::int AS bookmarks, (count(*) FILTER (WHERE result = 'skipped'))::int AS skipped
 FROM import_items WHERE import_id = $1 GROUP BY outcome ORDER BY outcome
 `
 
@@ -957,6 +957,7 @@ type ImportOutcomeCountsRow struct {
 	Series       int32
 	ChaptersRead int32
 	Bookmarks    int32
+	Skipped      int32
 }
 
 func (q *Queries) ImportOutcomeCounts(ctx context.Context, importID uuid.UUID) ([]ImportOutcomeCountsRow, error) {
@@ -973,6 +974,7 @@ func (q *Queries) ImportOutcomeCounts(ctx context.Context, importID uuid.UUID) (
 			&i.Series,
 			&i.ChaptersRead,
 			&i.Bookmarks,
+			&i.Skipped,
 		); err != nil {
 			return nil, err
 		}
@@ -1052,6 +1054,20 @@ func (q *Queries) ImportResultCounts(ctx context.Context, importID uuid.UUID) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const importRevision = `-- name: ImportRevision :one
+SELECT left(md5(coalesce(string_agg(idx::text || ' ' || outcome || ' ' || result || ' ' || entry_id, E'\n' ORDER BY idx), '')), 12)::text
+FROM import_items WHERE import_id = $1
+`
+
+// A short name for what apply would go by: it changes with every item's
+// outcome, chosen entry and result.
+func (q *Queries) ImportRevision(ctx context.Context, importID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, importRevision, importID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const importUndatedProgress = `-- name: ImportUndatedProgress :execrows
@@ -1713,7 +1729,9 @@ const setImportItemChoice = `-- name: SetImportItemChoice :execrows
 UPDATE import_items SET outcome = $1, result = $2, work_id = $3, entry_id = $4, source_id = $5,
     source_state = $6, message = $7
 WHERE import_id = $8 AND idx = $9 AND result NOT IN ('applied', 'already_imported')
-  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying'))
+  -- Locked, so that a choice and the start of an apply go one after the
+  -- other: the apply sees the choice, or the choice sees the apply.
+  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE)
 `
 
 type SetImportItemChoiceParams struct {

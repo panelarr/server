@@ -60,13 +60,13 @@ Any client that speaks Streamable HTTP and can send a fixed header works: protoc
 |---|---|---|---|
 | `search_catalogue` | read | up to 20 queries: `text`, and optionally `year` and `type` | for each query up to 5 entries: ID, title, year, type, status. A call has one minute: a search that runs out keeps what it found and marks the other queries |
 | `get_catalogue_entries` | read | up to 10 entry `ids` | titles, authors, year, type, IDs at other sites, a short description |
-| `import_start` | write | `name` | the draft's ID, limits, and its page in the web app (with `PANELARR_BASE_URL` set). The same name returns the open draft |
-| `import_add_items` | write | `import_id`, up to 100 `items` as in [the list format](import.md#importing-a-list) | per item: accepted, replaced, or invalid with the field and reason |
+| `import_start` | write | `name` | the draft's ID, limits, and its page in the web app (with `PANELARR_BASE_URL` set). The same name returns the open draft; once previewed, an import isn't the draft any more and the name opens a new one |
+| `import_add_items` | write | `import_id`, up to 100 `items` as in [the list format](import.md#importing-a-list) | per item: accepted, replaced, or invalid with the field and reason, and for an invalid one its position in the call and title. One wrong value refuses only its item; a date may be a day without a time (taken as noon UTC) |
 | `import_preview` | write | `import_id`, optionally `rematch`: `not_found`, `needs_choice` | starts matching and returns at once; with `rematch`, matches those items again |
-| `import_status` | read | `import_id`, or nothing for all your imports | state, progress, counts per outcome and result, reading still waiting |
+| `import_status` | read | `import_id`, or nothing for all your imports | state, progress, counts per outcome (without skipped items) and result, the import's `revision`, reading still waiting, and while it runs `check_again_in_seconds` (5 to 60, by what is left) |
 | `import_items` | read | `import_id`, `outcome` or `result`, `page_size` (25, at most 50), `page_token` | items with why they are unclear, up to 3 candidates (title, year, type, authors, in your library), and whether the import added the work |
 | `import_resolve` | write | `import_id`, up to 100 `choices`: `idx` with `entry_id` or `skip` | the result of each choice |
-| `import_apply` | write | `import_id`, the `counts` from `import_status` | starts applying; refused when the counts aren't the import's any more |
+| `import_apply` | write | `import_id`, the `revision` and `counts` from `import_status` | starts applying; refused, with the numbers as they are now, when a choice, a skip or a match changed the import since |
 
 The import tools are the [imports API](api.md#imports), with its rules, limits and errors. No tool deletes anything; cancelling and deleting an import stay in the web app.
 
@@ -94,7 +94,8 @@ Import my reading list into Panelarr with the panelarr tools. My list is at: <fi
    all need a choice. External IDs come from my data only: never guess one and never take the
    first hit of a search. No ID is better than a guessed one.
 4. Start the import, add the items 100 at a time, fix or report the invalid ones, preview,
-   and wait until its state is preview.
+   and wait until its state is preview,
+   checking again as often as check_again_in_seconds says.
 5. If messages say that not all IDs could be checked, a site was out of reach: match the
    needs_choice items again (import_preview with rematch) before answering them one by one.
 6. Go through needs_choice, then not_found. Choose an entry only when you are sure: the title
@@ -123,7 +124,7 @@ curl -sS https://panelarr.example.com/api/v1/me/imports/lists/upload \
 - **API keys only.** Browser sessions are never accepted, and a key in the URL is ignored. An unknown, expired or revoked key, or a disabled user's, answers `401`. There are no MCP sessions, so revoking a key takes effect on the next request.
 - **The API's own checks.** A tool calls the REST API inside the server with your key: the same scopes, content-rating limit, validation and request log. A key without the scope a tool needs is refused. A tool reaches only your own imports and library.
 - **Origin.** A request with an `Origin` header is refused (`403`) unless it is the origin of `PANELARR_BASE_URL`.
-- **Call rate.** Each user, over all their keys, has a budget of 120 calls, refilled at 2 a second. A request costs one, and a tool call one for each query or entry it asks for, or for each API call it makes. Batched requests are refused, and one request is at most 1 MiB. Beyond that the server answers `429` with `Retry-After`, or the tool says when to try again.
+- **Call rate.** Each user, over all their keys, has a budget of 120 calls, refilled at 2 a second. A request costs one, and a tool call one for each query or entry it asks for, or for each API call it makes. Batched requests are refused, and one request is at most 1 MiB. Beyond that a tool call is refused with an error that says when to try again (nothing of it runs), and any other request is answered `429` with `Retry-After`.
 - **Outside text.** Titles, names and descriptions come from metadata providers and may contain text meant to steer an assistant. They are returned only as data fields, shortened, with control and invisible characters removed. That doesn't make them trustworthy. No tool here deletes anything, fetches a URL or reaches another user's data, so the most that text could make these tools do is add unwanted entries to your library or mark reading in it; your assistant may have other tools that can do more.
 - **Logs.** Every tool call, also a refused one, is logged (`mcp tool call`, `component: audit`) with the tool, user and key ID, and the import's ID for the import tools; never other input, titles or the key. An import started through a tool also has the origin `assistant`.
 

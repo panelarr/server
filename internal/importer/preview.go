@@ -201,12 +201,12 @@ type matcher struct {
 	s       *Service
 	v       library.Viewer
 	sources map[string]sourceInfo
-	// failures in a row to look up IDs, by site.
-	failures map[string]int
+	// timeouts in a row looking up IDs, by site.
+	timeouts map[string]int
 }
 
 func (s *Service) newMatcher(v library.Viewer) *matcher {
-	return &matcher{s: s, v: v, sources: map[string]sourceInfo{}, failures: map[string]int{}}
+	return &matcher{s: s, v: v, sources: map[string]sourceInfo{}, timeouts: map[string]int{}}
 }
 
 type matchResult struct {

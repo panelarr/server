@@ -53,13 +53,16 @@ func (s *Server) mcpCaller(next http.Handler) http.Handler {
 			writeProblem(w, r, NewProblem(http.StatusForbidden, "insufficient_scope", "the API key needs the read or write scope"))
 			return
 		}
+		// The API calls a tool makes carry the same request ID.
+		r.Header.Set(RequestIDHeader, RequestID(r.Context()))
 		if ok, wait := s.mcp.Allow(p.User.ID); !ok {
+			if s.mcp.RefuseCall(w, r, wait) {
+				return
+			}
 			w.Header().Set("Retry-After", strconv.Itoa(wait))
 			writeProblem(w, r, NewProblem(http.StatusTooManyRequests, "rate_limited", "too many calls; try again later"))
 			return
 		}
-		// The API calls a tool makes carry the same request ID.
-		r.Header.Set(RequestIDHeader, RequestID(r.Context()))
 		next.ServeHTTP(w, r)
 	})
 }

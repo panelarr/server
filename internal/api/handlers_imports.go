@@ -78,6 +78,8 @@ func importError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusConflict, "too_many_imports", "you keep "+strconv.Itoa(importer.MaxImports)+" imports already: delete one first")
 	case errors.Is(err, importer.ErrState):
 		return NewProblem(http.StatusConflict, "import_state", "only an import whose preview finished can be applied: in preview, or cancelled or failed after it")
+	case errors.Is(err, importer.ErrChanged):
+		return NewProblem(http.StatusConflict, "import_changed", "the import changed since you looked at it: read it again before applying")
 	case errors.Is(err, importer.ErrNotRunning):
 		return NewProblem(http.StatusConflict, "import_not_running", "the import isn't running")
 	case errors.Is(err, importer.ErrNoSuchItem):
@@ -137,6 +139,11 @@ func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, er
 	for _, r := range results {
 		out.Results = append(out.Results, apigen.ImportResultCount{Result: apigen.ImportResult(r.Result), Series: int(r.Series)})
 	}
+	revision, err := s.deps.Importer.Revision(ctx, imp.ID)
+	if err != nil {
+		return apigen.Import{}, err
+	}
+	out.Revision = &revision
 	if imp.State == importer.StateApplying {
 		p, err := s.deps.Importer.ApplyProgress(ctx, imp.ID)
 		if err != nil {
@@ -153,6 +160,7 @@ func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, er
 		}
 		out.Outcomes = append(out.Outcomes, apigen.ImportOutcomeCount{
 			Outcome: apigen.ImportOutcome(c.Outcome), Series: int(c.Series), ChaptersRead: int(c.ChaptersRead), Bookmarks: int(c.Bookmarks),
+			Skipped: ptr(int(c.Skipped)),
 		})
 	}
 	return out, nil
@@ -206,7 +214,11 @@ func parseImportCursor(raw string) (importer.ImportCursor, bool) {
 
 // ApplyMyImport starts applying one of the caller's imports.
 func (s *Server) ApplyMyImport(ctx context.Context, req apigen.ApplyMyImportRequestObject) (apigen.ApplyMyImportResponseObject, error) {
-	imp, err := s.deps.Importer.Apply(ctx, callerID(ctx), req.Id)
+	var revision string
+	if req.Body != nil {
+		revision = deref(req.Body.Revision)
+	}
+	imp, err := s.deps.Importer.Apply(ctx, callerID(ctx), req.Id, revision)
 	if err != nil {
 		return nil, importError(ctx, err)
 	}

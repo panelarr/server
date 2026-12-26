@@ -4916,7 +4916,18 @@ paths:
         code `import_state`; while another import of yours runs, or the
         task of this one's cancelled apply is still stopping, `409`, code
         `import_running` (try again in a moment).
+
+        Send the `revision` of the import as you showed it to apply only
+        that: when a choice, a skip or a new matching changed it since, the
+        answer is `409`, code `import_changed`, and nothing is applied. Read
+        the import and its series again. Without a body, or without
+        `revision`, the import is applied as it is now.
       x-panelarr-access: user
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImportApplyRequest"
       responses:
         "202":
           description: The import, applying.
@@ -6623,6 +6634,9 @@ components:
           description: 'How it was made: `file` (an uploaded backup or list), `api` (a list built with calls to this API) or `assistant` (a list built by an assistant through `/mcp`). Absent for imports made before the server recorded it.'
         state:
           $ref: "#/components/schemas/ImportState"
+        revision:
+          type: string
+          description: Changes whenever a series' outcome, chosen entry or result changes. Send it back to apply only what you saw.
         message:
           type: string
           description: Why it failed, when it did. Admins see the error, cleaned; others a general sentence. The server's own reasons are shown to everyone.
@@ -6648,6 +6662,13 @@ components:
             $ref: "#/components/schemas/ImportResultCount"
         waiting:
           $ref: "#/components/schemas/ImportWaiting"
+    ImportApplyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        revision:
+          type: string
+          description: The `revision` of the import you looked at.
     ImportWaiting:
       type: object
       description: |
@@ -6694,6 +6715,9 @@ components:
           type: integer
         bookmarks:
           type: integer
+        skipped:
+          type: integer
+          description: How many of these series you skipped; apply leaves them out. Counted in `series` too.
     ImportResultCount:
       type: object
       required: [result, series]

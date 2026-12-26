@@ -283,6 +283,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 		Network:        netSvc,
 		Importer:       imp,
 		SSO:            ssoProvider,
+		MCP:            cfg.MCPEnabled,
+		PublicURL:      cfg.BaseURL,
 		SecureCookies:  cfg.SecureCookies(),
 		TrustedProxies: cfg.TrustedProxies,
 		Web:            webui.Handler(webFiles),

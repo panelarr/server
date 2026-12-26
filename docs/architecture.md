@@ -7,6 +7,7 @@ cmd/panelarr/            entry point: serve, migrate, healthcheck, version
 api/openapi.yaml         the public API contract (spec-first)
 internal/api/            HTTP layer: router, middleware, problem errors, handlers
 internal/api/apigen/     code generated from the spec (do not edit)
+internal/mcp/            tools for AI assistants at /mcp (off unless configured); they call the API
 internal/auth/           sessions, API keys, password hashing, login limits
 internal/sso/            single sign-on with an OpenID Connect provider (off unless configured)
 internal/users/          accounts, grants, invites, first-run setup

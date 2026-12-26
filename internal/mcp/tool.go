@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"runtime/debug"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/panelarr/server/internal/auth"
+)
+
+// toolTimeout bounds one tool call.
+const toolTimeout = time.Minute
+
+// Tool is one MCP tool: its name, the API key scope it needs, its input
+// and output, and the REST operations it calls.
+type Tool[In, Out any] struct {
+	Name        string
+	Title       string
+	Description string
+	// Scope is auth.ScopeRead for a tool that only reads, auth.ScopeWrite
+	// for one that changes something. The API checks each operation the
+	// tool calls again.
+	Scope string
+	// Input is the input's schema, with its limits. Nil: derived from In,
+	// which has none.
+	Input *jsonschema.Schema
+	// Calls is how many API calls the input makes, counted against the
+	// call rate. Nil: one.
+	Calls func(In) int
+	Run   func(ctx context.Context, api *API, in In) (Out, error)
+}
+
+// session is one request's caller.
+type session struct {
+	server  *Server
+	request *http.Request
+	caller  *auth.Principal
+}
+
+var errInternal = errors.New("internal error")
+
+// Add registers a tool.
+func Add[In, Out any](s *Server, t Tool[In, Out]) {
+	s.tools = append(s.tools, func(srv *sdk.Server, sess *session) {
+		def := &sdk.Tool{
+			Name: t.Name, Title: t.Title, Description: t.Description,
+			Annotations: &sdk.ToolAnnotations{ReadOnlyHint: t.Scope == auth.ScopeRead},
+		}
+		if t.Input != nil {
+			def.InputSchema = t.Input
+		}
+		sdk.AddTool(srv, def, func(ctx context.Context, _ *sdk.CallToolRequest, in In) (_ *sdk.CallToolResult, out Out, err error) {
+			log := s.opts.Log
+			// The SDK runs tools outside the HTTP server's goroutine: a
+			// panic here would take the process down.
+			defer func() {
+				if v := recover(); v != nil {
+					log.ErrorContext(ctx, "panic in an MCP tool", "panic", v, "tool", t.Name, "stack", string(debug.Stack()))
+					err = errInternal
+				}
+				// Never the input: only who called what.
+				log.InfoContext(ctx, "mcp tool call", "component", "audit", "tool", t.Name, "actor", sess.caller.User.ID,
+					"api_key", sess.caller.APIKeyID, "ok", err == nil, "request_id", sess.request.Header.Get("X-Request-Id"))
+			}()
+			if !sess.caller.HasScope(t.Scope) {
+				return nil, out, fmt.Errorf("%s needs an API key with the %s scope (insufficient_scope)", t.Name, t.Scope)
+			}
+			calls := 1
+			if t.Calls != nil {
+				calls = max(t.Calls(in), 1)
+			}
+			if ok, wait := s.limits.take(sess.caller.User.ID, calls); !ok {
+				return nil, out, fmt.Errorf("too many calls: try again in %d seconds (rate_limited)", wait)
+			}
+			ctx, cancel := context.WithTimeout(ctx, toolTimeout)
+			defer cancel()
+			out, err = t.Run(ctx, &API{handler: s.opts.API, base: s.opts.BasePath, from: sess.request}, in)
+			var refused *APIError
+			if err != nil && !errors.As(err, &refused) {
+				log.ErrorContext(ctx, "mcp tool failed", "tool", t.Name, "err", err)
+				err = errInternal
+			}
+			return nil, out, err
+		})
+	})
+}
+
+// onlyServed refuses the methods this server doesn't serve.
+func onlyServed(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		if !methods[method] {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "method not found"}
+		}
+		return next(ctx, method, req)
+	}
+}

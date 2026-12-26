@@ -86,9 +86,9 @@ type catalogFixture struct {
 	coverHits *atomic.Int32
 }
 
-func newCatalogFixture(t *testing.T) catalogFixture {
+func newCatalogFixture(t *testing.T, opts ...harnessOpt) catalogFixture {
 	t.Helper()
-	h := newHarness(t)
+	h := newHarness(t, opts...)
 	admin, _ := h.setupAdmin()
 	user, _ := h.createUser(admin, "reader", nil) // ceiling: suggestive
 	fake := metatest.New(t)

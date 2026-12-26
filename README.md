@@ -52,12 +52,14 @@ Startup settings come from `PANELARR_*` environment variables or flags; everythi
 | `PANELARR_SECRET_KEY` | key file in config | encrypts stored secrets |
 | `PANELARR_META_URL` / `PANELARR_META_KEY` | (wizard) | the metadata service, if not connected in the app |
 | `PANELARR_TRUSTED_PROXIES` | private networks | reverse proxies allowed to set `X-Forwarded-For` |
+| `PANELARR_MCP_ENABLED` | `false` | the [MCP endpoint](docs/mcp.md) for AI assistants at `/mcp` |
 | `PANELARR_METRICS_ENABLED` / `PANELARR_METRICS_LISTEN` | off | Prometheus metrics, on a separate listener or behind a `metrics:read` key |
 
 ## Docs
 
 - [API](docs/api.md): the public REST API ([`api/openapi.yaml`](api/openapi.yaml))
 - [Configuration](docs/configuration.md): settings, logs, health, migrations
+- [AI assistants (MCP)](docs/mcp.md): turning on `/mcp` and connecting Claude
 - [Works and matching](docs/matching.md): one work per actual work, matched to the sources
 - [Reader API](docs/reader.md): pages, progress, settings
 - [Downloads and storage](docs/downloads.md): CBZ files in a shared library, local or S3

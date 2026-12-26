@@ -40,7 +40,9 @@ type Querier interface {
 	// A work's chapters by the keys of one attached series' chapters.
 	ChaptersBySourceKey(ctx context.Context, arg ChaptersBySourceKeyParams) ([]ChaptersBySourceKeyRow, error)
 	// Due tasks of the given kinds, best first, locked for this transaction;
-	// the caller picks the ones its limits allow and marks them running.
+	// the caller picks the ones its limits allow and marks them running. Keys
+	// at their limit are left out here: their waiting tasks, however many,
+	// must not fill the batch and hide everyone else's.
 	ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams) ([]Task, error)
 	ClearDefaultStorage(ctx context.Context) error
 	ClearHistory(ctx context.Context, userID uuid.UUID) error

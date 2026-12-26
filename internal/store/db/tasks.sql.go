@@ -102,20 +102,24 @@ func (q *Queries) CancelQueuedTask(ctx context.Context, id uuid.UUID) (Task, err
 const claimCandidates = `-- name: ClaimCandidates :many
 SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
 WHERE state = 'queued' AND run_after <= now() AND kind = ANY($1::text[])
+    AND limit_key <> ALL(coalesce($2::text[], '{}'))
 ORDER BY priority DESC, run_after, created_at
-LIMIT $2
+LIMIT $3
 FOR UPDATE SKIP LOCKED
 `
 
 type ClaimCandidatesParams struct {
-	Kinds []string
-	Lim   int32
+	Kinds    []string
+	FullKeys []string
+	Lim      int32
 }
 
 // Due tasks of the given kinds, best first, locked for this transaction;
-// the caller picks the ones its limits allow and marks them running.
+// the caller picks the ones its limits allow and marks them running. Keys
+// at their limit are left out here: their waiting tasks, however many,
+// must not fill the batch and hide everyone else's.
 func (q *Queries) ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams) ([]Task, error) {
-	rows, err := q.db.Query(ctx, claimCandidates, arg.Kinds, arg.Lim)
+	rows, err := q.db.Query(ctx, claimCandidates, arg.Kinds, arg.FullKeys, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

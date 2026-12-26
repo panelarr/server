@@ -13,9 +13,12 @@ SELECT * FROM tasks WHERE id = $1;
 
 -- name: ClaimCandidates :many
 -- Due tasks of the given kinds, best first, locked for this transaction;
--- the caller picks the ones its limits allow and marks them running.
+-- the caller picks the ones its limits allow and marks them running. Keys
+-- at their limit are left out here: their waiting tasks, however many,
+-- must not fill the batch and hide everyone else's.
 SELECT * FROM tasks
 WHERE state = 'queued' AND run_after <= now() AND kind = ANY(@kinds::text[])
+    AND limit_key <> ALL(coalesce(@full_keys::text[], '{}'))
 ORDER BY priority DESC, run_after, created_at
 LIMIT @lim
 FOR UPDATE SKIP LOCKED;

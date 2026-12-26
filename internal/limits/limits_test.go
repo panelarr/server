@@ -4,6 +4,7 @@ package limits
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
@@ -34,6 +35,20 @@ func acquire(k *Key, n int) int {
 		}
 	}
 	return got
+}
+
+func TestFull(t *testing.T) {
+	r := NewRegistry()
+	r.Set("one", Limit{Concurrency: 1})
+	r.Set("two", Limit{Concurrency: 2})
+	if got := r.Full(); got == nil || len(got) != 0 {
+		t.Fatalf("full keys %#v, want none and not nil", got)
+	}
+	acquire(r.For("one"), 1)
+	acquire(r.For("two"), 1)
+	if got := r.Full(); !slices.Equal(got, []string{"one"}) {
+		t.Fatalf("full keys %v", got)
+	}
 }
 
 func TestRate(t *testing.T) {

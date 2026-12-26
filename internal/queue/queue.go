@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -318,8 +319,13 @@ func (q *Queue) Run(ctx context.Context) error {
 	}
 }
 
-// claimBatch is how many due tasks one claim looks at.
+// claimBatch is how many due tasks one query of a claim looks at.
 const claimBatch = 50
+
+type claimed struct {
+	task db.Task
+	key  *limits.Key
+}
 
 func (q *Queue) claim(ctx context.Context) error {
 	q.mu.Lock()
@@ -334,46 +340,11 @@ func (q *Queue) claim(ctx context.Context) error {
 	if free <= 0 || len(kinds) == 0 {
 		return nil
 	}
-	type claimed struct {
-		task db.Task
-		key  *limits.Key
-	}
 	var started []claimed
 	err := q.st.InTx(ctx, func(dbq *db.Queries, _ pgx.Tx) error {
-		started = started[:0]
-		cands, err := dbq.ClaimCandidates(ctx, db.ClaimCandidatesParams{Kinds: kinds, Lim: claimBatch})
-		if err != nil {
-			return err
-		}
-		perKind := map[string]int{}
-		for _, c := range cands {
-			if len(started) >= free {
-				break
-			}
-			q.mu.Lock()
-			fits := q.byKind[c.Kind]+perKind[c.Kind] < q.kinds[c.Kind].Concurrency
-			q.mu.Unlock()
-			if !fits {
-				continue
-			}
-			var key *limits.Key
-			if c.LimitKey != "" {
-				key = q.limits.For(c.LimitKey)
-				if !key.TryAcquire() {
-					continue
-				}
-			}
-			t, err := dbq.StartTask(ctx, db.StartTaskParams{ID: c.ID, LeaseUntil: ptr(time.Now().Add(q.Lease))})
-			if err != nil {
-				if key != nil {
-					key.Release()
-				}
-				return err
-			}
-			perKind[c.Kind]++
-			started = append(started, claimed{task: t, key: key})
-		}
-		return nil
+		var err error
+		started, err = q.claimIn(ctx, dbq, kinds, free)
+		return err
 	})
 	if err != nil {
 		for _, c := range started {
@@ -387,6 +358,67 @@ func (q *Queue) claim(ctx context.Context) error {
 		q.start(c.task, c.key)
 	}
 	return nil
+}
+
+// claimIn marks up to free due tasks of kinds as running, best first. A kind
+// or key that fills up while going through a batch leaves tasks behind in it,
+// so it queries again without them until the workers are taken or nothing
+// else is due. What was full once stays out for the rest of the claim, even
+// if a slot frees meanwhile: a later task must not overtake an earlier one.
+// On an error it still returns what it started, to release their keys.
+func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int) ([]claimed, error) {
+	var started []claimed
+	perKind := map[string]int{}
+	fullKinds, fullKeys := map[string]bool{}, map[string]bool{}
+	for {
+		for _, k := range q.limits.Full() {
+			fullKeys[k] = true
+		}
+		kinds = slices.DeleteFunc(kinds, func(k string) bool { return fullKinds[k] })
+		if len(kinds) == 0 {
+			return started, nil
+		}
+		keys := slices.AppendSeq([]string{}, maps.Keys(fullKeys))
+		cands, err := dbq.ClaimCandidates(ctx, db.ClaimCandidatesParams{Kinds: kinds, FullKeys: keys, Lim: claimBatch})
+		if err != nil {
+			return started, err
+		}
+		for _, c := range cands {
+			if len(started) >= free {
+				return started, nil
+			}
+			if fullKinds[c.Kind] || fullKeys[c.LimitKey] {
+				continue
+			}
+			q.mu.Lock()
+			fits := q.byKind[c.Kind]+perKind[c.Kind] < q.kinds[c.Kind].Concurrency
+			q.mu.Unlock()
+			if !fits {
+				fullKinds[c.Kind] = true
+				continue
+			}
+			var key *limits.Key
+			if c.LimitKey != "" {
+				key = q.limits.For(c.LimitKey)
+				if !key.TryAcquire() {
+					fullKeys[c.LimitKey] = true
+					continue
+				}
+			}
+			t, err := dbq.StartTask(ctx, db.StartTaskParams{ID: c.ID, LeaseUntil: ptr(time.Now().Add(q.Lease))})
+			if err != nil {
+				if key != nil {
+					key.Release()
+				}
+				return started, err
+			}
+			perKind[c.Kind]++
+			started = append(started, claimed{task: t, key: key})
+		}
+		if len(cands) < claimBatch {
+			return started, nil
+		}
+	}
 }
 
 func (q *Queue) start(t db.Task, key *limits.Key) {

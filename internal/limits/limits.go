@@ -88,6 +88,20 @@ func (r *Registry) For(key string) *Key {
 	return k
 }
 
+// Full lists the keys that have no free concurrency slot now. It is never
+// nil.
+func (r *Registry) Full() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	full := []string{}
+	for name, k := range r.keys {
+		if len(k.sem) == cap(k.sem) {
+			full = append(full, name)
+		}
+	}
+	return full
+}
+
 // Acquire waits for a concurrency slot; Release gives it back.
 func (k *Key) Acquire(ctx context.Context) error {
 	select {

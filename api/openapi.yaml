@@ -6435,6 +6435,10 @@ components:
         name:
           type: string
           description: What you called a list.
+        origin:
+          type: string
+          enum: [file, api, assistant]
+          description: 'How it was made: `file` (an uploaded backup or list), `api` (a list built with calls to this API) or `assistant` (a list built by an assistant through `/mcp`). Absent for imports made before the server recorded it.'
         state:
           $ref: "#/components/schemas/ImportState"
         message:
@@ -6718,6 +6722,11 @@ components:
           type: string
         authors_match:
           type: boolean
+        authors:
+          type: array
+          items:
+            type: string
+          description: Names of the entry's authors and artists, at most 5. Absent when the entry has none or wasn't read, and for imports matched before the server recorded them.
     ImportRematch:
       type: object
       additionalProperties: false

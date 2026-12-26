@@ -44,7 +44,7 @@ type searchOutput struct {
 type searchResult struct {
 	Query   string        `json:"query"`
 	Entries []entryResult `json:"entries" jsonschema:"best first"`
-	Error   string        `json:"error,omitempty" jsonschema:"why this query has no results: refused, or not answered in time"`
+	Error   string        `json:"error,omitempty" jsonschema:"why this query has no results: refused, failed, or not answered in time"`
 }
 
 type entryResult struct {
@@ -103,6 +103,13 @@ func searchCatalogue(ctx context.Context, api *API, in searchInput) (searchOutpu
 		// One bad query doesn't lose the others' results.
 		case errors.As(err, &refused) && refused.Status == http.StatusBadRequest:
 			result.Error = refused.Error()
+		// A failure part way through keeps what was found, as running
+		// out of time does.
+		case errors.As(err, &refused) && len(out.Results) > 0:
+			for _, missing := range in.Queries[len(out.Results):] {
+				out.Results = append(out.Results, searchResult{Query: missing.Text, Entries: []entryResult{}, Error: refused.Error()})
+			}
+			return out, nil
 		case err != nil:
 			return searchOutput{}, err
 		}

@@ -209,7 +209,7 @@ func TestImportPreviewOutcomes(t *testing.T) {
 
 	imp := f.user.uploadImport(importBackup().File(), 202)
 	if imp.State != apigen.ImportStatePreviewing || imp.Format != apigen.ImportFormatMihonBackup || imp.Summary.Series != 8 ||
-		imp.Summary.ChaptersRead != 2 || imp.Summary.Bookmarks != 1 || imp.Progress.Total != 8 {
+		imp.Summary.ChaptersRead != 2 || imp.Summary.Bookmarks != 1 || imp.Progress.Total != 8 || deref(imp.Origin) != apigen.ImportOriginFile {
 		t.Fatalf("new import %+v", imp)
 	}
 	imp = waitImport(t, f.user, imp.Id)

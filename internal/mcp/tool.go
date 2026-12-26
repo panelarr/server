@@ -34,7 +34,8 @@ type Tool[In, Out any] struct {
 	// which has none.
 	Input *jsonschema.Schema
 	// Calls is how many API calls the input makes, counted against the
-	// call rate. Nil: one.
+	// call rate before the tool runs. Nil: each call is counted as it is
+	// made.
 	Calls func(In) int
 	Run   func(ctx context.Context, api *API, in In) (Out, error)
 }
@@ -44,7 +45,12 @@ type session struct {
 	server  *Server
 	request *http.Request
 	caller  *auth.Principal
+	// importID is the import the call was about, for the audit line.
+	importID string
 }
+
+// importRef is an input or output that names an import.
+type importRef interface{ importRef() string }
 
 var errInternal = errors.New("internal error")
 
@@ -72,20 +78,32 @@ func Add[In, Out any](s *Server, t Tool[In, Out]) {
 			if !sess.caller.HasScope(t.Scope) {
 				return nil, out, fmt.Errorf("%s needs an API key with the %s scope (insufficient_scope)", t.Name, t.Scope)
 			}
-			calls := 1
-			if t.Calls != nil {
-				calls = max(t.Calls(in), 1)
+			api := &API{handler: s.opts.API, base: s.opts.BasePath, from: sess.request, web: s.opts.PublicURL}
+			take := func(calls int) error {
+				if ok, wait := s.limits.take(sess.caller.User.ID, calls); !ok {
+					return &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Detail: fmt.Sprintf("too many calls: try again in %d seconds", wait)}
+				}
+				return nil
 			}
-			if ok, wait := s.limits.take(sess.caller.User.ID, calls); !ok {
-				return nil, out, fmt.Errorf("too many calls: try again in %d seconds (rate_limited)", wait)
+			if t.Calls == nil {
+				api.charge = func() error { return take(1) }
+			} else if err := take(max(t.Calls(in), 1)); err != nil {
+				return nil, out, err
+			}
+			// Both have passed their schema, so an ID is safe to log.
+			if r, is := any(in).(importRef); is {
+				sess.importID = r.importRef()
 			}
 			ctx, cancel := context.WithTimeout(ctx, toolTimeout)
 			defer cancel()
-			out, err = t.Run(ctx, &API{handler: s.opts.API, base: s.opts.BasePath, from: sess.request}, in)
+			out, err = t.Run(ctx, api, in)
 			var refused *APIError
 			if err != nil && !errors.As(err, &refused) {
 				log.ErrorContext(ctx, "mcp tool failed", "tool", t.Name, "err", err)
 				err = errInternal
+			}
+			if r, is := any(out).(importRef); is && err == nil {
+				sess.importID = r.importRef()
 			}
 			return nil, out, err
 		})
@@ -95,7 +113,8 @@ func Add[In, Out any](s *Server, t Tool[In, Out]) {
 // audit logs every tool call: who called which tool, and whether it
 // succeeded. It is a middleware so that it also sees the calls the SDK
 // refuses before the tool runs, for their arguments or for an unknown name.
-// Nothing the caller sent is logged: the name only if it is a tool's.
+// Nothing the caller sent is logged: the name only if it is a tool's, and
+// an import's ID only once its schema accepted it.
 func (sess *session) audit(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		res, err := next(ctx, method, req)
@@ -109,10 +128,26 @@ func (sess *session) audit(next sdk.MethodHandler) sdk.MethodHandler {
 		if r, is := res.(*sdk.CallToolResult); ok && is {
 			ok = !r.IsError
 		}
-		sess.server.opts.Log.InfoContext(ctx, "mcp tool call", "component", "audit", "tool", tool, "actor", sess.caller.User.ID,
-			"api_key", sess.caller.APIKeyID, "ok", ok, "request_id", sess.request.Header.Get("X-Request-Id"))
+		if audited, is := sess.request.Context().Value(auditedKey{}).(*bool); is {
+			*audited = true
+		}
+		sess.server.auditCall(sess.request, tool, ok, sess.importID)
 		return res, err
 	}
+}
+
+// auditCall writes the audit line of one tool call.
+func (s *Server) auditCall(r *http.Request, tool string, ok bool, importID string) {
+	caller := auth.FromContext(r.Context())
+	// The request ID is the API's own: mcpCaller sets the header to the ID
+	// the server gave the request, or took from the client, so it is also
+	// the one in the request log of the API calls the tool made.
+	attrs := []any{"component", "audit", "tool", tool, "actor", caller.User.ID,
+		"api_key", caller.APIKeyID, "ok", ok, "request_id", r.Header.Get("X-Request-Id")}
+	if importID != "" {
+		attrs = append(attrs, "import", importID)
+	}
+	s.opts.Log.InfoContext(r.Context(), "mcp tool call", attrs...)
 }
 
 // onlyServed refuses the methods this server doesn't serve.

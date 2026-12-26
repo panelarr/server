@@ -4,10 +4,15 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
 	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/panelarr/server/internal/importer"
 )
 
 // The tools say what an assistant has to know: a previewed import isn't the
@@ -72,5 +77,79 @@ func TestMCPRateLimitReadable(t *testing.T) {
 	}
 	if !readable.MatchString(msg) {
 		t.Fatalf("over the rate: %q", msg)
+	}
+
+	// The Go client takes an answer without resultType; others don't, so the
+	// raw answer is checked. 2026-07-28 requires it, older versions have none.
+	for version, want := range map[string]any{mcpVersions[0]: "complete", mcpVersions[1]: nil} {
+		params := obj{"name": "import_status", "arguments": obj{}}
+		if version == mcpVersions[0] {
+			params["_meta"] = obj{sdk.MetaKeyProtocolVersion: version, sdk.MetaKeyClientCapabilities: obj{}}
+		}
+		body := obj{"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}
+		header := bearer(key)
+		header.Set("Accept", "application/json, text/event-stream")
+		var refused obj
+		// As above: one that still got through is sent again.
+		for range 20 {
+			var answer struct{ Result obj }
+			res = anon.doWith(http.MethodPost, MCPPath, body, header)
+			if json.Unmarshal(res.body, &answer) == nil && strings.Contains(string(res.body), "rate_limited") {
+				refused = answer.Result
+				break
+			}
+		}
+		if refused == nil || refused["isError"] != true || refused["resultType"] != want {
+			t.Errorf("%s: %s", version, res.body)
+		}
+	}
+}
+
+// A repeated apply, as after a lost answer, is told that the import is being
+// applied or was applied, not that it changed.
+func TestMCPImportApplyRepeated(t *testing.T) {
+	t.Parallel()
+	f := newMCPImportFixture(t)
+	id, _ := previewedList(t, f)
+	s := f.h.mcpConnect(t, mcpVersions[0], bearer(f.user.newAPIKey("read", "write")))
+	calls := 0
+	status := func() mcpImport {
+		return mcpTool[mcpStatus](t, s, &calls, "import_status", obj{"import_id": id}).Imports[0]
+	}
+	shown := status()
+	args := obj{"import_id": id, "counts": shown.Counts, "revision": shown.Revision}
+	repeat := func() string {
+		t.Helper()
+		_, msg := callTool[mcpImport](t, s, "import_apply", args)
+		if strings.Contains(msg, "import_changed") || strings.Contains(msg, "agree") {
+			t.Fatalf("repeated: %q", msg)
+		}
+		return msg
+	}
+
+	paused := func(on bool) {
+		t.Helper()
+		if err := f.h.queue.SetPaused(importer.KindApply, on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paused(true)
+	mcpTool[mcpImport](t, s, &calls, "import_apply", args)
+	if msg := repeat(); !strings.Contains(msg, "being applied") || !strings.Contains(msg, "(import_applying)") {
+		t.Fatalf("while applying: %q", msg)
+	}
+	paused(false)
+	mcpWait(t, s, &calls, id, "applying")
+	waitQuiet(t, f.h)
+
+	before := f.libraryState(t)
+	msg := repeat()
+	for _, want := range []string{"was already applied", `"applied":1`, `"ready":1`, "(import_applied)"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("done, want %s: %q", want, msg)
+		}
+	}
+	if !maps.Equal(before, f.libraryState(t)) || status().State != "done" {
+		t.Fatal("the repeated apply changed something")
 	}
 }

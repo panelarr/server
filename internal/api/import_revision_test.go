@@ -62,6 +62,8 @@ func TestImportApplyRevision(t *testing.T) {
 	}
 	before := f.libraryState(t)
 	f.user.expectProblem(http.MethodPost, path+"/apply", obj{"revision": shown}, 409, "import_changed")
+	// An empty one is a client that lost it: not the same as none.
+	f.user.expectProblem(http.MethodPost, path+"/apply", obj{"revision": ""}, 400, CodeInvalidRequest)
 	if got := call[obj](f.user, http.MethodGet, path, nil, 200); got["state"] != "preview" {
 		t.Fatalf("after the refusal: %v", got["state"])
 	}

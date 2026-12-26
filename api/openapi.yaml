@@ -6486,7 +6486,9 @@ components:
       properties:
         revision:
           type: string
-          description: The `revision` of the import you looked at.
+          description: |
+            The `revision` of the import you looked at. Leave it out to apply
+            without a comparison; an empty one is refused.
     ImportWaiting:
       type: object
       description: |

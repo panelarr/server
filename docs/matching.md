@@ -46,7 +46,7 @@ Every attached series' chapters are kept exactly as its source lists them (the p
 
 A chapter a later check finds is **news** (the updates feed, and the library's "Recently updated" order) only when the work didn't have it. Numbered chapters are told apart by number. Chapters without one are compared by name, ignoring case, punctuation and bracketed tags (tags with a digit, such as "[Part 2]", count), and by volume and source-given number when both copies give one:
 
-- A source that moves such a chapter to a new key keeps the same chapter, with reading progress and downloads, when the old key was listed within the last 7 days. After that, a chapter of the same name is a new one.
+- A source that moves such a chapter to a new key keeps the same chapter, with reading progress and downloads, when the old key was listed within the last 7 days. After that, a chapter of the same name is a new one. When several of one name move, each keeps its own chapter if its upload date is unchanged and no other shares it. The rest are a guess by place in the list, counted from the older end, because new chapters usually appear at the newer one: the source protocol asks for newest first, and a list whose numbered chapters go up from top to bottom is read as oldest first. The guess is wrong for a new special listed at the older end while others move, and can be when one was withdrawn or left out of a listing shortly before.
 - Another source's copy of one is listed as its own chapter but isn't news while the first source lists a chapter of that name, or did within the last 7 days. A source listing more chapters of a name than any other has found a new one.
 
 Each chapter shows one chosen copy and why:

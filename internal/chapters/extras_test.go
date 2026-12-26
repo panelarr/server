@@ -68,7 +68,7 @@ func TestMovedAndKnownExtras(t *testing.T) {
 
 // movedOne is movedExtras for a single new copy.
 func movedOne(known []extraCopy, v Variant, current map[uuid.UUID]bool, now time.Time) (uuid.UUID, bool) {
-	id, ok := movedExtras(known, []Variant{v}, current, now)[v.ID]
+	id, ok := movedExtras(known, []Variant{v}, nil, current, now)[v.ID]
 	return id, ok
 }
 
@@ -116,7 +116,9 @@ func TestMovedExtraOnlyRecently(t *testing.T) {
 }
 
 // Copies of one name that move together keep their own chapters: by upload
-// date, or else by their place in the list.
+// date, or else by their place in the list, counted from its older end. A
+// single copy without a date therefore takes the lower chapter of two: the
+// upper place is where a new chapter appears.
 func TestMovedExtraPairs(t *testing.T) {
 	t.Parallel()
 	series, a, b, now := uuid.New(), uuid.New(), uuid.New(), time.Now()
@@ -131,7 +133,39 @@ func TestMovedExtraPairs(t *testing.T) {
 		t.Error("not paired by upload date")
 	}
 	v.UploadedAt = nil
-	if id, _ := movedOne(known, v, map[uuid.UUID]bool{}, now); id != a {
-		t.Error("not paired by list order")
+	if id, _ := movedOne(known, v, map[uuid.UUID]bool{}, now); id != b {
+		t.Error("not paired from the bottom of the list")
+	}
+	if id := movedExtras(known, []Variant{v}, map[uuid.UUID]bool{series: true}, map[uuid.UUID]bool{}, now)[v.ID]; id != a {
+		t.Error("an oldest-first list isn't paired from its top")
+	}
+}
+
+// A list is oldest first only when its numbered chapters say so.
+func TestOldestFirstSeries(t *testing.T) {
+	t.Parallel()
+	series := uuid.New()
+	for _, c := range []struct {
+		names  []string
+		oldest bool
+	}{
+		{[]string{"Chapter 1", "Extra", "Chapter 2", "Chapter 3"}, true},
+		{[]string{"Chapter 3", "Extra", "Chapter 2", "Chapter 1"}, false},
+		// Numbers that start again in each volume.
+		{[]string{"Chapter 1", "Chapter 2", "Chapter 3", "Chapter 1", "Chapter 2"}, true},
+		{[]string{"Chapter 2", "Chapter 1", "Chapter 3", "Chapter 2", "Chapter 1"}, false},
+		// No sign: as sources are asked to list.
+		{[]string{"Extra", "Chapter 1", "Extra"}, false},
+		{[]string{"Chapter 1", "Chapter 1"}, false},
+		{nil, false},
+	} {
+		// Given out of order: the position is what counts.
+		var vs []Variant
+		for i, name := range c.names {
+			vs = append([]Variant{{SeriesID: series, Name: name, Position: int32(i)}}, vs...) //nolint:gosec // small
+		}
+		if got := oldestFirstSeries(vs)[series]; got != c.oldest {
+			t.Errorf("%q: oldest first %v", c.names, got)
+		}
 	}
 }

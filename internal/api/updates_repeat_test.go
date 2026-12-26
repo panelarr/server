@@ -377,3 +377,57 @@ func TestUpdatesSpecialRemovedLongAgo(t *testing.T) {
 		t.Fatal("the other source's notice took over the old one")
 	}
 }
+
+// A new special listed above ones that change key in the same check, without
+// upload dates to tell them apart, takes neither one's chapter.
+func TestUpdatesNewSpecialAboveMovedOnesWithoutDates(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	f.list(f.en, "/series/1/extra-a", "Extra", 0)
+	f.list(f.en, "/series/1/extra-b", "Extra", 0)
+	f.refresh()
+	a, b := f.chapterOf(t, "/series/1/extra-a"), f.chapterOf(t, "/series/1/extra-b")
+	f.read(t, a)
+	s := f.state(t)
+
+	f.en.Chapters[0].Chapter.Key = "/series/1/extra-b-moved"
+	f.en.Chapters[1].Chapter.Key = "/series/1/extra-a-moved"
+	f.list(f.en, "/series/1/extra-z", "Extra", 0)
+	f.refresh()
+	after := f.news(t, "a third extra", s)
+	if got := f.chapterOf(t, "/series/1/extra-a-moved"); got != a {
+		t.Fatalf("the moved extra A is chapter %v, was %v", got, a)
+	}
+	if got := f.chapterOf(t, "/series/1/extra-b-moved"); got != b {
+		t.Fatalf("the moved extra B is chapter %v, was %v", got, b)
+	}
+	if got := f.chapterOf(t, "/series/1/extra-z"); got == a || got == b || after.feed[0].ChapterId != got {
+		t.Fatalf("the new extra is chapter %v, news is %v", got, after.feed[0].ChapterId)
+	}
+}
+
+// Two specials don't swap chapters when a source lists only one of them for a
+// check and then both under new keys.
+func TestUpdatesSpecialsBackAfterAShortListing(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	f.list(f.en, "/series/1/extra-b", "Extra", 0)
+	f.list(f.en, "/series/1/extra-a", "Extra", 0)
+	f.refresh()
+	a, b := f.chapterOf(t, "/series/1/extra-a"), f.chapterOf(t, "/series/1/extra-b")
+	f.read(t, a)
+
+	upper := f.en.Chapters[0]
+	f.en.Chapters = f.en.Chapters[1:]
+	f.refresh()
+	f.en.Chapters[0].Chapter.Key = "/series/1/extra-b-moved"
+	upper.Chapter.Key = "/series/1/extra-a-moved"
+	f.en.Chapters = append([]*plugintest.Chapter{upper}, f.en.Chapters...)
+	f.refresh()
+	if got := f.chapterOf(t, "/series/1/extra-a-moved"); got != a {
+		t.Fatalf("extra A is chapter %v, was %v", got, a)
+	}
+	if got := f.chapterOf(t, "/series/1/extra-b-moved"); got != b {
+		t.Fatalf("extra B is chapter %v, was %v", got, b)
+	}
+}

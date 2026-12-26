@@ -342,7 +342,7 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 			}
 		}
 		now := time.Now()
-		moves := movedExtras(known, unseen, current, now)
+		moves := movedExtras(known, unseen, oldestFirstSeries(vs), current, now)
 		kept := map[uuid.UUID]bool{}
 		for _, g := range groups {
 			var cur db.Chapter

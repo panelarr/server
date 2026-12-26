@@ -1,7 +1,7 @@
 # Joining two works that became one
 
 The metadata service merges catalogue entries that are the same title. When both had a work here, a user has the series
-twice, with their reading split. The server then joins the two works. Reading is personal and files can't be downloaded
+twice, with their reading split. The server can then join the two works, **once an admin says so**. Reading is personal and files can't be downloaded
 again when a source is gone, so where a rule had to choose, it keeps more rather than less, and leaves both works alone
 when joining could mix up two different series.
 
@@ -24,6 +24,8 @@ refreshed first takes the entry and stays. Three works are joined one after the 
 | `reader_settings` | `work:<id>`, no foreign key | Moved; the one changed last when both have one |
 | `tasks` | IDs in payload and dedupe key, no foreign key | Pointed at the staying work, chapter or series; one that is queued there already is cancelled |
 
+"Continue" kept from an earlier join, and old IDs from one, follow as well.
+
 Categories, tracking, requests and covers chosen by hand don't exist yet. Saved library views and the updates feed store no
 work. A test lists the foreign keys of the database and fails when one is added that joining doesn't handle.
 
@@ -40,7 +42,7 @@ work. A test lists the foreign keys of the database and fails when one is added 
 | Hidden history | Hidden on either side stays hidden, so up to that moment the other side's reading leaves the History view as well (read marks stay) |
 | Reading nobody follows | Moves like any other, so adding the entry again finds it |
 | Imported reading that waits | Goes along: what lists mark ("read up to N"), what they marked already and a backup's deadline. It is looked at again after the join |
-| Chapter seen by an update check | The earlier date, so nothing leaves the updates feed |
+| New chapters | A chapter either side had is never announced as new: no update, no notification, no "new" badge for someone who didn't have it before, and no download. An update somebody already had stays in their feed. "Download new chapters" counts for chapters found after the join |
 
 **Sources.** Attached series, their priority and their chapters move. The same series on both sides is one series: a choice by
 hand or a priority on either side is kept, the staying work's when both have one. A series rejected by hand stays rejected.
@@ -52,38 +54,42 @@ file is read and the other stays as a spare: it is still known, so nothing takes
 it takes over when the first is deleted. The IDs written inside files keep resolving.
 
 **What can be lost:** a chapter marked unread on one side is read when the other side has it read; the earlier of two dates
-of one chapter; the "new" badge of chapters found before the user last looked at either; a bookmark's later date. The record
+of one chapter; the "new" badge of a chapter the other work had already, or that was found before the user last looked at either (it can also take updates older than that out of the feed); a bookmark's later date. The record
 below keeps the old values.
 
-## When it isn't done by itself
+## When a pair needs a closer look
 
-Both works stay, usable as before, and the pair is listed for admins with the reason:
+These pairs aren't safe to join along with the others. Both works stay, usable as before, with the reason:
 
 - **Two different series of the same source are attached.** The source says these are two series (seasons, a remake),
   so chapter 5 of one may not be chapter 5 of the other.
 - **A person rejected the series that the other work has attached.**
-- **A follower would no longer see the work**, because it is attached only to sources they may not use.
+- **A follower would no longer see the work**, because it is attached only to sources they may not use, or because the
+  staying entry's content rating is above what they may see. (When the rating of a single work rises, it leaves the
+  library of those who may not see it and their reading is kept. A join never causes that by itself.)
 
 An admin can join such a pair anyway (a series attached by hand then wins over an automatic one, then the staying work's; the
-other stays as a candidate) or keep it apart. These should be rare, as entries merged for being the same usually
-match the same series, but it depends on the library: a dry run of the job counts them without changing anything.
+other stays as a candidate) or keep it apart.
 
-## When
+## How it runs
 
-- After an admin confirms a duplicate here, and hourly by the job `works.join`, which asks the metadata service for the
-  entry of **every** work, followed or not. Works already in conflict are found by its first run.
-- One pair per task, one at a time, behind everything people ask for. One pair is **one transaction**: after an
-  interruption it is either not joined or fully joined. What follows (rebuilding the chapters, placing waiting reading)
-  is recorded as open and done again after a restart.
-- It waits while a download, chapter check, matching, import or move of files of either work runs, and gives way to a
-  reader instead of making them wait for longer than half a second.
+- One pair at a time, each in **one transaction**: after an interruption it is either not joined or fully joined. What
+  follows (rebuilding the chapters, placing waiting reading) is recorded as open and done again after a restart.
+- A join is refused while a download, chapter check, matching, import or move of files of either work runs, and when
+  somebody holds one of its rows for longer than a quarter of a second. It changes nothing then and is tried again later.
+- Somebody reading one of the two works waits until its join ends; everyone else isn't held up. Measured with 5,000
+  works of 100 chapters and two readers: 500 joins took 4 minutes, half a second each (1.2 at most). Reading the same works
+  meanwhile took 0.03 seconds in the middle and 0.7 at most. `PANELARR_MANY_JOINS=1 go test -run TestManyJoins
+  ./internal/joins` measures it again.
+
+**Not there yet:** finding the pairs, listing them for admins and the setting to join safe ones automatically (off unless
+an admin turns it on). Until then the server keeps both works and logs the conflict.
 
 ## What people see
 
 - One series in the library, with everything. Open pages get a `work.joined` event with both IDs.
 - **The old address keeps working**: old work and chapter IDs answer with the staying work and chapter, in links, open reader
-  tabs and progress sent by them, for good.
-- Admins see what was joined, when, and what waits for a decision.
+  tabs and progress sent by them, for good. An old series ID (used only on the page that fixes matches) doesn't.
 - **It can't be undone** with a button, as the metadata service can't undo its merge either. `work_joins` records both works,
-  their entries, and every row that was combined or replaced as it was before, so a person can restore it by hand. Those
-  rows are deleted with their user.
+  their entries, and every row that was combined or replaced as it was before, so whoever runs the server can restore it by
+  hand. It holds what people read, so no API returns it and nothing of it is logged. A user's rows are deleted with the user.

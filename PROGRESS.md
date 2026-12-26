@@ -44,6 +44,13 @@ Everything an admin does in mihon-source's or meta's own admin can be done from 
 - [x] **S3. Plugin jobs:** the shared jobs view for plugins with the `jobs` capability (`PluginJob*`, the server's job shapes with the plugin's own run IDs); run now on behalf of the admin, cancel.
 - [x] **S4. Package origins and details:** origins (stores) with their state and refresh now, package details (signing fingerprint, API version, checksum, origin) and reload, the per-source health check switch (`health_checks` capability).
 
+## Joining works that became one
+
+When the metadata service merges two entries that each have a work, the two works can be joined. See [docs/joining.md](docs/joining.md).
+
+- [x] **J1. The join:** everything of one work goes to the other in one transaction, for every user: library entries, reading, bookmarks, sources, chapters, downloads (files stay where they are), waiting tasks and imports; old work, chapter and copy IDs keep working; pairs that could be two series, or that a follower would lose sight of, are held back.
+- [ ] **J2. Finding pairs:** right after a merge and spread over the day, a list for admins, joining one or all safe ones, and a setting to do it automatically (off by default).
+
 ## Saved library views
 
 Each user keeps named views of their own library (filters, sort, display). The server stores them; the web app still filters the whole library in the browser.

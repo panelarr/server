@@ -98,7 +98,27 @@ CREATE INDEX chapter_files_chapter_idx ON chapter_files (chapter_id);
 -- A work's import items: for joins, and for deleting a work.
 CREATE INDEX import_items_work_idx ON import_items (work_id);
 
+-- Without these, finding a work's chapters, deleting a copy or a chapter, and
+-- finding a work's readers each read a whole table: with 5,000 works, seconds
+-- for one join.
+CREATE INDEX chapters_work_idx ON chapters (work_id);
+CREATE INDEX chapters_preferred_variant_idx ON chapters (preferred_variant_id) WHERE preferred_variant_id IS NOT NULL;
+CREATE INDEX chapters_pinned_variant_idx ON chapters (pinned_variant_id) WHERE pinned_variant_id IS NOT NULL;
+CREATE INDEX chapter_files_from_variant_idx ON chapter_files (from_variant_id) WHERE from_variant_id IS NOT NULL;
+CREATE INDEX progress_chapter_idx ON progress (chapter_id);
+CREATE INDEX progress_work_idx ON progress (work_id);
+CREATE INDEX bookmarks_chapter_idx ON bookmarks (chapter_id);
+CREATE INDEX bookmarks_work_idx ON bookmarks (work_id);
+
 -- +goose Down
+DROP INDEX bookmarks_work_idx;
+DROP INDEX bookmarks_chapter_idx;
+DROP INDEX progress_work_idx;
+DROP INDEX progress_chapter_idx;
+DROP INDEX chapter_files_from_variant_idx;
+DROP INDEX chapters_pinned_variant_idx;
+DROP INDEX chapters_preferred_variant_idx;
+DROP INDEX chapters_work_idx;
 -- Joined works stay joined; their old IDs stop resolving, and "Continue"
 -- opens after the chapter read last. Spare files stay on disk but are no
 -- longer known.

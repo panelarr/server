@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/reader"
+	"github.com/panelarr/server/internal/secret"
 )
 
 // TestManyJoins measures 500 joins, and what somebody reading meanwhile
@@ -59,7 +62,9 @@ func TestManyJoins(t *testing.T) {
 	kept, joined, others := works("k"), works("j"), works("o")
 
 	// Somebody reads: half the time in works that are being joined.
-	rd := reader.NewService(f.st, nil, nil, f.chs, nil, events.NewHub(), nil)
+	hub := events.NewHub()
+	host := plugins.NewHost(f.st, secret.NewBox("", filepath.Join(t.TempDir(), "secret.key")), plugins.RemoteDialer, nil)
+	rd := reader.NewService(f.st, nil, library.NewService(f.st, nil, host, f.q, nil, hub, nil), f.chs, nil, hub, nil)
 	u, err := f.st.GetUser(ctx, f.A)
 	if err != nil {
 		t.Fatal(err)

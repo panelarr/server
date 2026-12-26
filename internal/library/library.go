@@ -496,8 +496,8 @@ func EvidenceOf(se db.SourceSeries) Evidence {
 // rating, …) of up to limit followed works from the metadata service,
 // least recently refreshed first. When the service merged an entry into
 // another, the work follows the new entry, unless another work already
-// has it: then both stay and the conflict is logged (merging works comes
-// later).
+// has it: then both stay and the conflict is logged (package joins can join
+// them).
 func (s *Service) RefreshFromMeta(ctx context.Context, limit int) (updated, conflicts int, err error) {
 	works, err := s.st.FollowedWorksBySync(ctx, int32(limit)) //nolint:gosec // bounded
 	if err != nil {

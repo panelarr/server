@@ -86,8 +86,50 @@ other stays as a candidate) or keep it apart.
   meanwhile took 0.03 seconds in the middle and 0.7 at most. `PANELARR_MANY_JOINS=1 go test -run TestManyJoins
   ./internal/joins` measures it again.
 
-**Not there yet:** finding the pairs, listing them for admins and the setting to join safe ones automatically (off unless
-an admin turns it on). Until then the server keeps both works and logs the conflict.
+## Finding pairs
+
+The server finds pairs and **only records them**. Nothing is joined until an admin asks for it, or turns joining
+automatically on.
+
+A work whose entry was merged into one that no other work has simply takes that entry. When another work has it, the two
+are a pair. The metadata service has no list of its merges, so each work is asked about by its entry:
+
+- at once, for the two entries of a duplicate that an admin confirms on this server;
+- for every work, followed or not, in a pass that goes round all of them in a day (job "Find works that became one", a
+  step every 10 minutes; running it by hand with a limit looks at more at once);
+- along the way, when followed works are refreshed from the catalogue.
+
+After an update of the server, merges from before it are listed as the first pass reaches them.
+
+## Deciding
+
+Admins see the pairs under `/api/v1/system/joins`: what each side has as numbers (followers, chapters, files, attached
+sources), never who, and why a pair is left apart.
+
+- **Join one**, or **join all safe ones**. Joining is a task with progress. Each pair is looked at again when its turn
+  comes, inside its transaction.
+- A pair is named with the **revision** the admin saw. When the works, their entries, their series or the reasons have
+  changed since, it isn't joined: the list is read again. Chapters and files arriving don't count.
+- **Join a held pair anyway**, or **keep a pair apart**: that is remembered however often the pair is found, and can be
+  taken back.
+- **Join automatically** is a setting, **off by default**, also after an update. While on, safe pairs are joined one at
+  a time, behind what people ask for. Held ones and ones that failed wait for an admin. Turning it off stops what hasn't
+  started.
+
+**Joining can't be undone with a button. Back up the database before the first time**, and before turning the setting
+on.
+
+### Load
+
+A step of the pass makes one call to the metadata service per work it looks at, one after the other: a 144th of the
+works. It takes no queue slot, so matching and imports go on as before. Measured with 5,000 works against a stand-in for
+the metadata service (so without its own answer time or a network), on a machine busy with other work: a step (35
+works) took under 0.2 seconds, a whole pass of 5,000 calls 9 to 14 seconds, listing 50 pairs 0.2 to 0.4 seconds (200
+pairs: up to 1.3), and joining 500 pairs, their works with 100 chapters each, 55 seconds.
+`PANELARR_MANY_WORKS=1 go test -run TestManyWorks ./internal/joins` measures it again.
+
+A batch call would help the metadata service's side: "which of these entry IDs were merged, and into what", or a list
+of merges since a point in time. With either, the pass would take one call instead of one per work.
 
 ## What people see
 

@@ -20,6 +20,7 @@ import (
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/db"
 	"github.com/panelarr/server/internal/users"
@@ -55,6 +56,10 @@ var (
 	ErrGone = errors.New("joins: the pair doesn't exist any more")
 	// ErrApart: an admin wants to keep the two works.
 	ErrApart = errors.New("joins: the works are kept apart")
+	// ErrChanged: the pair isn't as it was when it was listed.
+	ErrChanged = errors.New("joins: the pair has changed")
+	// ErrJoined: the two works are one already.
+	ErrJoined = errors.New("joins: the works are joined already")
 )
 
 // HeldError is a pair that needs an admin's word.
@@ -85,6 +90,8 @@ type Service struct {
 	hub         *events.Hub
 	log         *slog.Logger
 	hideUnknown func(ctx context.Context) bool
+	catalog     Catalog
+	queue       *queue.Queue
 	// step, when set, runs before each step of a join; an error ends it
 	// there (tests only).
 	step func(name string) error
@@ -114,8 +121,15 @@ const lockTimeout = "250ms"
 // Check looks at a pair without changing the works and records why it needs an
 // admin's word (nothing when it is safe).
 func (s *Service) Check(ctx context.Context, id uuid.UUID) ([]string, error) {
+	reasons, _, err := s.look(ctx, id)
+	return reasons, err
+}
+
+// look is Check, with the revision of the pair as it is now.
+func (s *Service) look(ctx context.Context, id uuid.UUID) ([]string, string, error) {
 	hide := s.hideUnknown(ctx)
 	var reasons []string
+	var revision string
 	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		pair, err := q.GetJoin(ctx, id)
 		if err != nil {
@@ -131,18 +145,26 @@ func (s *Service) Check(ctx context.Context, id uuid.UUID) ([]string, error) {
 		if reasons, err = p.reasons(ctx, q, hide); err != nil {
 			return err
 		}
+		revision = p.revision(reasons)
 		return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons})
 	})
-	return reasons, err
+	return reasons, revision, err
 }
 
 // Join joins a pair in one transaction: afterwards it is joined completely or
 // not at all. force joins it in spite of the reasons against it. ErrBusy asks
 // to try again later.
 func (s *Service) Join(ctx context.Context, id uuid.UUID, force bool) error {
+	return s.join(ctx, id, force, "")
+}
+
+// join is Join for somebody who saw the pair at revision: when it has changed
+// since, it is left alone (ErrChanged). An empty revision takes it as it is.
+func (s *Service) join(ctx context.Context, id uuid.UUID, force bool, revision string) error {
 	hide := s.hideUnknown(ctx)
 	var done db.WorkJoin
 	var held *HeldError
+	changed := false
 	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		if err := q.SetLockTimeout(ctx, lockTimeout); err != nil {
 			return err
@@ -165,6 +187,10 @@ func (s *Service) Join(ctx context.Context, id uuid.UUID, force bool) error {
 		if err != nil {
 			return err
 		}
+		if revision != "" && p.revision(reasons) != revision {
+			changed = true
+			return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons})
+		}
 		if len(reasons) > 0 && !force {
 			held = &HeldError{Reasons: reasons}
 			return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons})
@@ -181,6 +207,9 @@ func (s *Service) Join(ctx context.Context, id uuid.UUID, force bool) error {
 	})
 	if err != nil {
 		return busy(err)
+	}
+	if changed {
+		return ErrChanged
 	}
 	if held != nil {
 		return held

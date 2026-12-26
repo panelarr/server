@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
 
@@ -121,6 +122,8 @@ func (s *Server) GetMetaDuplicate(ctx context.Context, req apigen.GetMetaDuplica
 	return apigen.GetMetaDuplicate200JSONResponse(toDuplicatePair(p)), nil
 }
 
+const confirmedLookTimeout = 10 * time.Second
+
 // ConfirmMetaDuplicate merges a pair.
 func (s *Server) ConfirmMetaDuplicate(ctx context.Context, req apigen.ConfirmMetaDuplicateRequestObject) (apigen.ConfirmMetaDuplicateResponseObject, error) {
 	keep, note := "", ""
@@ -135,6 +138,13 @@ func (s *Server) ConfirmMetaDuplicate(ctx context.Context, req apigen.ConfirmMet
 		return nil, metaReviewError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "duplicate entries merged", "component", "audit", "pair", req.PairId, "entry", entry)
+	// List the works of the two at once. The merge is done whatever happens
+	// here, and the daily pass finds what this misses.
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), confirmedLookTimeout)
+	defer cancel()
+	if err := s.deps.Joins.Confirmed(lctx, p.GetEntryA().GetId(), p.GetEntryB().GetId()); err != nil {
+		s.deps.Log.WarnContext(ctx, "look for works of merged entries", "pair", req.PairId, "err", err)
+	}
 	return apigen.ConfirmMetaDuplicate200JSONResponse{Pair: toDuplicatePair(p), EntryId: entry}, nil
 }
 

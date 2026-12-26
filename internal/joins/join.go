@@ -4,10 +4,13 @@ package joins
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -161,6 +164,23 @@ func load(ctx context.Context, q *db.Queries, pair db.WorkJoin, lock bool) (*pla
 	}
 	p.points, err = q.JoinContinuePoints(ctx, ids)
 	return p, err
+}
+
+// revision names what an admin decides about: the two works and their entries,
+// the series each has and the reasons against joining. Counts that grow by
+// themselves (chapters, files) are left out, or nothing could ever be joined.
+func (p *plan) revision(reasons []string) string {
+	parts := []string{p.kept.ID.String(), p.joined.ID.String(), p.kept.MetaEntryID, p.joined.MetaEntryID}
+	var series []string
+	for _, se := range p.series {
+		if se.State == library.StateAttached {
+			series = append(series, se.WorkID.String()+" "+se.SourceID+" "+se.Key)
+		}
+	}
+	slices.Sort(series)
+	parts = append(append(parts, series...), reasons...)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:12])
 }
 
 // current checks that the works still have the entries the pair was found

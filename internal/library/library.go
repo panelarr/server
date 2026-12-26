@@ -75,6 +75,8 @@ type Service struct {
 	log    *slog.Logger
 	now    func() time.Time
 	hooks  ChapterHooks
+	// onMerged is told about works that are one with another work.
+	onMerged func(ctx context.Context, w db.Work, entry string) error
 }
 
 // ChapterHooks lets the chapters service follow a work's series.
@@ -496,8 +498,8 @@ func EvidenceOf(se db.SourceSeries) Evidence {
 // rating, …) of up to limit followed works from the metadata service,
 // least recently refreshed first. When the service merged an entry into
 // another, the work follows the new entry, unless another work already
-// has it: then both stay and the conflict is logged (package joins can join
-// them).
+// has it: then both stay and the pair is recorded (see OnMerged), for an
+// admin to join.
 func (s *Service) RefreshFromMeta(ctx context.Context, limit int) (updated, conflicts int, err error) {
 	works, err := s.st.FollowedWorksBySync(ctx, int32(limit)) //nolint:gosec // bounded
 	if err != nil {
@@ -512,24 +514,77 @@ func (s *Service) RefreshFromMeta(ctx context.Context, limit int) (updated, conf
 			}
 			return updated, conflicts, err
 		}
-		p := workParams(e)
-		up := db.UpdateWorkDisplayParams{
-			ID: w.ID, MetaEntryID: p.MetaEntryID, Title: p.Title, SortTitle: p.SortTitle, Type: p.Type, Status: p.Status,
-			ContentRating: p.ContentRating, Year: p.Year, OriginalLanguage: p.OriginalLanguage, CoverUrl: p.CoverUrl,
-		}
-		_, err = s.st.UpdateWorkDisplay(ctx, up)
-		if isUniqueViolation(err) {
-			conflicts++
-			s.log.WarnContext(ctx, "work's entry was merged into another work's entry", "work", w.ID, "entry", w.MetaEntryID, "merged_into", p.MetaEntryID)
-			up.MetaEntryID = w.MetaEntryID
-			_, err = s.st.UpdateWorkDisplay(ctx, up)
-		}
+		move, err := s.follow(ctx, w, e)
 		if err != nil {
 			return updated, conflicts, err
+		}
+		if move.Taken {
+			conflicts++
+			s.log.WarnContext(ctx, "work's entry was merged into another work's entry", "work", w.ID, "entry", w.MetaEntryID, "merged_into", move.Entry)
+			if s.onMerged != nil {
+				if err := s.onMerged(ctx, w, move.Entry); err != nil {
+					return updated, conflicts, err
+				}
+			}
 		}
 		updated++
 	}
 	return updated, conflicts, nil
+}
+
+// OnMerged sets what is told about a work whose entry was merged into another
+// work's. Call before use.
+func (s *Service) OnMerged(f func(ctx context.Context, w db.Work, entry string) error) {
+	s.onMerged = f
+}
+
+// EntryMove is what became of a work's catalogue entry.
+type EntryMove struct {
+	// Entry is the entry the work's one stands for now.
+	Entry string
+	// Taken: another work has that entry, so the two are one.
+	Taken bool
+	// Gone: the catalogue doesn't have the entry any more.
+	Gone bool
+}
+
+// CheckEntry asks the catalogue about a work's entry. A work whose entry was
+// merged into one no work has takes that one.
+func (s *Service) CheckEntry(ctx context.Context, w db.Work) (EntryMove, error) {
+	e, err := s.meta.GetEntry(ctx, w.MetaEntryID, "", adminViewer.meta())
+	if errors.Is(err, meta.ErrNotFound) {
+		return EntryMove{Entry: w.MetaEntryID, Gone: true}, nil
+	}
+	if err != nil {
+		return EntryMove{}, err
+	}
+	if e.GetId() == w.MetaEntryID {
+		return EntryMove{Entry: w.MetaEntryID}, nil
+	}
+	return s.follow(ctx, w, e)
+}
+
+// follow stores the display fields of e, the work's entry as it is now.
+func (s *Service) follow(ctx context.Context, w db.Work, e *metav1.Entry) (EntryMove, error) {
+	p := workParams(e)
+	up := db.UpdateWorkDisplayParams{
+		ID: w.ID, MetaEntryID: p.MetaEntryID, Title: p.Title, SortTitle: p.SortTitle, Type: p.Type, Status: p.Status,
+		ContentRating: p.ContentRating, Year: p.Year, OriginalLanguage: p.OriginalLanguage, CoverUrl: p.CoverUrl,
+	}
+	move := EntryMove{Entry: p.MetaEntryID}
+	_, err := s.st.UpdateWorkDisplay(ctx, up)
+	if isUniqueViolation(err) {
+		move.Taken = true
+		up.MetaEntryID = w.MetaEntryID
+		_, err = s.st.UpdateWorkDisplay(ctx, up)
+	}
+	if err != nil {
+		return EntryMove{}, err
+	}
+	if !move.Taken && move.Entry != w.MetaEntryID {
+		err = s.st.RenameJoinEntry(ctx, db.RenameJoinEntryParams{WorkID: w.ID, EntryID: move.Entry})
+	}
+	return move, err
 }
 
 func isUniqueViolation(err error) bool {

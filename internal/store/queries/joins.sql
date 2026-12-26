@@ -413,7 +413,9 @@ SELECT * FROM work_joins WHERE id = $1 FOR UPDATE;
 SELECT * FROM work_joins WHERE id = $1;
 
 -- name: SetJoinReasons :exec
-UPDATE work_joins SET reasons = @reasons, checked_at = now() WHERE id = @id AND state <> 'joined';
+-- Listing looks at pairs again, mostly to find nothing new: then nothing is
+-- written.
+UPDATE work_joins SET reasons = @reasons, checked_at = now() WHERE id = @id AND state <> 'joined' AND reasons <> @reasons;
 
 -- name: FinishJoin :exec
 UPDATE work_joins SET state = 'joined', reasons = @reasons, forced = @forced, joined_at = now() WHERE id = @id;
@@ -435,3 +437,115 @@ SELECT * FROM work_joins WHERE state = 'joined' AND settled_at IS NULL ORDER BY 
 
 -- name: SettleJoin :exec
 UPDATE work_joins SET settled_at = now() WHERE id = $1;
+
+-- Finding pairs and asking for joins. A pair is "current" while both works
+-- are there with the entries it was found with. An "asked" pair whose task
+-- has ended counts as found.
+
+-- name: CountWorks :one
+SELECT count(*) FROM works;
+
+-- name: WorksAfter :many
+SELECT * FROM works WHERE id > @after ORDER BY id LIMIT @lim;
+
+-- name: WorkOfEntry :one
+SELECT * FROM works WHERE meta_entry_id = $1;
+
+-- name: KeptApartReversed :one
+SELECT EXISTS (SELECT 1 FROM work_joins WHERE kept_work_id = @kept AND joined_work_id = @joined AND state = 'apart');
+
+-- name: DropResolvedJoin :exec
+-- The work's entry isn't another work's any more.
+DELETE FROM work_joins WHERE joined_work_id = $1 AND state NOT IN ('joined', 'apart');
+
+-- name: RenameJoinEntry :exec
+-- A work that stays has moved on to a newer entry, so what was merged into
+-- the old one is merged into this one.
+UPDATE work_joins SET kept_entry_id = @entry_id WHERE kept_work_id = @work_id AND state <> 'joined';
+
+-- name: ListJoins :many
+SELECT sqlc.embed(j),
+       (CASE WHEN j.state = 'asked' AND t.id IS NULL THEN 'found' ELSE j.state END)::text AS effective,
+       coalesce(k.title, j.kept_title) AS kept_now,
+       coalesce(o.title, j.joined_title) AS joined_now,
+       coalesce(j.joined_at, j.found_at)::timestamptz AS sorted_at
+FROM work_joins j
+LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
+LEFT JOIN works k ON k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id
+LEFT JOIN works o ON o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id
+WHERE (j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL))
+  AND CASE @filter::text
+        WHEN 'joined' THEN j.state = 'joined'
+        WHEN 'apart' THEN j.state = 'apart'
+        WHEN 'queued' THEN j.state = 'asked' AND t.id IS NOT NULL
+        WHEN 'safe' THEN (j.state = 'found' OR j.state = 'asked' AND t.id IS NULL) AND j.reasons = '{}'
+        WHEN 'held' THEN (j.state = 'found' OR j.state = 'asked' AND t.id IS NULL) AND j.reasons <> '{}'
+        ELSE j.state IN ('found', 'asked')
+      END
+  AND (sqlc.narg('before_at')::timestamptz IS NULL
+       OR (coalesce(j.joined_at, j.found_at), j.id) < (sqlc.narg('before_at')::timestamptz, sqlc.narg('before_id')::uuid))
+ORDER BY coalesce(j.joined_at, j.found_at) DESC, j.id DESC
+LIMIT @lim;
+
+-- name: CountJoins :one
+SELECT count(*) FILTER (WHERE (j.state = 'found' OR j.state = 'asked' AND t.id IS NULL) AND j.reasons = '{}') AS safe,
+       count(*) FILTER (WHERE (j.state = 'found' OR j.state = 'asked' AND t.id IS NULL) AND j.reasons <> '{}') AS held,
+       count(*) FILTER (WHERE j.state = 'asked' AND t.id IS NOT NULL) AS queued,
+       count(*) FILTER (WHERE j.state = 'apart') AS apart,
+       count(*) FILTER (WHERE j.state = 'joined') AS joined
+FROM work_joins j
+LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
+LEFT JOIN works k ON k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id
+LEFT JOIN works o ON o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id
+WHERE j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL);
+
+-- name: JoinSides :many
+-- What each work has, as numbers: never who.
+SELECT w.id,
+       (SELECT count(*) FROM library_entries e WHERE e.work_id = w.id) AS followers,
+       (SELECT count(*) FROM chapters c WHERE c.work_id = w.id) AS chapters,
+       (SELECT count(*) FROM chapters c JOIN chapter_files f ON f.chapter_id = c.id WHERE c.work_id = w.id) AS files,
+       (SELECT count(*) FROM source_series s WHERE s.work_id = w.id AND s.state = 'attached') AS sources
+FROM works w WHERE w.id = ANY(@ids::uuid[]);
+
+-- name: AskJoin :exec
+UPDATE work_joins SET state = 'asked', task_id = @task_id, ask_force = @force, ask_revision = @revision,
+    automatic = false, problem = '', decided_by = sqlc.narg('decided_by')
+WHERE id = @id AND state IN ('found', 'asked');
+
+-- name: AskSafeJoins :execrows
+-- Every current pair nothing speaks against and nobody has asked for yet.
+-- The setting leaves out those that failed before. GiveTaskJoins then names
+-- their task, in the same transaction.
+UPDATE work_joins j SET state = 'asked', task_id = NULL, ask_force = false, ask_revision = '',
+    automatic = @automatic, problem = '', decided_by = sqlc.narg('decided_by')
+WHERE (j.state = 'found' OR j.state = 'asked'
+           AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = j.task_id AND t.state IN ('queued', 'running')))
+  AND j.reasons = '{}'
+  AND (NOT @automatic::boolean OR j.problem <> 'failed')
+  AND (sqlc.narg('found_before')::timestamptz IS NULL OR j.found_at <= sqlc.narg('found_before')::timestamptz)
+  AND EXISTS (SELECT 1 FROM works k WHERE k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id)
+  AND EXISTS (SELECT 1 FROM works o WHERE o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id);
+
+-- name: GiveTaskJoins :exec
+UPDATE work_joins SET task_id = @task_id WHERE state = 'asked' AND task_id IS NULL;
+
+-- name: TaskJoins :many
+SELECT * FROM work_joins WHERE task_id = @task_id AND state = 'asked' ORDER BY found_at, id;
+
+-- name: TaskJoinCounts :one
+SELECT count(*) AS total,
+       count(*) FILTER (WHERE state <> 'asked') AS done,
+       count(*) FILTER (WHERE state = 'joined') AS joined
+FROM work_joins WHERE task_id = @task_id;
+
+-- name: LeaveJoin :exec
+-- An attempt that joined nothing and isn't tried again.
+UPDATE work_joins SET state = 'found', problem = @problem WHERE id = @id AND state = 'asked' AND task_id = @task_id;
+
+-- name: SetJoinApart :execrows
+UPDATE work_joins SET state = 'apart', task_id = NULL, problem = '', decided_by = sqlc.narg('decided_by')
+WHERE id = @id AND state <> 'joined';
+
+-- name: UnsetJoinApart :execrows
+UPDATE work_joins SET state = 'found', decided_by = sqlc.narg('decided_by') WHERE id = @id AND state = 'apart';

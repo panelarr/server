@@ -90,6 +90,15 @@ tags:
     description: Importing your library and reading state into your account, from another app's backup or from a list of titles.
   - name: chapters
     description: Works' unified chapters and update checks.
+  - name: joins
+    description: |
+      Joining works whose catalogue entries became one (admins), so that a
+      user doesn't have the series twice. The server finds such pairs by
+      itself and only lists them: nothing is joined until an admin asks for
+      it, or turns joining automatically on.
+
+      **A join can't be undone** with a button, as the metadata service
+      can't undo its merge. Back up the database before the first one.
   - name: reader
     description: Pages, progress, history and reader settings.
   - name: downloads
@@ -3385,6 +3394,170 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /system/joins:
+    get:
+      operationId: listWorkJoins
+      tags: [joins]
+      summary: Pairs of works whose catalogue entries became one
+      description: |
+        Newest first; joined pairs by when they were joined. Each side is
+        given as numbers, never who follows or reads it. `revision` goes
+        back with a request to join a pair. `as_of` goes back with
+        `POST /system/joins/join-safe`, to leave out pairs found since.
+        A page can hold fewer pairs than asked for while works change.
+      x-panelarr-access: admin
+      parameters:
+        - name: state
+          in: query
+          description: |
+            `open` (the default): safe, held and queued. `safe`: nothing
+            speaks against joining. `held`: left apart, with reasons.
+            `queued`: asked for and waiting. `apart`: kept apart by an
+            admin. `joined`: done.
+          schema:
+            type: string
+            enum: [open, safe, held, queued, apart, joined]
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: The pairs, with how many there are of each kind.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkJoinList"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /system/joins/settings:
+    get:
+      operationId: getWorkJoinSettings
+      tags: [joins]
+      summary: Whether safe pairs are joined automatically
+      x-panelarr-access: admin
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkJoinSettings"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: setWorkJoinSettings
+      tags: [joins]
+      summary: Turn joining automatically on or off
+      description: |
+        Off unless an admin turns it on. While on, pairs nothing speaks
+        against are joined one at a time, behind what people ask for,
+        including those listed already. **A join can't be undone** with a
+        button: back up the database before turning this on the first
+        time. Turning it off stops what hasn't started.
+      x-panelarr-access: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorkJoinSettings"
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkJoinSettings"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /system/joins/join-safe:
+    post:
+      operationId: joinSafeWorks
+      tags: [joins]
+      summary: Join every safe pair
+      description: |
+        Queues one task that joins them one after the other, with its
+        progress in `task.progress` events and `GET /tasks/{task_id}`.
+        Each pair is looked at again when its turn comes: one that isn't
+        safe any more stays. **A join can't be undone** with a button: back
+        up the database before the first time.
+      x-panelarr-access: admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinSafeRequest"
+      responses:
+        "202":
+          description: Queued; without a task when there was nothing to join.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinQueued"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /system/joins/{join_id}/join:
+    post:
+      operationId: joinWorks
+      tags: [joins]
+      summary: Join one pair
+      description: |
+        Queues a task that joins the pair. **It can't be undone** with a
+        button: back up the database before the first time. `409` with code
+        `pair_changed` when `revision` isn't the pair's any more (read the
+        list again), `pair_held` when there are reasons against it and
+        `force` isn't set, `kept_apart` or `already_joined`. A pair that
+        changes while the task waits isn't joined: it is listed with
+        `problem`.
+      x-panelarr-access: admin
+      parameters:
+        - $ref: "#/components/parameters/JoinId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinRequest"
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinQueued"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /system/joins/{join_id}/apart:
+    put:
+      operationId: keepWorksApart
+      tags: [joins]
+      summary: Keep the two works of a pair apart
+      description: Remembered, and a join that waits is dropped. `409`, code `already_joined`, when it is done.
+      x-panelarr-access: admin
+      parameters:
+        - $ref: "#/components/parameters/JoinId"
+      responses:
+        "204":
+          description: Kept apart.
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: allowWorksJoin
+      tags: [joins]
+      summary: Take "keep apart" back
+      description: The pair is listed as open again. With joining automatically on, a safe pair is then joined like any other.
+      x-panelarr-access: admin
+      parameters:
+        - $ref: "#/components/parameters/JoinId"
+      responses:
+        "204":
+          description: Open again.
+        default:
+          $ref: "#/components/responses/Problem"
+
   /events:
     get:
       operationId: streamEvents
@@ -3410,6 +3583,7 @@ paths:
         | `chapters.new` | admins, the work's followers | `WorkEvent` (`new`) |
         | `chapter.downloaded` | admins, the work's followers | `WorkEvent` (`chapter_id`) |
         | `library.changed` | the user | `WorkEvent` |
+        | `work.joined` | admins, the followers of either work | `WorkJoinedEvent` (`work_id` is now `into`) |
         | `progress.synced` | the user (all devices) | `WorkEvent` (`chapter_id`, `page`, `completed` when one chapter changed) |
         | `bookmarks.changed` | the user (all devices) | `WorkEvent` |
         | `library_views.changed` | the user (all devices) | `LibraryViewsEvent` |
@@ -5335,6 +5509,14 @@ components:
         type: integer
         minimum: 1
         maximum: 100
+    JoinId:
+      name: join_id
+      in: path
+      required: true
+      description: A pair from `GET /system/joins`.
+      schema:
+        type: string
+        format: uuid
     Id:
       name: id
       in: path
@@ -8661,6 +8843,163 @@ components:
         note:
           type: string
           maxLength: 2000
+    WorkJoinSide:
+      type: object
+      description: One work of a pair. The counts are left out once the pair is joined.
+      required: [work_id, title]
+      properties:
+        work_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        followers:
+          type: integer
+          format: int64
+          description: How many users have it in their library.
+        chapters:
+          type: integer
+          format: int64
+        files:
+          type: integer
+          format: int64
+          description: Downloaded files.
+        sources:
+          type: integer
+          format: int64
+          description: Attached source series.
+    WorkJoin:
+      type: object
+      required: [id, state, reasons, kept, joined, found_at, automatic, forced]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          description: "`found` (open), `asked` (queued), `apart` or `joined`."
+        reasons:
+          type: array
+          description: |
+            Why it isn't joined without an admin saying so; empty when it is
+            safe. `different_series`: a source has a different series on
+            each. `rejected_series`: a person rejected the series the other
+            work has. `hides_work`: a follower could no longer see it.
+          items:
+            type: string
+        kept:
+          $ref: "#/components/schemas/WorkJoinSide"
+        joined:
+          $ref: "#/components/schemas/WorkJoinSide"
+        revision:
+          type: string
+          description: Send back to join the pair. Left out for joined pairs.
+        problem:
+          type: string
+          description: |
+            Why the last attempt didn't join it: `held` (there are reasons
+            against it now), `changed` or `failed` (see the server's log).
+        task_id:
+          type: string
+          format: uuid
+          description: The task that joins it, while queued.
+        automatic:
+          type: boolean
+          description: Queued or joined because of the setting.
+        forced:
+          type: boolean
+          description: Joined in spite of the reasons.
+        found_at:
+          type: string
+          format: date-time
+        joined_at:
+          type: string
+          format: date-time
+    WorkJoinCounts:
+      type: object
+      required: [safe, held, queued, apart, joined]
+      properties:
+        safe:
+          type: integer
+          format: int64
+        held:
+          type: integer
+          format: int64
+        queued:
+          type: integer
+          format: int64
+        apart:
+          type: integer
+          format: int64
+        joined:
+          type: integer
+          format: int64
+    WorkJoinList:
+      type: object
+      required: [joins, counts, as_of, next_page_token]
+      properties:
+        joins:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkJoin"
+        counts:
+          $ref: "#/components/schemas/WorkJoinCounts"
+        as_of:
+          type: string
+          format: date-time
+        next_page_token:
+          type: string
+    WorkJoinSettings:
+      type: object
+      required: [automatic]
+      properties:
+        automatic:
+          type: boolean
+          description: Join safe pairs without asking. Off by default.
+      additionalProperties: false
+    JoinRequest:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The pair's `revision` from the list.
+        force:
+          type: boolean
+          description: Join it although there are reasons against it.
+      additionalProperties: false
+    JoinSafeRequest:
+      type: object
+      properties:
+        found_before:
+          type: string
+          format: date-time
+          description: Leave out pairs found after this, e.g. the list's `as_of`.
+      additionalProperties: false
+    JoinQueued:
+      type: object
+      required: [queued]
+      properties:
+        queued:
+          type: integer
+          description: How many pairs the task has.
+        task_id:
+          type: string
+          format: uuid
+    WorkJoinedEvent:
+      type: object
+      description: Data of `work.joined`.
+      required: [work_id, into]
+      properties:
+        work_id:
+          type: string
+          format: uuid
+          description: The work that is gone; its ID keeps working.
+        into:
+          type: string
+          format: uuid
     ConfirmedDuplicate:
       type: object
       required: [pair, entry_id]

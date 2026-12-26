@@ -78,6 +78,60 @@ func (q *Queries) AddWorkAlias(ctx context.Context, arg AddWorkAliasParams) erro
 	return err
 }
 
+const askJoin = `-- name: AskJoin :exec
+UPDATE work_joins SET state = 'asked', task_id = $1, ask_force = $2, ask_revision = $3,
+    automatic = false, problem = '', decided_by = $4
+WHERE id = $5 AND state IN ('found', 'asked')
+`
+
+type AskJoinParams struct {
+	TaskID    uuid.NullUUID
+	Force     bool
+	Revision  string
+	DecidedBy uuid.NullUUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) AskJoin(ctx context.Context, arg AskJoinParams) error {
+	_, err := q.db.Exec(ctx, askJoin,
+		arg.TaskID,
+		arg.Force,
+		arg.Revision,
+		arg.DecidedBy,
+		arg.ID,
+	)
+	return err
+}
+
+const askSafeJoins = `-- name: AskSafeJoins :execrows
+UPDATE work_joins j SET state = 'asked', task_id = NULL, ask_force = false, ask_revision = '',
+    automatic = $1, problem = '', decided_by = $2
+WHERE (j.state = 'found' OR j.state = 'asked'
+           AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = j.task_id AND t.state IN ('queued', 'running')))
+  AND j.reasons = '{}'
+  AND (NOT $1::boolean OR j.problem <> 'failed')
+  AND ($3::timestamptz IS NULL OR j.found_at <= $3::timestamptz)
+  AND EXISTS (SELECT 1 FROM works k WHERE k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id)
+  AND EXISTS (SELECT 1 FROM works o WHERE o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id)
+`
+
+type AskSafeJoinsParams struct {
+	Automatic   bool
+	DecidedBy   uuid.NullUUID
+	FoundBefore *time.Time
+}
+
+// Every current pair nothing speaks against and nobody has asked for yet.
+// The setting leaves out those that failed before. GiveTaskJoins then names
+// their task, in the same transaction.
+func (q *Queries) AskSafeJoins(ctx context.Context, arg AskSafeJoinsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, askSafeJoins, arg.Automatic, arg.DecidedBy, arg.FoundBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const combineBookmarks = `-- name: CombineBookmarks :exec
 INSERT INTO bookmarks AS k (user_id, chapter_id, work_id, created_at)
 SELECT j.user_id, m.new_id, $1, j.created_at
@@ -272,6 +326,55 @@ func (q *Queries) ContinuePoints(ctx context.Context, arg ContinuePointsParams) 
 	return items, nil
 }
 
+const countJoins = `-- name: CountJoins :one
+SELECT count(*) FILTER (WHERE (j.state = 'found' OR j.state = 'asked' AND t.id IS NULL) AND j.reasons = '{}') AS safe,
+       count(*) FILTER (WHERE (j.state = 'found' OR j.state = 'asked' AND t.id IS NULL) AND j.reasons <> '{}') AS held,
+       count(*) FILTER (WHERE j.state = 'asked' AND t.id IS NOT NULL) AS queued,
+       count(*) FILTER (WHERE j.state = 'apart') AS apart,
+       count(*) FILTER (WHERE j.state = 'joined') AS joined
+FROM work_joins j
+LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
+LEFT JOIN works k ON k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id
+LEFT JOIN works o ON o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id
+WHERE j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL)
+`
+
+type CountJoinsRow struct {
+	Safe   int64
+	Held   int64
+	Queued int64
+	Apart  int64
+	Joined int64
+}
+
+func (q *Queries) CountJoins(ctx context.Context) (CountJoinsRow, error) {
+	row := q.db.QueryRow(ctx, countJoins)
+	var i CountJoinsRow
+	err := row.Scan(
+		&i.Safe,
+		&i.Held,
+		&i.Queued,
+		&i.Apart,
+		&i.Joined,
+	)
+	return i, err
+}
+
+const countWorks = `-- name: CountWorks :one
+
+SELECT count(*) FROM works
+`
+
+// Finding pairs and asking for joins. A pair is "current" while both works
+// are there with the entries it was found with. An "asked" pair whose task
+// has ended counts as found.
+func (q *Queries) CountWorks(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countWorks)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteCombinedChapters = `-- name: DeleteCombinedChapters :execrows
 DELETE FROM chapters WHERE work_id = $1 AND id = ANY($2::uuid[])
 `
@@ -425,6 +528,16 @@ func (q *Queries) DropJoinedReaderSettings(ctx context.Context, joined uuid.UUID
 	return err
 }
 
+const dropResolvedJoin = `-- name: DropResolvedJoin :exec
+DELETE FROM work_joins WHERE joined_work_id = $1 AND state NOT IN ('joined', 'apart')
+`
+
+// The work's entry isn't another work's any more.
+func (q *Queries) DropResolvedJoin(ctx context.Context, joinedWorkID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, dropResolvedJoin, joinedWorkID)
+	return err
+}
+
 const dropReversedJoin = `-- name: DropReversedJoin :exec
 DELETE FROM work_joins WHERE state <> 'joined' AND kept_work_id = $1 AND joined_work_id = $2
 `
@@ -484,7 +597,7 @@ VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (joined_work_id) DO UPDATE SET kept_work_id = EXCLUDED.kept_work_id, kept_entry_id = EXCLUDED.kept_entry_id,
     joined_entry_id = EXCLUDED.joined_entry_id, kept_title = EXCLUDED.kept_title, joined_title = EXCLUDED.joined_title, checked_at = now()
 WHERE work_joins.state <> 'joined'
-RETURNING id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at
+RETURNING id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at, task_id, ask_force, ask_revision, automatic, problem
 `
 
 type FoundJoinParams struct {
@@ -523,12 +636,17 @@ func (q *Queries) FoundJoin(ctx context.Context, arg FoundJoinParams) (WorkJoin,
 		&i.CheckedAt,
 		&i.JoinedAt,
 		&i.SettledAt,
+		&i.TaskID,
+		&i.AskForce,
+		&i.AskRevision,
+		&i.Automatic,
+		&i.Problem,
 	)
 	return i, err
 }
 
 const getJoin = `-- name: GetJoin :one
-SELECT id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at FROM work_joins WHERE id = $1
+SELECT id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at, task_id, ask_force, ask_revision, automatic, problem FROM work_joins WHERE id = $1
 `
 
 func (q *Queries) GetJoin(ctx context.Context, id uuid.UUID) (WorkJoin, error) {
@@ -550,8 +668,22 @@ func (q *Queries) GetJoin(ctx context.Context, id uuid.UUID) (WorkJoin, error) {
 		&i.CheckedAt,
 		&i.JoinedAt,
 		&i.SettledAt,
+		&i.TaskID,
+		&i.AskForce,
+		&i.AskRevision,
+		&i.Automatic,
+		&i.Problem,
 	)
 	return i, err
+}
+
+const giveTaskJoins = `-- name: GiveTaskJoins :exec
+UPDATE work_joins SET task_id = $1 WHERE state = 'asked' AND task_id IS NULL
+`
+
+func (q *Queries) GiveTaskJoins(ctx context.Context, taskID uuid.NullUUID) error {
+	_, err := q.db.Exec(ctx, giveTaskJoins, taskID)
+	return err
 }
 
 const joinBusy = `-- name: JoinBusy :one
@@ -764,8 +896,174 @@ func (q *Queries) JoinReaders(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID
 	return items, nil
 }
 
+const joinSides = `-- name: JoinSides :many
+SELECT w.id,
+       (SELECT count(*) FROM library_entries e WHERE e.work_id = w.id) AS followers,
+       (SELECT count(*) FROM chapters c WHERE c.work_id = w.id) AS chapters,
+       (SELECT count(*) FROM chapters c JOIN chapter_files f ON f.chapter_id = c.id WHERE c.work_id = w.id) AS files,
+       (SELECT count(*) FROM source_series s WHERE s.work_id = w.id AND s.state = 'attached') AS sources
+FROM works w WHERE w.id = ANY($1::uuid[])
+`
+
+type JoinSidesRow struct {
+	ID        uuid.UUID
+	Followers int64
+	Chapters  int64
+	Files     int64
+	Sources   int64
+}
+
+// What each work has, as numbers: never who.
+func (q *Queries) JoinSides(ctx context.Context, ids []uuid.UUID) ([]JoinSidesRow, error) {
+	rows, err := q.db.Query(ctx, joinSides, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []JoinSidesRow{}
+	for rows.Next() {
+		var i JoinSidesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Followers,
+			&i.Chapters,
+			&i.Files,
+			&i.Sources,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const keptApartReversed = `-- name: KeptApartReversed :one
+SELECT EXISTS (SELECT 1 FROM work_joins WHERE kept_work_id = $1 AND joined_work_id = $2 AND state = 'apart')
+`
+
+type KeptApartReversedParams struct {
+	Kept   uuid.UUID
+	Joined uuid.UUID
+}
+
+func (q *Queries) KeptApartReversed(ctx context.Context, arg KeptApartReversedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, keptApartReversed, arg.Kept, arg.Joined)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const leaveJoin = `-- name: LeaveJoin :exec
+UPDATE work_joins SET state = 'found', problem = $1 WHERE id = $2 AND state = 'asked' AND task_id = $3
+`
+
+type LeaveJoinParams struct {
+	Problem string
+	ID      uuid.UUID
+	TaskID  uuid.NullUUID
+}
+
+// An attempt that joined nothing and isn't tried again.
+func (q *Queries) LeaveJoin(ctx context.Context, arg LeaveJoinParams) error {
+	_, err := q.db.Exec(ctx, leaveJoin, arg.Problem, arg.ID, arg.TaskID)
+	return err
+}
+
+const listJoins = `-- name: ListJoins :many
+SELECT j.id, j.kept_work_id, j.joined_work_id, j.kept_entry_id, j.joined_entry_id, j.kept_title, j.joined_title, j.state, j.reasons, j.forced, j.decided_by, j.found_at, j.checked_at, j.joined_at, j.settled_at, j.task_id, j.ask_force, j.ask_revision, j.automatic, j.problem,
+       (CASE WHEN j.state = 'asked' AND t.id IS NULL THEN 'found' ELSE j.state END)::text AS effective,
+       coalesce(k.title, j.kept_title) AS kept_now,
+       coalesce(o.title, j.joined_title) AS joined_now,
+       coalesce(j.joined_at, j.found_at)::timestamptz AS sorted_at
+FROM work_joins j
+LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
+LEFT JOIN works k ON k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id
+LEFT JOIN works o ON o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id
+WHERE (j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL))
+  AND CASE $1::text
+        WHEN 'joined' THEN j.state = 'joined'
+        WHEN 'apart' THEN j.state = 'apart'
+        WHEN 'queued' THEN j.state = 'asked' AND t.id IS NOT NULL
+        WHEN 'safe' THEN (j.state = 'found' OR j.state = 'asked' AND t.id IS NULL) AND j.reasons = '{}'
+        WHEN 'held' THEN (j.state = 'found' OR j.state = 'asked' AND t.id IS NULL) AND j.reasons <> '{}'
+        ELSE j.state IN ('found', 'asked')
+      END
+  AND ($2::timestamptz IS NULL
+       OR (coalesce(j.joined_at, j.found_at), j.id) < ($2::timestamptz, $3::uuid))
+ORDER BY coalesce(j.joined_at, j.found_at) DESC, j.id DESC
+LIMIT $4
+`
+
+type ListJoinsParams struct {
+	Filter   string
+	BeforeAt *time.Time
+	BeforeID uuid.NullUUID
+	Lim      int32
+}
+
+type ListJoinsRow struct {
+	WorkJoin  WorkJoin
+	Effective string
+	KeptNow   string
+	JoinedNow string
+	SortedAt  time.Time
+}
+
+func (q *Queries) ListJoins(ctx context.Context, arg ListJoinsParams) ([]ListJoinsRow, error) {
+	rows, err := q.db.Query(ctx, listJoins,
+		arg.Filter,
+		arg.BeforeAt,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListJoinsRow{}
+	for rows.Next() {
+		var i ListJoinsRow
+		if err := rows.Scan(
+			&i.WorkJoin.ID,
+			&i.WorkJoin.KeptWorkID,
+			&i.WorkJoin.JoinedWorkID,
+			&i.WorkJoin.KeptEntryID,
+			&i.WorkJoin.JoinedEntryID,
+			&i.WorkJoin.KeptTitle,
+			&i.WorkJoin.JoinedTitle,
+			&i.WorkJoin.State,
+			&i.WorkJoin.Reasons,
+			&i.WorkJoin.Forced,
+			&i.WorkJoin.DecidedBy,
+			&i.WorkJoin.FoundAt,
+			&i.WorkJoin.CheckedAt,
+			&i.WorkJoin.JoinedAt,
+			&i.WorkJoin.SettledAt,
+			&i.WorkJoin.TaskID,
+			&i.WorkJoin.AskForce,
+			&i.WorkJoin.AskRevision,
+			&i.WorkJoin.Automatic,
+			&i.WorkJoin.Problem,
+			&i.Effective,
+			&i.KeptNow,
+			&i.JoinedNow,
+			&i.SortedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockJoin = `-- name: LockJoin :one
-SELECT id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at FROM work_joins WHERE id = $1 FOR UPDATE
+SELECT id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at, task_id, ask_force, ask_revision, automatic, problem FROM work_joins WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockJoin(ctx context.Context, id uuid.UUID) (WorkJoin, error) {
@@ -787,6 +1085,11 @@ func (q *Queries) LockJoin(ctx context.Context, id uuid.UUID) (WorkJoin, error) 
 		&i.CheckedAt,
 		&i.JoinedAt,
 		&i.SettledAt,
+		&i.TaskID,
+		&i.AskForce,
+		&i.AskRevision,
+		&i.Automatic,
+		&i.Problem,
 	)
 	return i, err
 }
@@ -1348,6 +1651,22 @@ func (q *Queries) RecordJoinWork(ctx context.Context, arg RecordJoinWorkParams) 
 	return err
 }
 
+const renameJoinEntry = `-- name: RenameJoinEntry :exec
+UPDATE work_joins SET kept_entry_id = $1 WHERE kept_work_id = $2 AND state <> 'joined'
+`
+
+type RenameJoinEntryParams struct {
+	EntryID string
+	WorkID  uuid.UUID
+}
+
+// A work that stays has moved on to a newer entry, so what was merged into
+// the old one is merged into this one.
+func (q *Queries) RenameJoinEntry(ctx context.Context, arg RenameJoinEntryParams) error {
+	_, err := q.db.Exec(ctx, renameJoinEntry, arg.EntryID, arg.WorkID)
+	return err
+}
+
 const repointChapterAliases = `-- name: RepointChapterAliases :exec
 UPDATE chapter_aliases SET chapter_id = m.new_id
 FROM (SELECT unnest($1::uuid[]) AS old_id, unnest($2::uuid[]) AS new_id) AS m
@@ -1616,8 +1935,26 @@ func (q *Queries) SetExtraKeys(ctx context.Context, arg SetExtraKeysParams) erro
 	return err
 }
 
+const setJoinApart = `-- name: SetJoinApart :execrows
+UPDATE work_joins SET state = 'apart', task_id = NULL, problem = '', decided_by = $1
+WHERE id = $2 AND state <> 'joined'
+`
+
+type SetJoinApartParams struct {
+	DecidedBy uuid.NullUUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) SetJoinApart(ctx context.Context, arg SetJoinApartParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setJoinApart, arg.DecidedBy, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setJoinReasons = `-- name: SetJoinReasons :exec
-UPDATE work_joins SET reasons = $1, checked_at = now() WHERE id = $2 AND state <> 'joined'
+UPDATE work_joins SET reasons = $1, checked_at = now() WHERE id = $2 AND state <> 'joined' AND reasons <> $1
 `
 
 type SetJoinReasonsParams struct {
@@ -1625,6 +1962,8 @@ type SetJoinReasonsParams struct {
 	ID      uuid.UUID
 }
 
+// Listing looks at pairs again, mostly to find nothing new: then nothing is
+// written.
 func (q *Queries) SetJoinReasons(ctx context.Context, arg SetJoinReasonsParams) error {
 	_, err := q.db.Exec(ctx, setJoinReasons, arg.Reasons, arg.ID)
 	return err
@@ -1677,8 +2016,90 @@ func (q *Queries) SettleJoin(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const taskJoinCounts = `-- name: TaskJoinCounts :one
+SELECT count(*) AS total,
+       count(*) FILTER (WHERE state <> 'asked') AS done,
+       count(*) FILTER (WHERE state = 'joined') AS joined
+FROM work_joins WHERE task_id = $1
+`
+
+type TaskJoinCountsRow struct {
+	Total  int64
+	Done   int64
+	Joined int64
+}
+
+func (q *Queries) TaskJoinCounts(ctx context.Context, taskID uuid.NullUUID) (TaskJoinCountsRow, error) {
+	row := q.db.QueryRow(ctx, taskJoinCounts, taskID)
+	var i TaskJoinCountsRow
+	err := row.Scan(&i.Total, &i.Done, &i.Joined)
+	return i, err
+}
+
+const taskJoins = `-- name: TaskJoins :many
+SELECT id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at, task_id, ask_force, ask_revision, automatic, problem FROM work_joins WHERE task_id = $1 AND state = 'asked' ORDER BY found_at, id
+`
+
+func (q *Queries) TaskJoins(ctx context.Context, taskID uuid.NullUUID) ([]WorkJoin, error) {
+	rows, err := q.db.Query(ctx, taskJoins, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WorkJoin{}
+	for rows.Next() {
+		var i WorkJoin
+		if err := rows.Scan(
+			&i.ID,
+			&i.KeptWorkID,
+			&i.JoinedWorkID,
+			&i.KeptEntryID,
+			&i.JoinedEntryID,
+			&i.KeptTitle,
+			&i.JoinedTitle,
+			&i.State,
+			&i.Reasons,
+			&i.Forced,
+			&i.DecidedBy,
+			&i.FoundAt,
+			&i.CheckedAt,
+			&i.JoinedAt,
+			&i.SettledAt,
+			&i.TaskID,
+			&i.AskForce,
+			&i.AskRevision,
+			&i.Automatic,
+			&i.Problem,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const unsetJoinApart = `-- name: UnsetJoinApart :execrows
+UPDATE work_joins SET state = 'found', decided_by = $1 WHERE id = $2 AND state = 'apart'
+`
+
+type UnsetJoinApartParams struct {
+	DecidedBy uuid.NullUUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) UnsetJoinApart(ctx context.Context, arg UnsetJoinApartParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unsetJoinApart, arg.DecidedBy, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const unsettledJoins = `-- name: UnsettledJoins :many
-SELECT id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at FROM work_joins WHERE state = 'joined' AND settled_at IS NULL ORDER BY joined_at
+SELECT id, kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title, state, reasons, forced, decided_by, found_at, checked_at, joined_at, settled_at, task_id, ask_force, ask_revision, automatic, problem FROM work_joins WHERE state = 'joined' AND settled_at IS NULL ORDER BY joined_at
 `
 
 func (q *Queries) UnsettledJoins(ctx context.Context) ([]WorkJoin, error) {
@@ -1706,6 +2127,11 @@ func (q *Queries) UnsettledJoins(ctx context.Context) ([]WorkJoin, error) {
 			&i.CheckedAt,
 			&i.JoinedAt,
 			&i.SettledAt,
+			&i.TaskID,
+			&i.AskForce,
+			&i.AskRevision,
+			&i.Automatic,
+			&i.Problem,
 		); err != nil {
 			return nil, err
 		}
@@ -1747,6 +2173,74 @@ func (q *Queries) UsersByID(ctx context.Context, ids []uuid.UUID) ([]User, error
 			&i.UpdatedAt,
 			&i.PasswordChangedAt,
 			&i.LastLoginAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workOfEntry = `-- name: WorkOfEntry :one
+SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works WHERE meta_entry_id = $1
+`
+
+func (q *Queries) WorkOfEntry(ctx context.Context, metaEntryID string) (Work, error) {
+	row := q.db.QueryRow(ctx, workOfEntry, metaEntryID)
+	var i Work
+	err := row.Scan(
+		&i.ID,
+		&i.MetaEntryID,
+		&i.Title,
+		&i.SortTitle,
+		&i.Type,
+		&i.Status,
+		&i.ContentRating,
+		&i.Year,
+		&i.OriginalLanguage,
+		&i.CoverUrl,
+		&i.MetaSyncedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const worksAfter = `-- name: WorksAfter :many
+SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works WHERE id > $1 ORDER BY id LIMIT $2
+`
+
+type WorksAfterParams struct {
+	After uuid.UUID
+	Lim   int32
+}
+
+func (q *Queries) WorksAfter(ctx context.Context, arg WorksAfterParams) ([]Work, error) {
+	rows, err := q.db.Query(ctx, worksAfter, arg.After, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Work{}
+	for rows.Next() {
+		var i Work
+		if err := rows.Scan(
+			&i.ID,
+			&i.MetaEntryID,
+			&i.Title,
+			&i.SortTitle,
+			&i.Type,
+			&i.Status,
+			&i.ContentRating,
+			&i.Year,
+			&i.OriginalLanguage,
+			&i.CoverUrl,
+			&i.MetaSyncedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -28,6 +28,7 @@ import (
 	"github.com/panelarr/server/internal/imagecache"
 	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/jobs"
+	"github.com/panelarr/server/internal/joins"
 	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/meta"
@@ -148,6 +149,10 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	gate := importer.NewReadGate()
 	imp := importer.NewService(st, lib, m, host, q, hub, importer.Options{TempDir: t.TempDir(), Gate: gate, GateWait: 50 * time.Millisecond}, nil)
 	chs.OnUnified(imp.WorkChaptersChanged)
+	jn := joins.NewService(st, chs, hub, m.HideUnknown, nil)
+	jn.SetCatalog(lib)
+	jn.SetQueue(q)
+	lib.OnMerged(jn.Merged)
 	jm := jobs.NewManager(st, hub, nil, nil)
 	release := make(chan struct{})
 	jm.Register(jobs.Definition{
@@ -189,6 +194,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 		Storages:  storages,
 		Network:   netSvc,
 		Importer:  imp,
+		Joins:     jn,
 		Checks: []Check{
 			{Name: "database", Required: true, Run: st.Pool.Ping},
 			{Name: "meta", Run: m.ReadyCheck},

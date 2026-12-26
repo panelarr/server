@@ -23,6 +23,7 @@ import (
 	"github.com/panelarr/server/internal/imagecache"
 	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/jobs"
+	"github.com/panelarr/server/internal/joins"
 	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/mcp"
 	"github.com/panelarr/server/internal/meta"
@@ -69,6 +70,7 @@ type Deps struct {
 	Storages  *storage.Manager
 	Network   *network.Service
 	Importer  *importer.Service
+	Joins     *joins.Service
 	// SSO signs users in with an OpenID Connect provider; nil when single
 	// sign-on isn't configured (the default): its endpoints then answer
 	// 404.

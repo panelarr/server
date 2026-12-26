@@ -11,6 +11,7 @@ import (
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/chapters"
 	"github.com/panelarr/server/internal/jobs"
+	"github.com/panelarr/server/internal/joins"
 	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/meta"
 	"github.com/panelarr/server/internal/network"
@@ -22,7 +23,7 @@ import (
 const taskRetention = 7 * 24 * time.Hour
 
 // registerJobs adds the server's named background jobs.
-func registerJobs(m *jobs.Manager, st *store.Store, a *auth.Service, host *plugins.Host, lib *library.Service, chs *chapters.Service, nw *network.Service, ms *meta.Service) {
+func registerJobs(m *jobs.Manager, st *store.Store, a *auth.Service, host *plugins.Host, lib *library.Service, chs *chapters.Service, nw *network.Service, ms *meta.Service, jn *joins.Service) {
 	m.Register(jobs.Definition{
 		ID: "updates.check", Name: "Check for new chapters", Group: "Library",
 		Description: "Queues a chapter check of every attached series of works someone follows, spread over half an hour so sources aren't hit at once.",
@@ -56,6 +57,19 @@ func registerJobs(m *jobs.Manager, st *store.Store, a *auth.Service, host *plugi
 			if conflicts > 0 {
 				r.Note("warn", fmt.Sprintf("%d works point at entries the catalogue merged into another work's entry", conflicts), "")
 			}
+			return err
+		},
+	})
+	m.Register(jobs.Definition{
+		ID: "works.merged", Name: "Find works that became one", Group: "Library",
+		Description: "Asks the metadata service about some works' entries each time, all of them over a day, and lists those whose entries it merged. It joins nothing, unless joining automatically is turned on.",
+		Interval:    10 * time.Minute, ScheduleSource: "built in",
+		Params: []jobs.Param{{Name: "limit", Type: jobs.ParamInt, Default: "0", Description: "Works to ask about; 0 is one step of the daily pass."}},
+		Run: func(ctx context.Context, r *jobs.Run) error {
+			limit, _ := strconv.Atoi(r.Params["limit"])
+			checked, found, err := jn.Step(ctx, limit)
+			r.Count("checked", int64(checked))
+			r.Count("merged_entries", int64(found))
 			return err
 		},
 	})

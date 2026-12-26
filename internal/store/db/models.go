@@ -488,6 +488,11 @@ type WorkJoin struct {
 	CheckedAt     time.Time
 	JoinedAt      *time.Time
 	SettledAt     *time.Time
+	TaskID        uuid.NullUUID
+	AskForce      bool
+	AskRevision   string
+	Automatic     bool
+	Problem       string
 }
 
 type WorkJoinRow struct {

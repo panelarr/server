@@ -329,11 +329,15 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 		if err != nil {
 			return err
 		}
+		available := map[uuid.UUID]bool{}
+		for _, c := range existing {
+			available[c.ID] = c.Available
+		}
 		known := make([]extraCopy, len(copies))
 		for i, c := range copies {
 			known[i] = extraCopy{
 				chapterID: c.ChapterID.UUID, seriesID: c.SourceSeriesID,
-				name: extraNameOf(c.Volume, c.Name, c.Number), present: c.Present,
+				name: extraNameOf(c.Volume, c.Name, c.Number), present: c.Present, untilNow: available[c.ChapterID.UUID],
 				lastSeen: c.LastSeenAt, uploadedAt: c.UploadedAt,
 			}
 		}

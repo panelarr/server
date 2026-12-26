@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -200,20 +201,32 @@ func TestUpdatesAnnounceOtherSpecials(t *testing.T) {
 	}
 }
 
-// When one special moves to a new key as a second of its name appears, only
-// one of them keeps the chapter; the other is news.
+// When one special moves to a new key as a second of its name appears,
+// nothing says which of the two it is: one of them used to keep the chapter,
+// and with it the other's progress and downloads where the guess was wrong.
+// Now both are new, and the old chapter stays, unavailable.
 func TestUpdatesMovedSpecialNextToAnother(t *testing.T) {
 	t.Parallel()
 	f := newUpdatesFixture(t)
 	f.list(f.en, "/series/1/extra", "Extra", 0)
 	f.refresh()
+	old := f.chapterOf(t, "/series/1/extra")
 	s := f.state(t)
 	f.en.Chapters[0].Chapter.Key = "/series/1/extra-moved"
 	f.list(f.en, "/series/1/extra-2", "Extra", 0)
 	f.refresh()
 	after := f.news(t, "a second extra", s)
-	if len(after.chapters) != len(s.chapters)+1 {
+	if len(after.chapters) != len(s.chapters)+2 {
 		t.Fatalf("%d -> %d chapters", len(s.chapters), len(after.chapters))
+	}
+	for _, key := range []string{"/series/1/extra-moved", "/series/1/extra-2"} {
+		if got := f.chapterOf(t, key); got == old {
+			t.Fatalf("%s took the old chapter %v", key, old)
+		}
+	}
+	i := slices.IndexFunc(after.chapters, func(c apigen.UnifiedChapter) bool { return c.Id == old })
+	if i < 0 || after.chapters[i].Available {
+		t.Fatalf("the old chapter: %+v", after.chapters)
 	}
 }
 
@@ -376,4 +389,107 @@ func TestUpdatesSpecialRemovedLongAgo(t *testing.T) {
 	if after := f.news(t, "the other source's notice", s); after.feed[0].ChapterId == old {
 		t.Fatal("the other source's notice took over the old one")
 	}
+}
+
+// pagesOf is what the reader opens for a chapter.
+func (f updatesFixture) pagesOf(t *testing.T, chapter uuid.UUID) apigen.ChapterPages {
+	t.Helper()
+	return call[apigen.ChapterPages](f.user, http.MethodGet, "/api/v1/chapters/"+chapter.String()+"/pages", nil, 200)
+}
+
+// download stores a chapter's file.
+func (f updatesFixture) download(t *testing.T, chapter uuid.UUID) {
+	t.Helper()
+	call[apigen.DownloadsQueued](f.admin, http.MethodPost, "/api/v1/works/"+f.id+"/downloads", map[string]any{"chapter_ids": []string{chapter.String()}}, 202)
+	waitDownloads(t, f.admin, 1)
+}
+
+// ownSpecial checks that the copy under this key stands for its own special's
+// chapter, own, or for one made anew, never another special's, and that the
+// reader opens its own pages: each special has a different number of them.
+func (f updatesFixture) ownSpecial(t *testing.T, key string, own uuid.UUID, pages int, others ...uuid.UUID) {
+	t.Helper()
+	got := f.chapterOf(t, key)
+	if slices.Contains(others, got) {
+		t.Fatalf("%s took another special's chapter %v (own: %v)", key, got, own)
+	}
+	if p := f.pagesOf(t, got); len(p.Pages) != pages {
+		t.Fatalf("%s opens %d pages (%s), has %d", key, len(p.Pages), p.Origin, pages)
+	}
+}
+
+// specials lists two undated specials of one name, B above A, with 5 and 3
+// pages, and returns their chapters, with A read and downloaded.
+func (f updatesFixture) specials(t *testing.T) (a, b uuid.UUID) {
+	t.Helper()
+	f.list(f.en, "/series/1/extra-a", "Extra", 0)
+	f.en.Chapters[0].Pages = 3
+	f.list(f.en, "/series/1/extra-b", "Extra", 0)
+	f.en.Chapters[0].Pages = 5
+	f.refresh()
+	a, b = f.chapterOf(t, "/series/1/extra-a"), f.chapterOf(t, "/series/1/extra-b")
+	f.read(t, a)
+	f.download(t, a)
+	return a, b
+}
+
+// keepsFile checks that A's chapter still opens A's downloaded pages.
+func (f updatesFixture) keepsFile(t *testing.T, a uuid.UUID) {
+	t.Helper()
+	if p := f.pagesOf(t, a); p.Origin != apigen.ChapterPagesOriginFile || len(p.Pages) != 3 {
+		t.Fatalf("A's chapter opens %d pages (%s)", len(p.Pages), p.Origin)
+	}
+}
+
+// A downloaded special withdrawn in the check in which another of its name
+// changes key: the other one doesn't get its chapter, or the file with it.
+func TestUpdatesSpecialWithdrawnAsAnotherMoves(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	a, b := f.specials(t)
+
+	f.en.Chapters[0].Chapter.Key = "/series/1/extra-b-moved"
+	f.en.Chapters = slices.Delete(f.en.Chapters, 1, 2)
+	f.refresh()
+	f.ownSpecial(t, "/series/1/extra-b-moved", b, 5, a)
+	f.keepsFile(t, a)
+}
+
+// A new special listed above ones that change key in the same check, without
+// upload dates to tell them apart, takes neither one's chapter, and neither
+// takes the other's.
+func TestUpdatesNewSpecialAboveMovedOnesWithoutDates(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	a, b := f.specials(t)
+	s := f.state(t)
+
+	f.en.Chapters[0].Chapter.Key = "/series/1/extra-b-moved"
+	f.en.Chapters[1].Chapter.Key = "/series/1/extra-a-moved"
+	f.list(f.en, "/series/1/extra-z", "Extra", 0)
+	f.refresh()
+	f.news(t, "a third extra", s)
+	f.ownSpecial(t, "/series/1/extra-a-moved", a, 3, b)
+	f.ownSpecial(t, "/series/1/extra-b-moved", b, 5, a)
+	f.ownSpecial(t, "/series/1/extra-z", uuid.Nil, 2, a, b)
+	f.keepsFile(t, a)
+}
+
+// Two specials don't swap chapters when a source lists only one of them for a
+// check and then both under new keys.
+func TestUpdatesSpecialsBackAfterAShortListing(t *testing.T) {
+	t.Parallel()
+	f := newUpdatesFixture(t)
+	a, b := f.specials(t)
+
+	lower := f.en.Chapters[1]
+	f.en.Chapters = slices.Delete(f.en.Chapters, 1, 2)
+	f.refresh()
+	f.en.Chapters[0].Chapter.Key = "/series/1/extra-b-moved"
+	lower.Chapter.Key = "/series/1/extra-a-moved"
+	f.en.Chapters = slices.Insert(f.en.Chapters, 1, lower)
+	f.refresh()
+	f.ownSpecial(t, "/series/1/extra-a-moved", a, 3, b)
+	f.ownSpecial(t, "/series/1/extra-b-moved", b, 5, a)
+	f.keepsFile(t, a)
 }

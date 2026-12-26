@@ -75,7 +75,7 @@ func (q *Queries) AttachedSeriesByKey(ctx context.Context, arg AttachedSeriesByK
 const cancelImport = `-- name: CancelImport :one
 UPDATE imports SET state = 'cancelled', message = 'cancelled', finished_at = now()
 WHERE id = $1 AND user_id = $2 AND state IN ('previewing', 'applying')
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
 type CancelImportParams struct {
@@ -98,6 +98,7 @@ func (q *Queries) CancelImport(ctx context.Context, arg CancelImportParams) (Imp
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -188,9 +189,9 @@ func (q *Queries) CountImports(ctx context.Context, userID uuid.UUID) (int32, er
 }
 
 const createImport = `-- name: CreateImport :one
-INSERT INTO imports (user_id, format, file_sha256, state, summary)
-VALUES ($1, $2, $3, 'previewing', $4)
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+INSERT INTO imports (user_id, format, file_sha256, state, summary, origin)
+VALUES ($1, $2, $3, 'previewing', $4, $5)
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
 type CreateImportParams struct {
@@ -198,6 +199,7 @@ type CreateImportParams struct {
 	Format     string
 	FileSha256 string
 	Summary    []byte
+	Origin     string
 }
 
 func (q *Queries) CreateImport(ctx context.Context, arg CreateImportParams) (Import, error) {
@@ -206,6 +208,7 @@ func (q *Queries) CreateImport(ctx context.Context, arg CreateImportParams) (Imp
 		arg.Format,
 		arg.FileSha256,
 		arg.Summary,
+		arg.Origin,
 	)
 	var i Import
 	err := row.Scan(
@@ -220,15 +223,16 @@ func (q *Queries) CreateImport(ctx context.Context, arg CreateImportParams) (Imp
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
 
 const createListImport = `-- name: CreateListImport :one
-INSERT INTO imports (user_id, format, name, file_sha256, state, summary)
-VALUES ($1, 'list', $2, $3, $4, $5)
+INSERT INTO imports (user_id, format, name, file_sha256, state, summary, origin)
+VALUES ($1, 'list', $2, $3, $4, $5, $6)
 ON CONFLICT (user_id) WHERE state = 'draft' DO NOTHING
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
 type CreateListImportParams struct {
@@ -237,6 +241,7 @@ type CreateListImportParams struct {
 	FileSha256 string
 	State      string
 	Summary    []byte
+	Origin     string
 }
 
 // A list, as an open draft or (uploaded whole) previewing. No row when the
@@ -249,6 +254,7 @@ func (q *Queries) CreateListImport(ctx context.Context, arg CreateListImportPara
 		arg.FileSha256,
 		arg.State,
 		arg.Summary,
+		arg.Origin,
 	)
 	var i Import
 	err := row.Scan(
@@ -263,12 +269,13 @@ func (q *Queries) CreateListImport(ctx context.Context, arg CreateListImportPara
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
 
 const deleteImport = `-- name: DeleteImport :one
-DELETE FROM imports WHERE id = $1 AND user_id = $2 RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+DELETE FROM imports WHERE id = $1 AND user_id = $2 RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
 type DeleteImportParams struct {
@@ -291,6 +298,7 @@ func (q *Queries) DeleteImport(ctx context.Context, arg DeleteImportParams) (Imp
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -317,7 +325,7 @@ func (q *Queries) FailStaleImports(ctx context.Context, arg FailStaleImportsPara
 }
 
 const findImportByFile = `-- name: FindImportByFile :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports
 WHERE user_id = $1 AND file_sha256 = $2 AND state NOT IN ('failed', 'cancelled')
 ORDER BY created_at DESC LIMIT 1
 `
@@ -344,6 +352,7 @@ func (q *Queries) FindImportByFile(ctx context.Context, arg FindImportByFilePara
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -351,7 +360,7 @@ func (q *Queries) FindImportByFile(ctx context.Context, arg FindImportByFilePara
 const finishImportApply = `-- name: FinishImportApply :one
 UPDATE imports SET state = $1, message = $2, finished_at = now()
 WHERE id = $3 AND state = 'applying'
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
 type FinishImportApplyParams struct {
@@ -376,6 +385,7 @@ func (q *Queries) FinishImportApply(ctx context.Context, arg FinishImportApplyPa
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -433,7 +443,7 @@ const finishImportPreview = `-- name: FinishImportPreview :one
 UPDATE imports SET state = $1, summary = summary || $2::jsonb, message = $3,
     finished_at = CASE WHEN $1::text IN ('failed', 'cancelled') THEN now() ELSE finished_at END
 WHERE id = $4 AND state = 'previewing'
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
 type FinishImportPreviewParams struct {
@@ -464,12 +474,13 @@ func (q *Queries) FinishImportPreview(ctx context.Context, arg FinishImportPrevi
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
 
 const getImport = `-- name: GetImport :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE id = $1 AND user_id = $2
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports WHERE id = $1 AND user_id = $2
 `
 
 type GetImportParams struct {
@@ -492,12 +503,13 @@ func (q *Queries) GetImport(ctx context.Context, arg GetImportParams) (Import, e
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
 
 const getImportByID = `-- name: GetImportByID :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE id = $1
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports WHERE id = $1
 `
 
 // For the import's own tasks, which act for its user.
@@ -516,12 +528,13 @@ func (q *Queries) GetImportByID(ctx context.Context, id uuid.UUID) (Import, erro
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
 
 const getImportDraft = `-- name: GetImportDraft :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE user_id = $1 AND state = 'draft'
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports WHERE user_id = $1 AND state = 'draft'
 `
 
 func (q *Queries) GetImportDraft(ctx context.Context, userID uuid.UUID) (Import, error) {
@@ -539,6 +552,7 @@ func (q *Queries) GetImportDraft(ctx context.Context, userID uuid.UUID) (Import,
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -1263,7 +1277,7 @@ func (q *Queries) ListImportItems(ctx context.Context, arg ListImportItemsParams
 }
 
 const listImports = `-- name: ListImports :many
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE user_id = $1
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports WHERE user_id = $1
   AND ($2::timestamptz IS NULL
        OR (created_at, id) < ($2::timestamptz, $3::uuid))
 ORDER BY created_at DESC, id DESC LIMIT $4
@@ -1303,6 +1317,7 @@ func (q *Queries) ListImports(ctx context.Context, arg ListImportsParams) ([]Imp
 			&i.CreatedAt,
 			&i.FinishedAt,
 			&i.Name,
+			&i.Origin,
 		); err != nil {
 			return nil, err
 		}
@@ -1315,7 +1330,7 @@ func (q *Queries) ListImports(ctx context.Context, arg ListImportsParams) ([]Imp
 }
 
 const lockImport = `-- name: LockImport :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE id = $1 AND user_id = $2 FOR UPDATE
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports WHERE id = $1 AND user_id = $2 FOR UPDATE
 `
 
 type LockImportParams struct {
@@ -1340,6 +1355,7 @@ func (q *Queries) LockImport(ctx context.Context, arg LockImportParams) (Import,
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -1654,7 +1670,7 @@ func (q *Queries) ResetImportItems(ctx context.Context, arg ResetImportItemsPara
 }
 
 const runningImport = `-- name: RunningImport :one
-SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name FROM imports WHERE user_id = $1 AND state IN ('previewing', 'applying') LIMIT 1
+SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports WHERE user_id = $1 AND state IN ('previewing', 'applying') LIMIT 1
 `
 
 func (q *Queries) RunningImport(ctx context.Context, userID uuid.UUID) (Import, error) {
@@ -1672,6 +1688,7 @@ func (q *Queries) RunningImport(ctx context.Context, userID uuid.UUID) (Import, 
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -1847,7 +1864,7 @@ const startImportApply = `-- name: StartImportApply :one
 UPDATE imports SET state = 'applying', message = '', finished_at = NULL
 WHERE id = $1 AND user_id = $2 AND state IN ('preview', 'cancelled', 'failed')
   AND NOT EXISTS (SELECT 1 FROM import_items WHERE import_id = imports.id AND outcome = 'pending')
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
 type StartImportApplyParams struct {
@@ -1872,6 +1889,7 @@ func (q *Queries) StartImportApply(ctx context.Context, arg StartImportApplyPara
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -1879,7 +1897,7 @@ func (q *Queries) StartImportApply(ctx context.Context, arg StartImportApplyPara
 const startListPreview = `-- name: StartListPreview :one
 UPDATE imports SET state = 'previewing', message = '', finished_at = NULL
 WHERE id = $1
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name
+RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
 func (q *Queries) StartListPreview(ctx context.Context, id uuid.UUID) (Import, error) {
@@ -1897,6 +1915,7 @@ func (q *Queries) StartListPreview(ctx context.Context, id uuid.UUID) (Import, e
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Name,
+		&i.Origin,
 	)
 	return i, err
 }

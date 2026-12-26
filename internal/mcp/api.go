@@ -30,6 +30,16 @@ type API struct {
 	from    *http.Request
 }
 
+// viaAssistant marks the context of the API calls tools make. Only this
+// package can set it, so no request from the network carries it.
+type viaAssistant struct{}
+
+// FromAssistant reports whether a request to the API is a tool's.
+func FromAssistant(ctx context.Context) bool {
+	v, _ := ctx.Value(viaAssistant{}).(bool)
+	return v
+}
+
 // APIError is an operation the API refused or failed.
 type APIError struct {
 	Status int
@@ -60,7 +70,7 @@ func (a *API) Do(ctx context.Context, method, path string, query url.Values, in,
 	// A context of its own: the API's router would take the MCP request's
 	// values (its route, its caller) for this one's. Only cancellation
 	// carries over.
-	inner, cancel := context.WithCancel(context.Background())
+	inner, cancel := context.WithCancel(context.WithValue(context.Background(), viaAssistant{}, true))
 	defer cancel()
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()

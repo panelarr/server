@@ -19,6 +19,7 @@ import (
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/mcp"
 	"github.com/panelarr/server/internal/meta"
 	"github.com/panelarr/server/internal/store/db"
 )
@@ -101,6 +102,9 @@ func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, er
 		Id: imp.ID, Format: apigen.ImportFormat(imp.Format), State: apigen.ImportState(imp.State),
 		Message: nonEmpty(importMessage(isAdmin(ctx), imp.Message)), CreatedAt: imp.CreatedAt, FinishedAt: imp.FinishedAt, Outcomes: []apigen.ImportOutcomeCount{},
 		Results: []apigen.ImportResultCount{}, Name: nonEmpty(imp.Name),
+	}
+	if imp.Origin != "" {
+		out.Origin = ptr(apigen.ImportOrigin(imp.Origin))
 	}
 	if err := json.Unmarshal(imp.Summary, &out.Summary); err != nil {
 		return apigen.Import{}, err
@@ -405,7 +409,11 @@ func (s *Server) uploadImport(ctx context.Context, body *multipart.Reader, what 
 // StartMyImportList opens a draft for the caller, or returns their open
 // one of the same name.
 func (s *Server) StartMyImportList(ctx context.Context, req apigen.StartMyImportListRequestObject) (apigen.StartMyImportListResponseObject, error) {
-	imp, created, err := s.deps.Importer.StartList(ctx, callerID(ctx), req.Body.Name)
+	origin := importer.OriginAPI
+	if mcp.FromAssistant(ctx) {
+		origin = importer.OriginAssistant
+	}
+	imp, created, err := s.deps.Importer.StartList(ctx, callerID(ctx), req.Body.Name, origin)
 	if err != nil {
 		return nil, importError(ctx, err)
 	}

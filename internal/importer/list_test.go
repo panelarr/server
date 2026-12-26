@@ -272,7 +272,7 @@ func quietService(t *testing.T, st *store.Store) *Service {
 
 func startList(t *testing.T, s *Service, user uuid.UUID) uuid.UUID {
 	t.Helper()
-	imp, created, err := s.StartList(context.Background(), user, "List")
+	imp, created, err := s.StartList(context.Background(), user, "List", OriginAPI)
 	if err != nil || !created {
 		t.Fatalf("start: %v %v", created, err)
 	}
@@ -484,7 +484,7 @@ func TestListKeepsWithinMaxImports(t *testing.T) {
 		SELECT $1, 'mihon_backup', i::text, 'done' FROM generate_series(1, $2::int) i`, user, MaxImports); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.StartList(ctx, user, "One more"); !errors.Is(err, ErrTooMany) {
+	if _, _, err := s.StartList(ctx, user, "One more", OriginAPI); !errors.Is(err, ErrTooMany) {
 		t.Fatalf("draft: %v", err)
 	}
 	if _, _, err := s.UploadList(ctx, viewerOf(user), strings.NewReader(`{"items":[{"ref":"1","title":"T"}]}`)); !errors.Is(err, ErrTooMany) {

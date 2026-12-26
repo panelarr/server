@@ -497,6 +497,10 @@ exactly the same data counts once.
 
 ### Drafts
 
+- **Where it came from.** Every import records how it was made, its `origin`: `file` (an uploaded backup or list),
+  `api` (a draft opened with a call to the API) or `assistant` (a draft opened through [`/mcp`](mcp.md)). A draft
+  keeps the origin it was opened with. Imports made before this was recorded have none.
+
 - **Repeating is safe.** An item with a `ref` the draft has replaces that item in its place, and starting a draft with
   the open draft's name returns it. A `ref` used twice within one call is `invalid`, since one of the two would be lost.
 - **One open draft per user**, enforced by a partial unique index. Calls that race to open one get the same draft.

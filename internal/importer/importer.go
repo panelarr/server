@@ -91,6 +91,13 @@ var (
 	ErrTooMany = errors.New("importer: too many imports kept")
 )
 
+// How an import was made, recorded with it.
+const (
+	OriginFile      = "file"      // an uploaded backup or list
+	OriginAPI       = "api"       // built with calls to the API
+	OriginAssistant = "assistant" // built by an assistant, through /mcp
+)
+
 // MaxImports is how many imports a user keeps: each holds the parsed
 // series of a backup (tens of MiB for a huge one), so they can't pile up.
 // Deleting one makes room.
@@ -360,7 +367,7 @@ func (s *Service) parseAndStore(ctx context.Context, v library.Viewer, f *os.Fil
 			return ErrTooMany
 		}
 		var err error
-		imp, err = q.CreateImport(ctx, db.CreateImportParams{UserID: v.UserID, Format: FormatMihonBackup, FileSha256: sum, Summary: sumRaw})
+		imp, err = q.CreateImport(ctx, db.CreateImportParams{UserID: v.UserID, Format: FormatMihonBackup, FileSha256: sum, Summary: sumRaw, Origin: OriginFile})
 		if isUniqueViolation(err) {
 			return ErrRunning
 		}

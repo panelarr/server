@@ -89,6 +89,7 @@ type Import struct {
 	CreatedAt  time.Time
 	FinishedAt *time.Time
 	Name       string
+	Origin     string
 }
 
 type ImportItem struct {

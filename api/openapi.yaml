@@ -6435,6 +6435,10 @@ components:
         name:
           type: string
           description: What you called a list.
+        origin:
+          type: string
+          enum: [file, api, assistant]
+          description: 'How it was made: `file` (an uploaded backup or list), `api` (a list built with calls to this API) or `assistant` (a list built by an assistant through `/mcp`). Absent for imports made before the server recorded it.'
         state:
           $ref: "#/components/schemas/ImportState"
         message:

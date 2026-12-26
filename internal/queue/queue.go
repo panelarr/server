@@ -25,6 +25,7 @@ import (
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/metrics"
+	"github.com/panelarr/server/internal/redact"
 	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/db"
 )
@@ -472,7 +473,7 @@ func (q *Queue) finish(t db.Task, result any, err error, cancelled, shuttingDown
 		out, ferr = q.st.FinishTask(ctx, db.FinishTaskParams{ID: t.ID, State: StateSucceeded, Result: raw})
 		outcome = StateSucceeded
 	case cancelled:
-		out, ferr = q.st.FinishTask(ctx, db.FinishTaskParams{ID: t.ID, State: StateCancelled, LastError: "cancelled"})
+		out, ferr = q.st.FinishTask(ctx, db.FinishTaskParams{ID: t.ID, State: StateCancelled, LastError: ReasonCancelled})
 		outcome = StateCancelled
 	case shuttingDown:
 		// Not the task's fault: run it again after the restart, without
@@ -509,11 +510,14 @@ func (q *Queue) finish(t db.Task, result any, err error, cancelled, shuttingDown
 	return outcome
 }
 
+// truncate keeps the beginning and the end of a long error, cleaned first so
+// that the cut can't leave half of a credential. A shorter one is stored as it
+// came.
 func truncate(s string) string {
-	if len(s) > 2000 {
-		return s[:2000]
+	if len(s) <= 2000 {
+		return s
 	}
-	return s
+	return redact.Shorten(redact.Clean(s), 500, 1500)
 }
 
 // Cancel stops a queued or running task.

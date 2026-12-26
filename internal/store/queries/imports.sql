@@ -93,7 +93,7 @@ ORDER BY array_position(@source_ids::text[], source_id) LIMIT 1;
 -- name: FailStaleImports :execrows
 -- Imports whose task ended without finishing them (an admin cancelled it,
 -- or it ran out of attempts) stop counting as running.
-UPDATE imports i SET state = 'failed', message = 'the import stopped before it finished', finished_at = now()
+UPDATE imports i SET state = 'failed', message = @message, finished_at = now()
 WHERE i.user_id = @user_id AND i.state IN ('previewing', 'applying')
   AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = i.task_id AND t.state IN ('queued', 'running'));
 

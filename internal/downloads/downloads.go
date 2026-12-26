@@ -208,7 +208,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 		return nil, err
 	}
 	if !ch.Available || !ch.PreferredVariantID.Valid {
-		return nil, queue.Permanent(errors.New("no source lists this chapter any more"))
+		return nil, queue.Permanent(errors.New(queue.ReasonChapterUnlisted))
 	}
 	vrows, err := s.st.ChapterVariants(ctx, ch.ID)
 	if err != nil {
@@ -221,7 +221,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 		}
 	}
 	if v == nil {
-		return nil, errors.New("the chosen copy is gone; trying again after the next update")
+		return nil, errors.New(queue.ReasonCopyGone)
 	}
 	w, err := s.st.GetWork(ctx, ch.WorkID)
 	if err != nil {
@@ -241,7 +241,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 		return nil, plugins.TaskError(err, plugin.CodeInvalidArgument)
 	}
 	if len(pages) == 0 {
-		return nil, errors.New("the source lists no pages for this chapter")
+		return nil, errors.New(queue.ReasonNoPages)
 	}
 	if err := os.MkdirAll(s.tmpDir, 0o750); err != nil {
 		return nil, err

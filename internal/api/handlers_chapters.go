@@ -189,7 +189,7 @@ func (s *Server) ListSeriesChapters(ctx context.Context, req apigen.ListSeriesCh
 		return nil, NewProblem(http.StatusNotFound, CodeNotFound, "no such series")
 	}
 	out := apigen.ListSeriesChapters200JSONResponse{
-		Series: s.toMatchSeries(se), CheckedAt: se.CheckedAt, CheckError: nonEmpty(se.CheckError),
+		Series: s.toMatchSeries(se), CheckedAt: se.CheckedAt, CheckError: nonEmpty(storedFailure(isAdmin(ctx), se.CheckError)),
 		Chapters: make([]apigen.SeriesChapter, len(list)),
 	}
 	for i, c := range list {

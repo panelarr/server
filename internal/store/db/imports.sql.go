@@ -233,15 +233,20 @@ func (q *Queries) DeleteImport(ctx context.Context, arg DeleteImportParams) (Imp
 }
 
 const failStaleImports = `-- name: FailStaleImports :execrows
-UPDATE imports i SET state = 'failed', message = 'the import stopped before it finished', finished_at = now()
-WHERE i.user_id = $1 AND i.state IN ('previewing', 'applying')
+UPDATE imports i SET state = 'failed', message = $1, finished_at = now()
+WHERE i.user_id = $2 AND i.state IN ('previewing', 'applying')
   AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = i.task_id AND t.state IN ('queued', 'running'))
 `
 
+type FailStaleImportsParams struct {
+	Message string
+	UserID  uuid.UUID
+}
+
 // Imports whose task ended without finishing them (an admin cancelled it,
 // or it ran out of attempts) stop counting as running.
-func (q *Queries) FailStaleImports(ctx context.Context, userID uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, failStaleImports, userID)
+func (q *Queries) FailStaleImports(ctx context.Context, arg FailStaleImportsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, failStaleImports, arg.Message, arg.UserID)
 	if err != nil {
 		return 0, err
 	}

@@ -3,8 +3,12 @@
 package queue_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -343,4 +347,81 @@ func TestEnqueueAgainHurries(t *testing.T) {
 	}
 	f.start(t)
 	waitState(t, f.st, later.ID, queue.StateSucceeded)
+}
+
+// lockedBuffer collects log lines written from the queue's goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// A kind's LogAttrs add fields to its "task failed" line; other kinds log as before.
+func TestFailedTaskLogsKindAttrs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := storetest.New(t)
+	var logs lockedBuffer
+	q := queue.New(st, events.NewHub(), limits.NewRegistry(), nil, slog.New(slog.NewTextHandler(&logs, nil)))
+	q.Poll = 20 * time.Millisecond
+	q.Backoff = func(int32) time.Duration { return 10 * time.Millisecond }
+	fail := func(context.Context, *queue.Task) (any, error) { return nil, queue.Permanent(errors.New("bad input")) }
+	q.Register("demo.tagged", queue.Kind{Handler: fail, LogAttrs: func(raw []byte) []any {
+		var p payload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil
+		}
+		return []any{"n", p.N}
+	}})
+	q.Register("demo.plain", queue.Kind{Handler: fail})
+	tagged, _, _ := q.Enqueue(ctx, queue.NewTask{Kind: "demo.tagged", Payload: payload{N: 7}})
+	plain, _, _ := q.Enqueue(ctx, queue.NewTask{Kind: "demo.plain"})
+	f := &fixture{st: st, q: q}
+	f.start(t)
+	waitState(t, st, tagged.ID, queue.StateFailed)
+	waitState(t, st, plain.ID, queue.StateFailed)
+
+	// The line is written after the outcome is stored, so wait for it.
+	var lines []string
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		lines = nil
+		for _, l := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(l, "task failed") {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) == 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("task failed lines: %q", lines)
+	}
+	for _, l := range lines {
+		switch {
+		case strings.Contains(l, "kind=demo.tagged"):
+			if !strings.Contains(l, " n=7") {
+				t.Fatalf("kind attrs missing: %s", l)
+			}
+		case strings.Contains(l, "kind=demo.plain"):
+			if strings.Contains(l, " n=") {
+				t.Fatalf("plain kind got attrs: %s", l)
+			}
+		default:
+			t.Fatalf("unexpected line: %s", l)
+		}
+	}
 }

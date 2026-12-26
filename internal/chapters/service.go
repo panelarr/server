@@ -74,18 +74,34 @@ func NewService(st *store.Store, host *plugins.Host, q *queue.Queue, lim *limits
 		lim = limits.NewRegistry()
 	}
 	s := &Service{st: st, host: host, queue: q, limits: lim, hub: hub, log: log}
-	q.Register(KindUpdateSeries, queue.Kind{Handler: s.handleUpdateSeries, Concurrency: 8, MaxAttempts: 4})
+	q.Register(KindUpdateSeries, queue.Kind{Handler: s.handleUpdateSeries, Concurrency: 8, MaxAttempts: 4, LogAttrs: updateLogAttrs})
 	return s
 }
 
 type updatePayload struct {
 	SeriesID uuid.UUID `json:"series_id"`
+	SourceID string    `json:"source_id"`
+}
+
+// updateLogAttrs names the series and source of a chapter check in the
+// "task failed" log line. Tasks queued before the payload had a source ID
+// leave it out.
+func updateLogAttrs(raw []byte) []any {
+	var p updatePayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil
+	}
+	attrs := []any{"series_id", p.SeriesID.String()}
+	if p.SourceID != "" {
+		attrs = append(attrs, "source_id", p.SourceID)
+	}
+	return attrs
 }
 
 // QueueUpdate queues a chapter check of an attached series.
 func (s *Service) QueueUpdate(ctx context.Context, se db.SourceSeries, by uuid.UUID, priority int32, runAfter time.Time) (db.Task, error) {
 	t, _, err := s.queue.Enqueue(ctx, queue.NewTask{
-		Kind: KindUpdateSeries, Payload: updatePayload{SeriesID: se.ID}, DedupeKey: "update:" + se.ID.String(),
+		Kind: KindUpdateSeries, Payload: updatePayload{SeriesID: se.ID, SourceID: se.SourceID}, DedupeKey: "update:" + se.ID.String(),
 		LimitKey: "source:" + se.SourceID, CreatedBy: by, Priority: priority, RunAfter: runAfter,
 	})
 	return t, err

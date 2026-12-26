@@ -60,6 +60,9 @@ type Config struct {
 	Metrics Metrics
 	// OIDC configures single sign-on. Off unless an issuer is set.
 	OIDC OIDC
+	// MCPEnabled serves the MCP endpoint for AI assistants at /mcp. Off by
+	// default.
+	MCPEnabled bool
 }
 
 // OIDC configures signing in with an OpenID Connect provider. It is off
@@ -128,7 +131,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("meta_api_key_set", c.MetaAPIKey != ""), slog.String("web_dir", c.WebDir),
 		slog.String("log_format", c.Log.Format), slog.String("log_level", c.Log.Level),
 		slog.Bool("metrics_enabled", c.Metrics.Enabled), slog.String("metrics_listen", c.Metrics.Listen),
-		slog.Any("oidc", c.OIDC),
+		slog.Any("oidc", c.OIDC), slog.Bool("mcp_enabled", c.MCPEnabled),
 	)
 }
 
@@ -185,6 +188,7 @@ const (
 	EnvMetaURL        = "PANELARR_META_URL"
 	EnvMetaAPIKey     = "PANELARR_META_KEY" //nolint:gosec // a variable name, not a credential
 	EnvWebDir         = "PANELARR_WEB_DIR"
+	EnvMCPEnabled     = "PANELARR_MCP_ENABLED"
 
 	EnvOIDCIssuer           = "PANELARR_OIDC_ISSUER"
 	EnvOIDCClientID         = "PANELARR_OIDC_CLIENT_ID"
@@ -229,7 +233,7 @@ type Flags struct {
 	listen, databaseURL, configDir, dataDir, baseURL string
 	logFormat, logLevel                              string
 	metricsEnabled, metricsListen                    string
-	trustedProxies                                   string
+	trustedProxies, mcpEnabled                       string
 }
 
 // Register adds the flags to fs.
@@ -243,6 +247,7 @@ func (f *Flags) Register(fs *flag.FlagSet) {
 	fs.StringVar(&f.logLevel, "log-level", "", "debug, info, warn or error (env "+EnvLogLevel+")")
 	fs.StringVar(&f.metricsEnabled, "metrics", "", "serve Prometheus metrics: true or false (env "+EnvMetricsEnabled+")")
 	fs.StringVar(&f.metricsListen, "metrics-listen", "", "metrics listen address (env "+EnvMetricsListen+")")
+	fs.StringVar(&f.mcpEnabled, "mcp", "", "serve the MCP endpoint for AI assistants at /mcp: true or false (env "+EnvMCPEnabled+")")
 	fs.StringVar(&f.trustedProxies, "trusted-proxies", "", "comma-separated networks of trusted reverse proxies, or \"none\" (env "+EnvTrustedProxies+")")
 }
 
@@ -285,6 +290,10 @@ func (f *Flags) Load(getenv func(string) string) (Config, error) {
 		return cfg, fmt.Errorf("config: %s: %q is not true or false", EnvMetricsEnabled, v)
 	}
 	cfg.Metrics.Enabled = b
+	v = pick(f.mcpEnabled, EnvMCPEnabled, "false")
+	if cfg.MCPEnabled, err = strconv.ParseBool(v); err != nil {
+		return cfg, fmt.Errorf("config: %s: %q is not true or false", EnvMCPEnabled, v)
+	}
 	oidc, err := loadOIDC(getenv)
 	if err != nil {
 		return cfg, fmt.Errorf("config: %w", err)

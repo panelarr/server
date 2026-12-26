@@ -78,6 +78,13 @@ Users sign in with an OpenID Connect provider next to their password; off unless
 - [x] **O2b. Hardening:** link start bound to the session's CSRF token (`POST /auth/oidc/link`; the `GET` with `intent=link` only with `csrf_token`), `return_to` refused under `/api` (in any case or escaping), a concurrency test that two simultaneous role syncs keep an admin, the Dex test checks PKCE's `invalid_grant`, docs on switching to `LOCAL_LOGIN=admins` and on admin groups as the source of truth.
 - [x] **O2c. Follow-ups:** a refused SSO start (`oidc_unavailable`, `invalid_return_to`, `invite_invalid`, `csrf_failed`, `cross_site`) redirects browser navigations to `/login?sso_error=<code>` (keeping a valid `return_to` as `redirect`; a link back to its `return_to`) instead of showing JSON, while API clients told apart by Fetch Metadata or `Accept` still get the problem; a test that admin groups decide the role of users created by SSO invites.
 
+## AI assistants (MCP)
+
+An optional `/mcp` endpoint lets an assistant search the catalogue and, later, hand over a list to import. See [docs/mcp.md](docs/mcp.md).
+
+- [x] **S5. Endpoint and catalogue tools:** off by default (`PANELARR_MCP_ENABLED`); stateless Streamable HTTP with the official Go SDK, personal API keys only, a checked `Origin`, a call rate per user; `search_catalogue` and `get_catalogue_entries`, which call the REST operations in the process.
+- [ ] **Import tools:** the assistant adds a list, previews it, resolves what's unclear and applies it.
+
 ## Working assumptions
 
 Settled for now, cheap to change:

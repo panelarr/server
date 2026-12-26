@@ -16,6 +16,7 @@ import (
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/auth"
+	"github.com/panelarr/server/internal/buildinfo"
 	"github.com/panelarr/server/internal/chapters"
 	"github.com/panelarr/server/internal/downloads"
 	"github.com/panelarr/server/internal/events"
@@ -23,6 +24,7 @@ import (
 	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/jobs"
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/mcp"
 	"github.com/panelarr/server/internal/meta"
 	"github.com/panelarr/server/internal/metrics"
 	"github.com/panelarr/server/internal/network"
@@ -72,18 +74,29 @@ type Deps struct {
 	// 404.
 	SSO *sso.Provider
 
+	// MCP serves the MCP endpoint at /mcp; off, it answers 404.
+	MCP bool
+	// PublicURL is the URL the server is reached at (optional). Its origin
+	// is the only web origin /mcp accepts.
+	PublicURL string
+
 	// SecureCookies marks session cookies Secure (https deployments).
 	SecureCookies bool
 	// TrustedProxies may set X-Forwarded-For.
 	TrustedProxies []netip.Prefix
 	// Web serves the web app for every path nothing else answers (optional).
 	Web http.Handler
+
+	// mcpTools lets tests register further MCP tools.
+	mcpTools []func(*mcp.Server)
 }
 
 // Server implements the generated strict API interface.
 type Server struct {
 	deps     Deps
 	policies policies
+	// mcp is the MCP server; nil when it is off.
+	mcp *mcp.Server
 	// iconWarnings rate-limits warnings about icons that fail to load.
 	iconWarnings *logThrottle
 }
@@ -113,6 +126,17 @@ func NewHandler(deps Deps) (http.Handler, error) {
 	if deps.Web != nil {
 		r.NotFound(deps.Web.ServeHTTP)
 	}
+
+	if deps.MCP {
+		s.mcp = mcp.New(mcp.Options{API: r, BasePath: BasePath, Version: buildinfo.Version, Log: deps.Log})
+		for _, add := range deps.mcpTools {
+			add(s.mcp)
+		}
+		r.With(apiHeaders, s.mcpRequest, s.authenticate, s.mcpCaller).Handle(MCPPath, s.mcp)
+	} else {
+		r.With(apiHeaders).HandleFunc(MCPPath, mcpOff)
+	}
+	r.With(apiHeaders).HandleFunc(MCPPath+"/*", mcpOff)
 
 	r.Group(func(r chi.Router) {
 		r.Use(apiHeaders, s.authenticate)

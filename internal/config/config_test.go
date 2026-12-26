@@ -29,7 +29,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != ":8900" || cfg.Log.Format != "json" || cfg.Log.Level != "info" || cfg.Metrics.Enabled {
+	if cfg.Listen != ":8900" || cfg.Log.Format != "json" || cfg.Log.Level != "info" || cfg.Metrics.Enabled || cfg.MCPEnabled {
 		t.Fatalf("defaults: %+v", cfg)
 	}
 	if cfg.DataDir != "/config/data" {
@@ -60,6 +60,7 @@ func TestValidation(t *testing.T) {
 		"base url":        {EnvBaseURL: "example.test"},
 		"log format":      {EnvLogFormat: "xml"},
 		"log level":       {EnvLogLevel: "loud"},
+		"mcp bool":        {EnvMCPEnabled: "on please"},
 		"metrics bool":    {EnvMetricsEnabled: "maybe"},
 		"trusted proxies": {EnvTrustedProxies: "10.0.0.0/8,example"},
 		"metrics address": {EnvMetricsEnabled: "true", EnvMetricsListen: "9464"},
@@ -86,6 +87,17 @@ func TestTrustedProxies(t *testing.T) {
 	cfg, err = load(t, map[string]string{EnvConfigDir: "/config"}, "--trusted-proxies", "none")
 	if err != nil || len(cfg.TrustedProxies) != 0 {
 		t.Fatalf("none: %v %v", cfg.TrustedProxies, err)
+	}
+}
+
+func TestMCPEnabled(t *testing.T) {
+	cfg, err := load(t, map[string]string{EnvConfigDir: "/config", EnvMCPEnabled: "true"})
+	if err != nil || !cfg.MCPEnabled {
+		t.Fatalf("env: %v %v", cfg.MCPEnabled, err)
+	}
+	cfg, err = load(t, map[string]string{EnvConfigDir: "/config", EnvMCPEnabled: "true"}, "--mcp", "false")
+	if err != nil || cfg.MCPEnabled {
+		t.Fatalf("flag: %v %v", cfg.MCPEnabled, err)
 	}
 }
 

@@ -229,7 +229,7 @@ func TestImportListReadThrough(t *testing.T) {
 	f := newImportFixture(t, true)
 	c := f.user
 	draft := c.startList("Read", 201)
-	c.addItems(draft.Id, obj{"ref": "1", "title": "Lantern Keeper", "authors": []string{"A. Author"}, "read_through": 2})
+	c.addItems(draft.Id, obj{"ref": "1", "title": "The Lantern Keeper", "authors": []string{"A. Author"}, "read_through": 2})
 	call[apigen.Import](c, http.MethodPost, importPath(draft.Id, "/preview"), nil, 202)
 	waitImport(t, c, draft.Id)
 	applyAndWait(t, c, draft.Id)
@@ -245,7 +245,7 @@ func TestImportListReadThrough(t *testing.T) {
 	}
 	work := workOf(t, f.h, "e1")
 	wp := call[apigen.WorkProgress](c, http.MethodGet, "/api/v1/works/"+work+"/progress", nil, 200)
-	chs := call[apigen.UnifiedChapterList](c, http.MethodGet, "/api/v1/works/"+work+"/chapters", nil, 200)
+	chs := call[apigen.ChapterList](c, http.MethodGet, "/api/v1/works/"+work+"/chapters", nil, 200)
 	for _, ch := range chs.Chapters {
 		if ch.Number != nil && *ch.Number == 3 && (wp.ContinueChapterId == nil || *wp.ContinueChapterId != ch.Id) {
 			t.Fatalf("continues at %v, want %v", wp.ContinueChapterId, ch.Id)
@@ -404,7 +404,7 @@ func TestImportListUpload(t *testing.T) {
 		t.Fatalf("upload: %d %s", res.status, res.body)
 	}
 	if imp.State != apigen.ImportStatePreviewing || imp.Format != apigen.ImportFormatList || deref(imp.Name) != "From a file" ||
-		imp.Summary.Series != 2 || imp.Summary.ChaptersRead != 1 || unused(imp) != "read_through=1" {
+		imp.Summary.Series != 2 || imp.Summary.ChaptersRead != 1 || unused(imp) != "" || deref(imp.Summary.ReadThrough) != 1 {
 		t.Fatalf("new import %+v", imp)
 	}
 	waitImport(t, f.user, imp.Id)

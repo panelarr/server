@@ -82,7 +82,7 @@ func movedExtras(known []extraCopy, added []Variant, current map[uuid.UUID]bool,
 	moved := map[uuid.UUID]uuid.UUID{}
 	for _, byDate := range []bool{true, false} {
 		for _, v := range added {
-			if _, ok := moved[v.ID]; ok {
+			if _, ok := moved[v.ID]; ok || byDate && v.UploadedAt == nil {
 				continue
 			}
 			name := extraNameOf(v.Volume, v.Name, v.Number)

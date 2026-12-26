@@ -230,7 +230,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	}
 	src, err := s.host.Source(ctx, p.SourceID, adminViewer.plugins())
 	if errors.Is(err, plugins.ErrNotFound) {
-		return nil, queue.Permanent(fmt.Errorf("source %s is gone or turned off", p.SourceID))
+		return nil, queue.Permanent(errors.New(queue.ReasonSourceGone))
 	}
 	if err != nil {
 		return nil, err

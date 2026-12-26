@@ -10,9 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -25,6 +23,7 @@ import (
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/imagecache"
 	"github.com/panelarr/server/internal/plugins"
+	"github.com/panelarr/server/internal/redact"
 )
 
 // pluginError maps plugin host and plugin errors to problems.
@@ -93,36 +92,17 @@ func pluginError(ctx context.Context, err error) error {
 	return err
 }
 
-// maxMessageRunes caps a plugin's message in a problem's detail.
-const maxMessageRunes = 300
-
-var urlPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
-
-// credentialPattern is user:password@host written without a scheme. The
-// password may itself hold "@" or "/".
-var credentialPattern = regexp.MustCompile(`([^\s:@/"'<>()\[\]{}=,;]+):([^\s"'<>]*)@[A-Za-z0-9\[][^\s"'<>(),;]*`)
-
-// timeOfDay is what precedes the "@" in text such as "10:30@".
-var timeOfDay = regexp.MustCompile(`^\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?$`)
-
-func hideCredential(match string) string {
-	m := credentialPattern.FindStringSubmatch(match)
-	if strings.EqualFold(m[1], "mailto") || timeOfDay.MatchString(m[1]+":"+m[2]) {
-		return match
-	}
-	return "(credentials)"
-}
+// A long plugin message in a problem's detail keeps this much of its
+// beginning and of its end.
+const (
+	messageHead = 100
+	messageTail = 200
+)
 
 // safeMessage is a plugin's message fit to show an admin: one line, without
 // URLs or credentials (which may carry keys or tokens), and not too long.
 func safeMessage(msg string) string {
-	msg = urlPattern.ReplaceAllString(msg, "(URL)")
-	msg = credentialPattern.ReplaceAllStringFunc(msg, hideCredential)
-	msg = strings.Join(strings.Fields(msg), " ")
-	if r := []rune(msg); len(r) > maxMessageRunes {
-		msg = string(r[:maxMessageRunes]) + "…"
-	}
-	return msg
+	return redact.Shorten(redact.Clean(msg), messageHead, messageTail)
 }
 
 func toPlugin(p plugins.Plugin) apigen.Plugin {

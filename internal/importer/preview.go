@@ -54,7 +54,7 @@ const progressEvery = 500 * time.Millisecond
 // them as failed, so they neither show as running forever nor block a new
 // import.
 func (s *Service) SettleStale(ctx context.Context, userID uuid.UUID) error {
-	_, err := s.st.FailStaleImports(ctx, userID)
+	_, err := s.st.FailStaleImports(ctx, db.FailStaleImportsParams{UserID: userID, Message: queue.ReasonImportStopped})
 	return err
 }
 

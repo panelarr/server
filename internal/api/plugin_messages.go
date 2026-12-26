@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/panelarr/source-api/sdk/plugin"
@@ -83,6 +82,10 @@ func storedFailure(admin bool, stored string) string {
 // errorReason finds the reason in the text of a plugin error.
 var errorReason = regexp.MustCompile(`\(([A-Z_]+)\): `)
 
+// errorCode finds the code at the start of the text of a plugin error, which
+// a download may lead with its page.
+var errorCode = regexp.MustCompile(`^(?:page \d+: )?([a-z_]+)(?: \([A-Z_]+\))?: `)
+
 // taskError is a task's last error as the caller may see it. A task's
 // requester needn't be an admin.
 func taskError(admin bool, lastError string) string {
@@ -91,8 +94,7 @@ func taskError(admin bool, lastError string) string {
 		return ""
 	case admin:
 		return safeMessage(lastError)
-	// The queue's own words.
-	case slices.Contains([]string{"cancelled", "interrupted"}, lastError):
+	case queue.OwnReason(lastError):
 		return lastError
 	}
 	if m := errorReason.FindStringSubmatch(lastError); m != nil {
@@ -100,7 +102,26 @@ func taskError(admin bool, lastError string) string {
 			return msg
 		}
 	}
+	var code plugin.Code
+	if m := errorCode.FindStringSubmatch(lastError); m != nil && code.UnmarshalText([]byte(m[1])) == nil {
+		if msg, ok := generalByCode[code]; ok {
+			return msg
+		}
+		return generalSourceFailure
+	}
 	return "the task failed"
+}
+
+// importMessage is why an import failed as the caller may see it: it may hold
+// any error, such as the metadata service's with its address.
+func importMessage(admin bool, message string) string {
+	switch {
+	case message == "" || queue.OwnReason(message):
+		return message
+	case admin:
+		return safeMessage(message)
+	}
+	return "the import failed"
 }
 
 // eventData is an event's data as a subscriber may see it. An event is

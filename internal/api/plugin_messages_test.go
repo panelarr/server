@@ -5,6 +5,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/downloads"
+	"github.com/panelarr/server/internal/importer/mihonbackup/backuptest"
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/queue"
 )
 
@@ -39,6 +42,10 @@ func TestSafeMessage(t *testing.T) {
 		"at 10:30@… again":                     "at 10:30@… again",
 		"HTTP 403: blocked,\n  see the source": "HTTP 403: blocked, see the source",
 		"package name@1.2.3: not found":        "package name@1.2.3: not found",
+		// Long ones keep the cause at their end.
+		strings.Repeat("a", 400) + " the cause": strings.Repeat("a", 100) + "…" + strings.Repeat("a", 190) + " the cause",
+		// Cleaned before it is cut: here the cut would split the password.
+		strings.Repeat("a ", 40) + "user:" + strings.Repeat("p", 60) + "@example.com " + strings.Repeat("b ", 150): strings.Repeat("a ", 40) + "(credentials)" + " " + strings.Repeat("b ", 3) + "…" + strings.Repeat(" b", 100),
 	} {
 		if got := safeMessage(in); got != want {
 			t.Errorf("safeMessage(%q) = %q, want %q", in, got, want)
@@ -76,6 +83,86 @@ func TestTaskAndHealthText(t *testing.T) {
 		if r, m := healthText(c.admin, c.reason, c.msg); r != c.wantReason || m != c.wantMsg {
 			t.Errorf("healthText(%v, %q, %q) = %q, %q", c.admin, c.reason, c.msg, r, m)
 		}
+	}
+}
+
+// The server's own reasons are for everyone, only as whole sentences.
+func TestTaskReasonsByRole(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{
+		queue.ReasonChapterUnlisted, queue.ReasonCopyGone, queue.ReasonNoPages, queue.ReasonSourceGone, queue.ReasonImportStopped,
+	} {
+		if got := taskError(false, reason); got != reason {
+			t.Errorf("taskError(%q) = %q", reason, got)
+		}
+		for _, added := range []string{"page 1: " + reason, reason + ": " + leaky} {
+			if got := taskError(false, added); got != "the task failed" {
+				t.Errorf("taskError(%q) = %q", added, got)
+			}
+		}
+	}
+	noReason := func(code plugin.Code) string { return plugin.Errorf(code, "%s", leaky).Error() }
+	for in, want := range map[string]string{
+		noReason(plugin.CodeNotFound):                     generalByCode[plugin.CodeNotFound],
+		"page 3: " + noReason(plugin.CodeInvalidArgument): generalByCode[plugin.CodeInvalidArgument],
+		noReason(plugin.CodeInternal):                     generalSourceFailure,
+		"unavailable (SOMETHING_NEW): " + leaky:           generalSourceFailure,
+		"error: " + leaky:                                 "the task failed",
+	} {
+		if got := taskError(false, in); got != want {
+			t.Errorf("taskError(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPluginRefusalsAreCleaned(t *testing.T) {
+	t.Parallel()
+	const raw, want = "can't use https://example.com/a?b or /c?token=abc123", "can't use (URL) or /c?token=(hidden)"
+	ctx := context.Background()
+	for code, err := range map[string]error{
+		"package_rejected":   packageError(ctx, plugin.ErrInvalidArgument("%s", raw)),
+		"not_installed":      packageError(ctx, plugin.Errorf(plugin.CodeFailedPrecondition, "%s", raw)),
+		"plugin_unreachable": pluginError(ctx, &plugins.UnreachableError{Reason: raw}),
+	} {
+		var p *Problem
+		if !errors.As(err, &p) || p.Code != code || p.Detail != want {
+			t.Errorf("%s: %+v", code, err)
+		}
+	}
+}
+
+// An import's message may be any error, such as the metadata service's.
+func TestImportMessageByRole(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	backup := backuptest.Backup{Series: []backuptest.Series{{SourceID: 1001, URL: "/series/1", Title: "Salt and Iron"}}}
+	set := func(c *client, sql string, args ...any) string {
+		t.Helper()
+		imp := waitImport(t, c, c.uploadImport(backup.File(), 202).Id)
+		if _, err := f.h.st.Pool.Exec(context.Background(), sql, append(args, imp.Id)...); err != nil {
+			t.Fatal(err)
+		}
+		return imp.Id.String()
+	}
+	const failed = "UPDATE imports SET state = 'failed', message = $1 WHERE id = $2"
+	const raw = "meta: search: unavailable: Post http://meta.example.com:8080/search?api_key=abc123: refused"
+	for c, want := range map[*client]string{
+		f.user:  "the import failed",
+		f.admin: "meta: search: unavailable: Post (URL) refused",
+	} {
+		id := set(c, failed, raw)
+		if got := call[apigen.Import](c, http.MethodGet, "/api/v1/me/imports/"+id, nil, 200); deref(got.Message) != want {
+			t.Errorf("message %q, want %q", deref(got.Message), want)
+		}
+		if got := call[apigen.ImportList](c, http.MethodGet, "/api/v1/me/imports", nil, 200); deref(got.Imports[0].Message) != want {
+			t.Errorf("listed %q, want %q", deref(got.Imports[0].Message), want)
+		}
+	}
+	// The server's own sentence, for an import whose task is gone.
+	other, _ := f.h.createUser(f.admin, "other", nil)
+	id := set(other, "UPDATE imports SET state = 'previewing', task_id = NULL WHERE id = $1")
+	if got := call[apigen.Import](other, http.MethodGet, "/api/v1/me/imports/"+id, nil, 200); deref(got.Message) != queue.ReasonImportStopped {
+		t.Errorf("stopped %q", deref(got.Message))
 	}
 }
 

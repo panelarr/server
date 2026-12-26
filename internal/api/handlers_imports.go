@@ -65,7 +65,7 @@ func importError(ctx context.Context, err error) error {
 func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, error) {
 	out := apigen.Import{
 		Id: imp.ID, Format: apigen.ImportFormat(imp.Format), State: apigen.ImportState(imp.State),
-		Message: nonEmpty(imp.Message), CreatedAt: imp.CreatedAt, FinishedAt: imp.FinishedAt, Outcomes: []apigen.ImportOutcomeCount{},
+		Message: nonEmpty(importMessage(isAdmin(ctx), imp.Message)), CreatedAt: imp.CreatedAt, FinishedAt: imp.FinishedAt, Outcomes: []apigen.ImportOutcomeCount{},
 		Results: []apigen.ImportResultCount{},
 	}
 	if err := json.Unmarshal(imp.Summary, &out.Summary); err != nil {

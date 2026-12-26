@@ -109,7 +109,7 @@ type Querier interface {
 	FailInterruptedJobRuns(ctx context.Context) (int64, error)
 	// Imports whose task ended without finishing them (an admin cancelled it,
 	// or it ran out of attempts) stop counting as running.
-	FailStaleImports(ctx context.Context, userID uuid.UUID) (int64, error)
+	FailStaleImports(ctx context.Context, arg FailStaleImportsParams) (int64, error)
 	FilesOnStorage(ctx context.Context, arg FilesOnStorageParams) ([]ChapterFile, error)
 	// The user's latest import of the same file that didn't fail or get
 	// cancelled: a re-upload offers it instead of starting another.

@@ -5946,7 +5946,7 @@ components:
           $ref: "#/components/schemas/ImportState"
         message:
           type: string
-          description: Why it failed, when it did.
+          description: Why it failed, when it did. Admins see the error, cleaned; others a general sentence. The server's own reasons are shown to everyone.
         created_at:
           type: string
           format: date-time
@@ -6419,7 +6419,7 @@ components:
           type: integer
         last_error:
           type: string
-          description: Admins see the error, cleaned; a requester who isn't one a general sentence.
+          description: Admins see the error, cleaned; a requester who isn't one a general sentence. The server's own reasons are shown to everyone.
         progress:
           $ref: "#/components/schemas/JobProgress"
     JobEvent:
@@ -6666,7 +6666,7 @@ components:
           description: When a queued task may run next (retries wait).
         last_error:
           type: string
-          description: Admins see the error, cleaned; others a general sentence.
+          description: Admins see the error, cleaned; others a general sentence. The server's own reasons are shown to everyone.
         progress:
           $ref: "#/components/schemas/JobProgress"
         limit_key:

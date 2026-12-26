@@ -33,6 +33,10 @@ type Tool[In, Out any] struct {
 	// Input is the input's schema, with its limits. Nil: derived from In,
 	// which has none.
 	Input *jsonschema.Schema
+	// Shown, when set, is the input schema tools/list shows instead of
+	// Input: for a tool that checks parts of its input itself, so that one
+	// wrong value doesn't refuse the whole call.
+	Shown *jsonschema.Schema
 	// Calls is how many API calls the input makes, counted against the
 	// call rate before the tool runs. Nil: each call is counted as it is
 	// made.
@@ -47,12 +51,20 @@ type session struct {
 	caller  *auth.Principal
 	// importID is the import the call was about, for the audit line.
 	importID string
+	// shown are the input schemas tools/list shows in place of those the
+	// input is checked against.
+	shown map[string]*jsonschema.Schema
 }
 
 // importRef is an input or output that names an import.
 type importRef interface{ importRef() string }
 
 var errInternal = errors.New("internal error")
+
+// rateLimited refuses a call over the call rate.
+func rateLimited(wait int) error {
+	return &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Detail: fmt.Sprintf("too many calls: try again in %d seconds", wait)}
+}
 
 // Add registers a tool.
 func Add[In, Out any](s *Server, t Tool[In, Out]) {
@@ -64,6 +76,9 @@ func Add[In, Out any](s *Server, t Tool[In, Out]) {
 		}
 		if t.Input != nil {
 			def.InputSchema = t.Input
+		}
+		if t.Shown != nil {
+			sess.shown[t.Name] = t.Shown
 		}
 		sdk.AddTool(srv, def, func(ctx context.Context, _ *sdk.CallToolRequest, in In) (_ *sdk.CallToolResult, out Out, err error) {
 			log := s.opts.Log
@@ -81,7 +96,7 @@ func Add[In, Out any](s *Server, t Tool[In, Out]) {
 			api := &API{handler: s.opts.API, base: s.opts.BasePath, from: sess.request, web: s.opts.PublicURL}
 			take := func(calls int) error {
 				if ok, wait := s.limits.take(sess.caller.User.ID, calls); !ok {
-					return &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Detail: fmt.Sprintf("too many calls: try again in %d seconds", wait)}
+					return rateLimited(wait)
 				}
 				return nil
 			}
@@ -108,6 +123,23 @@ func Add[In, Out any](s *Server, t Tool[In, Out]) {
 			return nil, out, err
 		})
 	})
+}
+
+// showSchemas puts a tool's Shown schema into the list of tools.
+func (sess *session) showSchemas(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		res, err := next(ctx, method, req)
+		if list, is := res.(*sdk.ListToolsResult); is && err == nil {
+			for i, tool := range list.Tools {
+				if schema := sess.shown[tool.Name]; schema != nil {
+					shown := *tool // the server's own stays as it is
+					shown.InputSchema = schema
+					list.Tools[i] = &shown
+				}
+			}
+		}
+		return res, err
+	}
 }
 
 // audit logs every tool call: who called which tool, and whether it

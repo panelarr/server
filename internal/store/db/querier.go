@@ -220,6 +220,9 @@ type Querier interface {
 	ImportProgress(ctx context.Context, arg ImportProgressParams) (int64, error)
 	// Series per result of apply (those apply went through or skipped).
 	ImportResultCounts(ctx context.Context, importID uuid.UUID) ([]ImportResultCountsRow, error)
+	// A short name for what apply would go by: it changes with every item's
+	// outcome, chosen entry and result.
+	ImportRevision(ctx context.Context, importID uuid.UUID) (string, error)
 	// Imported reading the backup has no time for (it gets the upload's): it
 	// may add a missing row, and mark an existing one read, but never moves
 	// the page or time of reading done in Panelarr.
@@ -342,8 +345,10 @@ type Querier interface {
 	ReadingOrder(ctx context.Context, workID uuid.UUID) ([]ReadingOrderRow, error)
 	RemoveLibraryEntry(ctx context.Context, arg RemoveLibraryEntryParams) (int64, error)
 	// Running tasks whose lease ran out (the server stopped) go back to the
-	// queue.
-	RequeueExpiredTasks(ctx context.Context) (int64, error)
+	// queue, or fail when that was their last attempt: a task that takes the
+	// server down must not come back for ever. Never those the caller holds,
+	// however late its lease renewals are.
+	RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error)
 	// Retry by hand: a failed or cancelled task runs again with fresh attempts.
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
 	// A list's items to match again: only those nothing was decided for.
@@ -390,6 +395,8 @@ type Querier interface {
 	// every series was matched.
 	StartImportApply(ctx context.Context, arg StartImportApplyParams) (Import, error)
 	StartListPreview(ctx context.Context, id uuid.UUID) (Import, error)
+	// Leases are written and compared by the database's clock, so that of the
+	// machine running the task doesn't matter.
 	StartTask(ctx context.Context, arg StartTaskParams) (Task, error)
 	TaskStats(ctx context.Context) ([]TaskStatsRow, error)
 	TouchAPIKey(ctx context.Context, id uuid.UUID) error

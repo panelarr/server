@@ -447,7 +447,7 @@ func TestListPreviewGoesOn(t *testing.T) {
 	if _, err := n.imp.Cancel(ctx, user, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := n.imp.Apply(ctx, user, id); !errors.Is(err, ErrState) {
+	if _, err := n.imp.Apply(ctx, user, id, ""); !errors.Is(err, ErrState) {
 		t.Fatalf("apply: %v", err)
 	}
 	if err := n.q.SetPaused(KindPreview, false); err != nil {

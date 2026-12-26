@@ -24,13 +24,16 @@ LIMIT @lim
 FOR UPDATE SKIP LOCKED;
 
 -- name: StartTask :one
-UPDATE tasks SET state = 'running', attempts = attempts + 1, lease_until = @lease_until,
-    started_at = now(), updated_at = now()
+-- Leases are written and compared by the database's clock, so that of the
+-- machine running the task doesn't matter.
+UPDATE tasks SET state = 'running', attempts = attempts + 1,
+    lease_until = now() + make_interval(secs => @lease_seconds::float8), started_at = now(), updated_at = now()
 WHERE id = @id
 RETURNING *;
 
 -- name: ExtendTaskLease :exec
-UPDATE tasks SET lease_until = @lease_until WHERE id = @id AND state = 'running';
+UPDATE tasks SET lease_until = now() + make_interval(secs => @lease_seconds::float8)
+WHERE id = @id AND state = 'running';
 
 -- name: SetTaskProgress :exec
 UPDATE tasks SET progress = @progress, updated_at = now() WHERE id = @id AND state = 'running';
@@ -47,12 +50,18 @@ UPDATE tasks SET state = 'queued', last_error = @last_error, run_after = @run_af
 WHERE id = @id
 RETURNING *;
 
--- name: RequeueExpiredTasks :execrows
+-- name: RequeueExpiredTasks :many
 -- Running tasks whose lease ran out (the server stopped) go back to the
--- queue.
-UPDATE tasks SET state = 'queued', lease_until = NULL, progress = NULL, updated_at = now(),
-    last_error = 'interrupted'
-WHERE state = 'running' AND (lease_until IS NULL OR lease_until < now());
+-- queue, or fail when that was their last attempt: a task that takes the
+-- server down must not come back for ever. Never those the caller holds,
+-- however late its lease renewals are.
+UPDATE tasks SET state = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
+    last_error = CASE WHEN attempts >= max_attempts THEN @gave_up::text ELSE @interrupted::text END,
+    finished_at = CASE WHEN attempts >= max_attempts THEN now() END,
+    lease_until = NULL, progress = NULL, updated_at = now()
+WHERE state = 'running' AND (lease_until IS NULL OR lease_until < now())
+    AND id <> ALL(coalesce(@held::uuid[], '{}'))
+RETURNING *;
 
 -- name: RequeueTask :one
 -- Retry by hand: a failed or cancelled task runs again with fresh attempts.

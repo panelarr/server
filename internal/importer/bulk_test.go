@@ -24,7 +24,7 @@ func TestApplyMatchesBehindPeople(t *testing.T) {
 	}
 	n := newNode(t, st, catalogue(t).URL, t.TempDir())
 	imp := previewed(t, n, st, u.ID, fiveSeries())
-	if _, err := n.imp.Apply(ctx, u.ID, imp.ID); err != nil {
+	if _, err := n.imp.Apply(ctx, u.ID, imp.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, n.imp, u.ID, imp.ID, is(StateDone))

@@ -30,6 +30,7 @@ var mcpImportTools = []string{
 
 type mcpImport struct {
 	ID, Name, Format, Origin, State, URL string
+	Revision                             string
 	Done, Total, Items                   int
 	Counts                               map[string]int
 	Results                              map[string]int
@@ -255,7 +256,7 @@ func TestMCPImportThousandTwice(t *testing.T) {
 			t.Fatalf("%d not found", n)
 		}
 		now := mcpTool[mcpStatus](t, s, &calls, "import_status", obj{"import_id": imp.ID}).Imports[0]
-		mcpTool[mcpImport](t, s, &calls, "import_apply", obj{"import_id": imp.ID, "counts": now.Counts})
+		mcpTool[mcpImport](t, s, &calls, "import_apply", obj{"import_id": imp.ID, "counts": now.Counts, "revision": now.Revision})
 		done := mcpWait(t, s, &calls, imp.ID, "applying")
 		// The 90 clear and unclear works with reading wait for chapters
 		// that no source has brought: the second list waits for them too,
@@ -390,7 +391,7 @@ func TestMCPImportRules(t *testing.T) {
 		t.Fatalf("added %+v", added)
 	}
 	zero := map[string]int{"pending": 0, "ready": 0, "in_library": 0, "source_missing": 0, "needs_choice": 0, "not_found": 0, "not_allowed": 0}
-	if _, msg := callTool[mcpImport](t, s, "import_apply", obj{"import_id": imp.ID, "counts": zero}); msg == "" {
+	if _, msg := callTool[mcpImport](t, s, "import_apply", obj{"import_id": imp.ID, "counts": zero, "revision": "000000000000"}); msg == "" {
 		t.Error("a draft was applied")
 	}
 	mcpTool[mcpImport](t, s, &calls, "import_preview", obj{"import_id": imp.ID})
@@ -409,7 +410,7 @@ func TestMCPImportRules(t *testing.T) {
 	// Counts that aren't the import's: nothing starts.
 	wrong := maps.Clone(preview.Counts)
 	wrong["ready"]++
-	if _, msg := callTool[mcpImport](t, s, "import_apply", obj{"import_id": imp.ID, "counts": wrong}); !strings.Contains(msg, "import_counts_changed") {
+	if _, msg := callTool[mcpImport](t, s, "import_apply", obj{"import_id": imp.ID, "counts": wrong, "revision": preview.Revision}); !strings.Contains(msg, "import_changed") {
 		t.Errorf("wrong counts: %q", msg)
 	}
 	// Counts that were right before a choice aren't any more.
@@ -419,7 +420,7 @@ func TestMCPImportRules(t *testing.T) {
 		t.Fatalf("refusals %+v", got)
 	}
 	mcpTool[mcpResolved](t, s, &calls, "import_resolve", obj{"import_id": imp.ID, "choices": []obj{{"idx": 0, "entry_id": "e1"}}})
-	if _, msg := callTool[mcpImport](t, s, "import_apply", obj{"import_id": imp.ID, "counts": preview.Counts}); !strings.Contains(msg, "import_counts_changed") {
+	if _, msg := callTool[mcpImport](t, s, "import_apply", obj{"import_id": imp.ID, "counts": preview.Counts, "revision": preview.Revision}); !strings.Contains(msg, "import_changed") {
 		t.Errorf("stale counts: %q", msg)
 	}
 	if got := mcpTool[mcpStatus](t, s, &calls, "import_status", obj{}); len(got.Imports) != 1 || got.Imports[0].State != "preview" {
@@ -439,7 +440,7 @@ func TestMCPImportRules(t *testing.T) {
 		"import_status":    {"import_id": imp.ID},
 		"import_items":     {"import_id": imp.ID},
 		"import_resolve":   {"import_id": imp.ID, "choices": []obj{{"idx": 0, "skip": true}}},
-		"import_apply":     {"import_id": imp.ID, "counts": preview.Counts},
+		"import_apply":     {"import_id": imp.ID, "counts": preview.Counts, "revision": preview.Revision},
 	} {
 		if _, msg := callTool[obj](t, other, name, args); !strings.Contains(msg, "no such import") {
 			t.Errorf("%s of another user: %q", name, msg)
@@ -454,7 +455,7 @@ func TestMCPImportRules(t *testing.T) {
 	if got := mcpTool[mcpStatus](t, read, &calls, "import_status", obj{}); len(got.Imports) != 1 {
 		t.Fatalf("read key %+v", got)
 	}
-	if _, msg := callTool[obj](t, read, "import_apply", obj{"import_id": imp.ID, "counts": preview.Counts}); !strings.Contains(msg, "insufficient_scope") {
+	if _, msg := callTool[obj](t, read, "import_apply", obj{"import_id": imp.ID, "counts": preview.Counts, "revision": preview.Revision}); !strings.Contains(msg, "insufficient_scope") {
 		t.Errorf("apply with a read key: %q", msg)
 	}
 

@@ -649,6 +649,12 @@ func (s *Service) Counts(ctx context.Context, id uuid.UUID) ([]db.ImportOutcomeC
 	return s.st.ImportOutcomeCounts(ctx, id)
 }
 
+// Revision names what apply would go by; it changes with every choice,
+// skip and new match.
+func (s *Service) Revision(ctx context.Context, id uuid.UUID) (string, error) {
+	return s.st.ImportRevision(ctx, id)
+}
+
 // ApplyProgress is how far an apply is: series gone through out of those
 // to apply.
 func (s *Service) ApplyProgress(ctx context.Context, id uuid.UUID) (db.ImportApplyProgressRow, error) {

@@ -193,7 +193,7 @@ func TestApplyResumesAfterARestart(t *testing.T) {
 		}
 	}
 	first.q.SetPaused(KindPending, true) //nolint:errcheck // a known kind
-	if _, err := first.imp.Apply(context.Background(), user, imp.ID); err != nil {
+	if _, err := first.imp.Apply(context.Background(), user, imp.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the first apply to reach series 1", func() bool {
@@ -273,7 +273,7 @@ func TestCancelMidway(t *testing.T) {
 			<-release
 		}
 	}
-	if _, err := n.imp.Apply(context.Background(), user, imp.ID); err != nil {
+	if _, err := n.imp.Apply(context.Background(), user, imp.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	<-reached
@@ -284,7 +284,7 @@ func TestCancelMidway(t *testing.T) {
 	}
 	// Applied again at once, while the cancelled task still runs: refused,
 	// rather than handed that dying task (the import would end failed).
-	if _, err := n.imp.Apply(context.Background(), user, imp.ID); !errors.Is(err, ErrRunning) {
+	if _, err := n.imp.Apply(context.Background(), user, imp.ID, ""); !errors.Is(err, ErrRunning) {
 		close(release)
 		t.Fatalf("apply while the cancelled task runs: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestCancelMidway(t *testing.T) {
 		again = append(again, idx)
 		mu.Unlock()
 	}
-	if _, err := n.imp.Apply(context.Background(), user, imp.ID); err != nil {
+	if _, err := n.imp.Apply(context.Background(), user, imp.ID, ""); err != nil {
 		t.Fatalf("apply a cancelled import: %v", err)
 	}
 	if done := waitState(t, n.imp, user, imp.ID, is(StateDone, StateFailed)); done.State != StateDone || done.FinishedAt == nil {
@@ -339,7 +339,7 @@ func TestCancelMidway(t *testing.T) {
 		t.Fatalf("%d library entries", c)
 	}
 	// Done: not again.
-	if _, err := n.imp.Apply(context.Background(), user, imp.ID); !errors.Is(err, ErrState) {
+	if _, err := n.imp.Apply(context.Background(), user, imp.ID, ""); !errors.Is(err, ErrState) {
 		t.Fatalf("apply a done import: %v", err)
 	}
 }
@@ -359,7 +359,7 @@ func TestApplyNeedsAFinishedPreview(t *testing.T) {
 	if _, err := s.Cancel(context.Background(), user, imp.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Apply(context.Background(), user, imp.ID); !errors.Is(err, ErrState) {
+	if _, err := s.Apply(context.Background(), user, imp.ID, ""); !errors.Is(err, ErrState) {
 		t.Fatalf("apply: %v", err)
 	}
 }

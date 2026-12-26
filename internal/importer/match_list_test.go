@@ -629,7 +629,7 @@ func TestRematch(t *testing.T) {
 	if _, err := f.n.imp.Resolve(ctx, f.user, id, 2, Resolution{Skip: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.n.imp.Apply(ctx, f.user, id); err != nil {
+	if _, err := f.n.imp.Apply(ctx, f.user, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, f.n.imp, f.user, id, is(StateDone))
@@ -667,7 +667,7 @@ func TestRematch(t *testing.T) {
 	if imp, err := f.n.imp.Get(ctx, f.user, id); err != nil || imp.State != StatePreview {
 		t.Fatalf("a refused call changed the state to %s (%v)", imp.State, err)
 	}
-	if _, err := f.n.imp.Apply(ctx, f.user, id); err != nil {
+	if _, err := f.n.imp.Apply(ctx, f.user, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, f.n.imp, f.user, id, is(StateDone))

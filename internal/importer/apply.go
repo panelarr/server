@@ -382,7 +382,8 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 	if err != nil {
 		return err
 	}
-	return s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+	waiting := false
+	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		row, err := q.LockImportItem(ctx, db.LockImportItemParams{ImportID: it.ImportID, Idx: it.Idx})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // deleted meanwhile
@@ -424,8 +425,21 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		if res.unplaced > 0 && len(res.pending) == 0 {
 			fin.Message = joinMessage(fin.Message, fmt.Sprintf(whyNotPlacedFmt, res.unplaced))
 		}
+		waiting = fin.Pending > 0
 		return q.FinishImportItem(ctx, fin)
 	})
+	if err != nil || !waiting {
+		return err
+	}
+	// The work's chapters may have been rebuilt after place looked for them
+	// and before the commit above: WorkChaptersChanged saw nothing waiting
+	// then, so nobody would place them until import.pending's next try. Now
+	// that what waits is visible, look once more. The series is applied
+	// either way: an error here is left to import.pending.
+	if _, err := s.placePending(ctx, it.ImportID, it.Idx); err != nil {
+		s.log.WarnContext(ctx, "place imported chapters after apply", "import", it.ImportID, "idx", it.Idx, "err", err)
+	}
+	return nil
 }
 
 // placement is what placing a series' chapters did.
@@ -800,8 +814,14 @@ type Resolution struct {
 
 // Resolve sets the work of one of an import's series by hand, or skips it.
 // Before apply the choice waits for apply; after, the series is applied
-// right away.
+// right away. While a list's preview is stopped early, no entry can be
+// chosen: nothing was applied yet, and the preview can go on.
 func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution) (db.ImportItem, error) {
+	// Read before the state: once nothing is pending, it stays so.
+	pending, err := s.st.ImportHasPendingItems(ctx, id)
+	if err != nil {
+		return db.ImportItem{}, err
+	}
 	imp, err := s.Get(ctx, userID, id)
 	if err != nil {
 		return db.ImportItem{}, err
@@ -840,6 +860,9 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	case it.Result == "" && (it.Outcome == OutcomeNeedsChoice || it.Outcome == OutcomeNotFound):
 	default:
 		return db.ImportItem{}, ErrItemState
+	}
+	if pending && imp.Format == FormatList && (imp.State == StateCancelled || imp.State == StateFailed) {
+		return db.ImportItem{}, ErrPreviewUnfinished
 	}
 	v, err := s.viewer(ctx, userID)
 	if err != nil {
@@ -881,10 +904,8 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 		return db.ImportItem{}, &NotAllowedError{whyMayNotAdd}
 	case si.state == sourceNotAllowed:
 		return db.ImportItem{}, &NotAllowedError{whySource}
-	case si.usable != nil:
-		choice.Outcome = OutcomeReady
 	default:
-		choice.Outcome = OutcomeSourceMissing
+		choice.Outcome = si.clearOutcome()
 	}
 	if err := s.setChoice(ctx, choice); err != nil {
 		return db.ImportItem{}, err

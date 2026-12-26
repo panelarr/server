@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -215,6 +216,11 @@ func (s *Server) authorize(routes chi.Routes) func(http.Handler) http.Handler {
 				return
 			}
 			if err := validateRequest(r, pol, rc); err != nil {
+				var mb *http.MaxBytesError
+				if errors.As(err, &mb) {
+					writeProblem(w, r, NewProblem(http.StatusRequestEntityTooLarge, "too_large", "the request body is over "+strconv.FormatInt(mb.Limit>>10, 10)+" KiB"))
+					return
+				}
 				writeProblem(w, r, validationProblem(err))
 				return
 			}

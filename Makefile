@@ -18,6 +18,8 @@ VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev
 LDFLAGS  := -s -w -X github.com/panelarr/server/internal/buildinfo.Version=$(VERSION)
 # The spec to compare against for breaking changes.
 API_BASE ?= origin/main
+# Breaking changes accepted on purpose, one exact finding per line.
+API_ACCEPTED := api/accepted-breaking.txt
 # The web app release embedded by `make web` (empty: keep what's there).
 WEB_VERSION ?=
 WEB_REPO    ?= panelarr/web
@@ -79,7 +81,11 @@ gen-check: gen ## Fail if generated code is out of date
 api-breaking: ## Fail if api/openapi.yaml breaks clients compared with $(API_BASE)
 	@if git cat-file -e $(API_BASE):api/openapi.yaml 2>/dev/null; then \
 		git show $(API_BASE):api/openapi.yaml > $(BIN)/openapi.base.yaml && \
-		$(BIN)/oasdiff breaking --fail-on ERR $(BIN)/openapi.base.yaml api/openapi.yaml; \
+		found=$$($(BIN)/oasdiff breaking -f singleline $(BIN)/openapi.base.yaml api/openapi.yaml | grep -c '^error'); \
+		left=$$($(BIN)/oasdiff breaking -f singleline --err-ignore $(API_ACCEPTED) $(BIN)/openapi.base.yaml api/openapi.yaml | grep -c '^error'); \
+		stale=$$(($$(grep -c '^- ' $(API_ACCEPTED)) - found + left)); \
+		if [ $$stale -gt 0 ]; then echo "note: $$stale line(s) of $(API_ACCEPTED) match nothing any more: remove them"; fi; \
+		$(BIN)/oasdiff breaking --fail-on ERR --err-ignore $(API_ACCEPTED) $(BIN)/openapi.base.yaml api/openapi.yaml; \
 	else echo "$(API_BASE) has no api/openapi.yaml yet; nothing to compare"; fi
 
 web: ## Embed the web app release WEB_VERSION (downloaded and checked against its .sha256)

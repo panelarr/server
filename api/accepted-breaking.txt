@@ -1,0 +1,22 @@
+Breaking changes of api/openapi.yaml that were accepted on purpose.
+
+"make api-breaking" doesn't fail on them (oasdiff --err-ignore). Each line that
+starts with "- " accepts one finding, by its exact operation and its exact text;
+the reason follows the colon. No patterns: any other change still fails, also a
+further value in the same enum. Adding a line needs a maintainer's yes.
+
+A line can go once the base branch has the change, since the check then no longer
+reports it. The check says when that is so.
+
+- GET /me/imports added the new `draft` enum value to the `imports/items/state` response property for the response status `200`: a list being filled is an import that has not started; clients show an unknown state neutrally (docs/api.md).
+- GET /me/imports added the new `list` enum value to the `imports/items/format` response property for the response status `200`: lists are imported like backups; clients show an unknown format neutrally (docs/api.md).
+- POST /me/imports added the new `draft` enum value to the `state` response property for the response status `200`: a list being filled is an import that has not started; clients show an unknown state neutrally (docs/api.md).
+- POST /me/imports added the new `draft` enum value to the `state` response property for the response status `202`: a list being filled is an import that has not started; clients show an unknown state neutrally (docs/api.md).
+- POST /me/imports added the new `list` enum value to the `format` response property for the response status `200`: lists are imported like backups; clients show an unknown format neutrally (docs/api.md).
+- POST /me/imports added the new `list` enum value to the `format` response property for the response status `202`: lists are imported like backups; clients show an unknown format neutrally (docs/api.md).
+- GET /me/imports/{id} added the new `draft` enum value to the `state` response property for the response status `200`: a list being filled is an import that has not started; clients show an unknown state neutrally (docs/api.md).
+- GET /me/imports/{id} added the new `list` enum value to the `format` response property for the response status `200`: lists are imported like backups; clients show an unknown format neutrally (docs/api.md).
+- POST /me/imports/{id}/apply added the new `draft` enum value to the `state` response property for the response status `202`: a list being filled is an import that has not started; clients show an unknown state neutrally (docs/api.md).
+- POST /me/imports/{id}/apply added the new `list` enum value to the `format` response property for the response status `202`: lists are imported like backups; clients show an unknown format neutrally (docs/api.md).
+- POST /me/imports/{id}/cancel added the new `draft` enum value to the `state` response property for the response status `200`: a list being filled is an import that has not started; clients show an unknown state neutrally (docs/api.md).
+- POST /me/imports/{id}/cancel added the new `list` enum value to the `format` response property for the response status `200`: lists are imported like backups; clients show an unknown format neutrally (docs/api.md).

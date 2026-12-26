@@ -29,6 +29,7 @@ type payload struct {
 
 // Source states of a series, for the user.
 const (
+	sourceNone       = "" // an item of a list names no source
 	sourceUsable     = "usable"
 	sourceNotAllowed = "not_allowed"
 	sourceMissing    = "missing"
@@ -184,6 +185,14 @@ type sourceInfo struct {
 	state  string
 }
 
+// clearOutcome is the outcome of a series whose work is clear.
+func (si sourceInfo) clearOutcome() string {
+	if si.usable != nil || si.state == sourceNone {
+		return OutcomeReady
+	}
+	return OutcomeSourceMissing
+}
+
 // matcher matches one import's series for one user.
 type matcher struct {
 	s       *Service
@@ -198,6 +207,9 @@ type matchResult struct {
 }
 
 func (m *matcher) source(ctx context.Context, compatID string) (sourceInfo, error) {
+	if compatID == "" {
+		return sourceInfo{state: sourceNone}, nil
+	}
 	if si, ok := m.sources[compatID]; ok {
 		return si, nil
 	}
@@ -226,9 +238,14 @@ func (m *matcher) source(ctx context.Context, compatID string) (sourceInfo, erro
 // the same series attached on one of the backup source's Panelarr
 // sources; (2) the catalogue, by the source's own details of the series;
 // (3) when the source isn't usable, the catalogue by the backup's title
-// and people. Then the user's grants decide the outcome.
+// and people. An item of a list has no source: its chosen entry, else (3).
+// Then the user's grants decide the outcome.
 func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (matchResult, error) {
 	si, err := m.source(ctx, it.SourceCompatID)
+	if err != nil {
+		return matchResult{}, err
+	}
+	list, err := Details(it.List)
 	if err != nil {
 		return matchResult{}, err
 	}
@@ -246,9 +263,34 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			return matchResult{}, err
 		}
 	}
+	useEntry := func(entryID string) error {
+		res.entryID = entryID
+		w, err := m.s.st.GetWorkByEntry(ctx, entryID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		workID = w.ID
+		return err
+	}
+	chosen := list != nil && list.EntryID != ""
+	if chosen {
+		switch e, err := m.s.meta.GetEntry(ctx, list.EntryID, "", m.v.Meta()); {
+		case err == nil:
+			if err := useEntry(e.GetId()); err != nil {
+				return matchResult{}, err
+			}
+		case errors.Is(err, meta.ErrNotFound):
+			res.message = whyEntryGone
+		default:
+			return matchResult{}, err
+		}
+	}
 	var strongAbove bool
-	if workID == uuid.Nil {
+	if workID == uuid.Nil && res.entryID == "" {
 		names, people := []string{it.Title}, append(splitPeople(it.Author), splitPeople(it.Artist)...)
+		if list != nil {
+			names, people = append(names, list.AltTitles...), list.Authors
+		}
 		if si.usable != nil {
 			if se, err := m.s.host.Series(ctx, m.v.Plugins(), si.usable.ID, it.SeriesKey); err == nil {
 				names = append([]string{se.GetTitle()}, se.GetAltTitles()...)
@@ -282,16 +324,13 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 				Score: c.Score, MatchedTitle: c.MatchedTitle, AuthorsMatch: c.AuthorsMatch,
 			})
 		}
-		if em.Strong != nil {
+		// A chosen entry that is gone isn't replaced by a guess: the user
+		// picks from the candidates.
+		if em.Strong != nil && !chosen {
 			if !m.v.AllowsRating(meta.RatingName(em.Strong.Entry.GetContentRating())) {
 				strongAbove = true
 			} else {
-				res.entryID = em.Strong.Entry.GetId()
-				w, err := m.s.st.GetWorkByEntry(ctx, res.entryID)
-				switch {
-				case err == nil:
-					workID = w.ID
-				case !errors.Is(err, pgx.ErrNoRows):
+				if err := useEntry(em.Strong.Entry.GetId()); err != nil {
 					return matchResult{}, err
 				}
 			}
@@ -319,10 +358,8 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		return m.notAllowed(res, "your account may not add works"), nil
 	case si.state == sourceNotAllowed:
 		return m.notAllowed(res, "you may not use this source"), nil
-	case res.entryID != "" && si.usable != nil:
-		res.outcome = OutcomeReady
 	case res.entryID != "":
-		res.outcome = OutcomeSourceMissing
+		res.outcome = si.clearOutcome()
 	case len(res.candidates) > 0:
 		res.outcome = OutcomeNeedsChoice
 	default:

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package importer imports a user's library and reading state from
-// another app's backup into their own account: the file is parsed once on
-// upload, its series are matched in the background (the preview), and the
-// user reviews the outcome before applying it. See docs/import.md.
+// Package importer imports a user's library and reading state into their
+// own account, from another app's backup (parsed once on upload) or from a
+// list of titles (collected in a draft, or uploaded): the series are
+// matched in the background (the preview), and the user reviews the
+// outcome before applying it. See docs/import.md.
 package importer
 
 import (
@@ -209,6 +210,15 @@ type Summary struct {
 	ClampedTimes int           `json:"clamped_times,omitempty"`
 	Categories   []Category    `json:"categories"`
 	PackageHints []PackageHint `json:"package_hints,omitempty"`
+	// NotUsedYet are the fields of a list that are only kept so far.
+	NotUsedYet []UnusedField `json:"not_used_yet,omitempty"`
+}
+
+// UnusedField is a field of a list's items that nothing acts on yet, with
+// how many items have it.
+type UnusedField struct {
+	Field  string `json:"field"`
+	Series int    `json:"series"`
 }
 
 // Category is a category of the backup with how many series it holds.
@@ -256,6 +266,16 @@ type Candidate struct {
 // The file is copied to a temporary file (hashed on the way) and deleted
 // once parsed; the database keeps only the parsed series.
 func (s *Service) Upload(ctx context.Context, v library.Viewer, file io.Reader) (db.Import, bool, error) {
+	empty := &BadBackupError{fmt.Errorf("%w: the file is empty", mihonbackup.ErrNotBackup)}
+	return s.receive(ctx, v, file, empty, s.parseAndStore)
+}
+
+// receive takes an uploaded file in: it copies it to a temporary file,
+// checks that v may start an import, and calls store with it under the
+// gate. empty is the error for an empty file.
+func (s *Service) receive(ctx context.Context, v library.Viewer, file io.Reader, empty error,
+	store func(ctx context.Context, v library.Viewer, f *os.File, sum string) (db.Import, bool, error),
+) (db.Import, bool, error) {
 	if s.opts.TempDir != "" {
 		if err := os.MkdirAll(s.opts.TempDir, 0o750); err != nil {
 			return db.Import{}, false, err
@@ -279,7 +299,7 @@ func (s *Service) Upload(ctx context.Context, v library.Viewer, file io.Reader) 
 		return db.Import{}, false, err
 	}
 	if n == 0 {
-		return db.Import{}, false, &BadBackupError{fmt.Errorf("%w: the file is empty", mihonbackup.ErrNotBackup)}
+		return db.Import{}, false, empty
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	if prev, err := s.st.FindImportByFile(ctx, db.FindImportByFileParams{UserID: v.UserID, FileSha256: sum}); err == nil {
@@ -312,7 +332,7 @@ func (s *Service) Upload(ctx context.Context, v library.Viewer, file io.Reader) 
 		return db.Import{}, false, ErrBusy
 	}
 	defer s.opts.Gate.Release()
-	return s.parseAndStore(ctx, v, f, sum)
+	return store(ctx, v, f, sum)
 }
 
 func (s *Service) parseAndStore(ctx context.Context, v library.Viewer, f *os.File, sum string) (db.Import, bool, error) {
@@ -365,21 +385,28 @@ func (s *Service) parseAndStore(ctx context.Context, v library.Viewer, f *os.Fil
 		})); err != nil {
 			return err
 		}
-		t, _, err := s.queue.EnqueueWith(ctx, q, queue.NewTask{
-			Kind: KindPreview, Payload: payload{ImportID: imp.ID}, DedupeKey: "import.preview." + imp.ID.String(),
-			Priority: -10, CreatedBy: v.UserID,
-		})
-		if err != nil {
-			return err
-		}
-		imp.TaskID = uuid.NullUUID{UUID: t.ID, Valid: true}
-		return q.SetImportTask(ctx, db.SetImportTaskParams{ID: imp.ID, TaskID: imp.TaskID})
+		_, err = s.enqueuePreview(ctx, q, &imp)
+		return err
 	})
 	if err != nil {
 		return db.Import{}, false, err
 	}
 	s.log.InfoContext(ctx, "import uploaded", "component", "audit", "actor", v.UserID, "import", imp.ID, "series", series)
 	return imp, true, nil
+}
+
+// enqueuePreview queues an import's preview and records its task. created
+// is false when an earlier preview's task is still live.
+func (s *Service) enqueuePreview(ctx context.Context, q *db.Queries, imp *db.Import) (bool, error) {
+	t, created, err := s.queue.EnqueueWith(ctx, q, queue.NewTask{
+		Kind: KindPreview, Payload: payload{ImportID: imp.ID}, DedupeKey: "import.preview." + imp.ID.String(),
+		Priority: -10, CreatedBy: imp.UserID,
+	})
+	if err != nil {
+		return false, err
+	}
+	imp.TaskID = uuid.NullUUID{UUID: t.ID, Valid: true}
+	return created, q.SetImportTask(ctx, db.SetImportTaskParams{ID: imp.ID, TaskID: imp.TaskID})
 }
 
 // gcEvery is how many bytes of rows an upload builds between collections.

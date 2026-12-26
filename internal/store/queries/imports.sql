@@ -49,7 +49,7 @@ VALUES (@import_id, @idx, @title, @author, @artist, @source_compat_id, @source_n
 
 -- name: PendingImportItems :many
 -- The next series the preview hasn't matched yet.
-SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key
+SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, list
 FROM import_items WHERE import_id = @import_id AND outcome = 'pending' AND idx > @after
 ORDER BY idx LIMIT @lim;
 
@@ -77,7 +77,7 @@ GROUP BY source_compat_id ORDER BY source_compat_id;
 -- name: ListImportItems :many
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories,
     outcome, work_id, entry_id, source_id, source_state, candidates, chapters_read, bookmarks, pending, message,
-    result, applied_at, placed, unplaced, jsonb_array_length(chapters)::int AS chapters
+    result, applied_at, placed, unplaced, ref, list, jsonb_array_length(chapters)::int AS chapters
 FROM import_items
 WHERE import_id = @import_id AND (sqlc.narg(outcome)::text IS NULL OR outcome = sqlc.narg(outcome))
   AND (sqlc.narg(result)::text IS NULL OR result = sqlc.narg(result)) AND idx > @after
@@ -132,6 +132,10 @@ ORDER BY idx LIMIT @lim;
 SELECT count(*) FILTER (WHERE applied_at IS NOT NULL)::int AS done,
     count(*) FILTER (WHERE applied_at IS NOT NULL OR (result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))::int AS total
 FROM import_items WHERE import_id = $1;
+
+-- name: ImportHasPendingItems :one
+-- Whether a preview still has items to match.
+SELECT EXISTS (SELECT 1 FROM import_items WHERE import_id = $1 AND outcome = 'pending');
 
 -- name: GetImportItem :one
 SELECT * FROM import_items WHERE import_id = @import_id AND idx = @idx;
@@ -216,3 +220,63 @@ SELECT @user_id, c.id, c.work_id, x.created_at
 FROM (SELECT unnest(@chapter_ids::uuid[]) AS chapter_id, unnest(@created_at::timestamptz[]) AS created_at) AS x
 JOIN chapters c ON c.id = x.chapter_id
 ON CONFLICT (user_id, chapter_id) DO NOTHING;
+
+-- name: CreateListImport :one
+-- A list, as an open draft or (uploaded whole) previewing. No row when the
+-- user has an open draft already; a second running import still violates
+-- imports_running_key.
+INSERT INTO imports (user_id, format, name, file_sha256, state, summary)
+VALUES (@user_id, 'list', @name, @file_sha256, @state, @summary)
+ON CONFLICT (user_id) WHERE state = 'draft' DO NOTHING
+RETURNING *;
+
+-- name: GetImportDraft :one
+SELECT * FROM imports WHERE user_id = $1 AND state = 'draft';
+
+-- name: LockImport :one
+-- Adding to a draft and starting its preview take this lock, so items
+-- never arrive once matching started.
+SELECT * FROM imports WHERE id = @id AND user_id = @user_id FOR UPDATE;
+
+-- name: StartListPreview :one
+UPDATE imports SET state = 'previewing', message = '', finished_at = NULL
+WHERE id = @id
+RETURNING *;
+
+-- name: SetImportSummary :exec
+UPDATE imports SET summary = @summary WHERE id = @id;
+
+-- name: ImportListRefs :many
+-- The items of a list that have one of the refs.
+SELECT ref, idx, coalesce((list->'counts'->>'chapters')::int, 0)::int AS chapters
+FROM import_items WHERE import_id = @import_id AND ref <> '' AND ref = ANY(@refs::text[]);
+
+-- name: UpsertImportListItem :exec
+-- An item of a draft: new at its idx, or replacing the one there.
+INSERT INTO import_items (import_id, idx, ref, title, author, source_compat_id, series_key, added_at, categories, chapters, chapters_read, bookmarks, list)
+VALUES (@import_id, @idx, @ref, @title, @author, '', '', @added_at, @categories, @chapters, @chapters_read, @bookmarks, @list)
+ON CONFLICT (import_id, idx) DO UPDATE SET
+    title = EXCLUDED.title, author = EXCLUDED.author, added_at = EXCLUDED.added_at, categories = EXCLUDED.categories,
+    chapters = EXCLUDED.chapters, chapters_read = EXCLUDED.chapters_read, bookmarks = EXCLUDED.bookmarks, list = EXCLUDED.list;
+
+-- name: ImportListTotals :one
+-- What a list holds, and how many items have the fields nothing uses yet.
+SELECT count(*)::int AS items, count(*) FILTER (WHERE outcome = 'pending')::int AS pending,
+    coalesce(max(idx), -1)::int AS last_idx,
+    coalesce(sum(chapters_read), 0)::int AS chapters_read, coalesce(sum(bookmarks), 0)::int AS bookmarks,
+    coalesce(sum((list->'counts'->>'chapters')::int), 0)::int AS chapters,
+    coalesce(sum((list->'counts'->>'in_progress')::int), 0)::int AS in_progress,
+    coalesce(sum((list->'counts'->>'dated')::int), 0)::int AS dated,
+    count(*) FILTER (WHERE list->'year' IS NOT NULL)::int AS with_year,
+    count(*) FILTER (WHERE list->'type' IS NOT NULL)::int AS with_type,
+    count(*) FILTER (WHERE list->'external_ids' IS NOT NULL)::int AS with_external_ids,
+    count(*) FILTER (WHERE list->'last_read_at' IS NOT NULL)::int AS with_last_read_at,
+    count(*) FILTER (WHERE list->'read_through' IS NOT NULL)::int AS with_read_through,
+    count(*) FILTER (WHERE cardinality(categories) > 0)::int AS with_categories
+FROM import_items WHERE import_id = $1;
+
+-- name: ImportListCategories :many
+-- The categories of a list's items with how many items each has.
+SELECT c.name::text AS name, count(*)::int AS series
+FROM import_items i, unnest(i.categories) AS c(name)
+WHERE i.import_id = $1 GROUP BY c.name ORDER BY series DESC, c.name;

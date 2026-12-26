@@ -688,7 +688,8 @@ type ReadingStats struct {
 	Started bool
 	// LastReadAt is when the user last read in it; LatestChapterAt when
 	// its newest chapter came out (or was first seen); LastUpdatedAt when
-	// a later check last found a chapter of it (nil when none ever was).
+	// a later check last found a chapter of it that is available or that
+	// the user finished (nil when there is none).
 	LastReadAt, LatestChapterAt, LastUpdatedAt *time.Time
 	// Continue is the chapter "Continue" opens.
 	Continue *uuid.UUID
@@ -742,10 +743,17 @@ func (s *Service) LibraryStats(ctx context.Context, userID uuid.UUID, workIDs []
 	order := map[uuid.UUID][]readingChapter{}
 	for _, c := range chs {
 		order[c.WorkID] = append(order[c.WorkID], readingChapter{ID: c.ID, Available: c.Available})
+		st := out[c.WorkID]
+		// A finished chapter keeps counting while no source lists it, so
+		// the work doesn't move when one drops it and lists it again.
+		if (c.Available || finished[c.ID]) && c.AppearedAt != nil && (st.LastUpdatedAt == nil || c.AppearedAt.After(*st.LastUpdatedAt)) {
+			appeared := *c.AppearedAt
+			st.LastUpdatedAt = &appeared
+			out[c.WorkID] = st
+		}
 		if !c.Available {
 			continue
 		}
-		st := out[c.WorkID]
 		st.Chapters++
 		if !finished[c.ID] {
 			st.Unread++
@@ -756,10 +764,6 @@ func (s *Service) LibraryStats(ctx context.Context, userID uuid.UUID, workIDs []
 		}
 		if st.LatestChapterAt == nil || at.After(*st.LatestChapterAt) {
 			st.LatestChapterAt = &at
-		}
-		if c.AppearedAt != nil && (st.LastUpdatedAt == nil || c.AppearedAt.After(*st.LastUpdatedAt)) {
-			appeared := *c.AppearedAt
-			st.LastUpdatedAt = &appeared
 		}
 		out[c.WorkID] = st
 	}

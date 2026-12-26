@@ -5731,9 +5731,11 @@ components:
           type: string
           format: date-time
           description: >-
-            When Panelarr last found a new chapter of it in a later check (the newest
-            of its available chapters that appeared after the work was first listed);
-            absent when none ever did.
+            When Panelarr last found a new chapter of it in a later check: the newest
+            appearance among the chapters that appeared after the work was first listed
+            and are available, or that you finished (those count even while no source
+            lists them, so the date can differ between users). Absent when there is no
+            such chapter.
     LibraryView:
       type: object
       description: A saved view of your library.

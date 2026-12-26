@@ -81,6 +81,9 @@ func NewService(st *store.Store, host *plugins.Host, q *queue.Queue, lim *limits
 type updatePayload struct {
 	SeriesID uuid.UUID `json:"series_id"`
 	SourceID string    `json:"source_id"`
+	// First: queued because the series was just attached. What waits for a
+	// work's chapters, and a person asking for the work, look for it.
+	First bool `json:"first,omitempty"`
 }
 
 // updateLogAttrs names the series and source of a chapter check in the
@@ -100,8 +103,12 @@ func updateLogAttrs(raw []byte) []any {
 
 // QueueUpdate queues a chapter check of an attached series.
 func (s *Service) QueueUpdate(ctx context.Context, se db.SourceSeries, by uuid.UUID, priority int32, runAfter time.Time) (db.Task, error) {
+	return s.queueUpdate(ctx, updatePayload{SeriesID: se.ID, SourceID: se.SourceID}, se, by, priority, runAfter)
+}
+
+func (s *Service) queueUpdate(ctx context.Context, p updatePayload, se db.SourceSeries, by uuid.UUID, priority int32, runAfter time.Time) (db.Task, error) {
 	t, _, err := s.queue.Enqueue(ctx, queue.NewTask{
-		Kind: KindUpdateSeries, Payload: updatePayload{SeriesID: se.ID, SourceID: se.SourceID}, DedupeKey: "update:" + se.ID.String(),
+		Kind: KindUpdateSeries, Payload: p, DedupeKey: "update:" + se.ID.String(),
 		LimitKey: "source:" + se.SourceID, CreatedBy: by, Priority: priority, RunAfter: runAfter,
 	})
 	return t, err
@@ -120,7 +127,8 @@ func (s *Service) SeriesAttached(ctx context.Context, se db.SourceSeries, bulk b
 	if bulk {
 		priority = bulkFirstCheckPriority
 	}
-	if _, err := s.QueueUpdate(ctx, se, uuid.Nil, priority, time.Time{}); err != nil {
+	first := updatePayload{SeriesID: se.ID, SourceID: se.SourceID, First: true}
+	if _, err := s.queueUpdate(ctx, first, se, uuid.Nil, priority, time.Time{}); err != nil {
 		s.log.WarnContext(ctx, "queue chapter check", "series", se.ID, "err", err)
 	}
 }
@@ -165,9 +173,34 @@ func (s *Service) UnifyAll(ctx context.Context) (int, error) {
 	return len(works), nil
 }
 
-// Refresh queues chapter checks of every attached series of a work, ahead
-// of scheduled ones.
-func (s *Service) Refresh(ctx context.Context, workID, by uuid.UUID) (int, error) {
+// Asked is what asking for a work's chapter check did.
+type Asked struct {
+	// Queued counts the checks queued, one per attached series.
+	Queued int
+	// Matching: the work is still being matched with sources; what that
+	// attaches is checked next.
+	Matching bool
+}
+
+// Refresh is a person asking for one work: it queues chapter checks of the
+// attached series, and brings forward the matching and first checks that
+// still wait, e.g. behind downloads after an import.
+func (s *Service) Refresh(ctx context.Context, workID, by uuid.UUID) (Asked, error) {
+	n, err := s.checkSeries(ctx, workID, by)
+	if err != nil {
+		return Asked{}, err
+	}
+	kinds, err := s.st.HurryWorkStart(ctx, workID)
+	if err != nil {
+		return Asked{}, err
+	}
+	matching := slices.ContainsFunc(kinds, func(k string) bool { return k != KindUpdateSeries })
+	return Asked{Queued: n, Matching: matching}, nil
+}
+
+// checkSeries queues chapter checks of every attached series of a work,
+// ahead of scheduled ones.
+func (s *Service) checkSeries(ctx context.Context, workID, by uuid.UUID) (int, error) {
 	series, err := s.st.AttachedSourceSeries(ctx, workID)
 	if err != nil {
 		return 0, err

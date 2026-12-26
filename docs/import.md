@@ -326,7 +326,11 @@ Chapters can also arrive while apply records the series: after it looked for the
 visible to the hook. So apply looks once more after the commit; whichever commits last sees the other. An error there
 doesn't fail the series, which is applied: `import.pending` tries again.
 
-After 24 hours (`importer.PendingFor`), what is left counts as `unplaced` and the series' message says so. A chapter
+An import's works are matched and first checked behind downloads, which can take days. So what waits has no deadline
+while the work's matching or the first check of one of its series is queued or running. 24 hours
+(`importer.PendingFor`) after that is over (chapters listed, no source found, the check failed for good or was
+cancelled; noticed at the next retry, at most 3 hours later), what is left counts as `unplaced` and the series'
+message says so. A later, scheduled check of a series that was never listed doesn't stop the clock again. A chapter
 without a number that has no key to go by is unplaced right away. Each chapter is placed once and never again, so a
 chapter the user marks unread later stays unread.
 
@@ -381,7 +385,7 @@ Nothing is ignored silently. The import's `summary.not_used_yet` names each kept
 in the draft and in the preview, and an unknown field (a score, a status, notes) is refused.
 
 Two things to know until later versions change them: a chapter without `read_at` counts as read when the import was
-created, so History shows it at that time; and chapters Panelarr doesn't know yet wait 24 hours, as for backups.
+created, so History shows it at that time; and chapters Panelarr doesn't know yet wait as for backups.
 
 ### Limits
 

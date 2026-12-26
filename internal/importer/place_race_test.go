@@ -71,7 +71,7 @@ func (f raceFixture) item(t *testing.T) db.ImportItem {
 func (f raceFixture) placedOnce(t *testing.T) {
 	t.Helper()
 	waitFor(t, "chapter 1 to be placed", func() bool { return f.item(t).Pending == 0 })
-	if _, err := f.n.imp.placePending(context.Background(), f.imp.ID, 0); err != nil {
+	if _, _, err := f.n.imp.placePending(context.Background(), f.imp.ID, 0); err != nil {
 		t.Fatal(err)
 	}
 	if it := f.item(t); it.Placed != 1 || it.Unplaced != 0 || it.Result != ResultApplied {

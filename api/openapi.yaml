@@ -3832,12 +3832,15 @@ paths:
       operationId: refreshWork
       tags: [chapters]
       summary: Check the work's sources for new chapters now
+      description: >-
+        Also brings forward matching and first chapter checks the work still
+        waits for, e.g. after an import.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/WorkId"
       responses:
         "202":
-          description: Checks queued, one per attached series.
+          description: Checks queued, one per attached series, and whether matching is still under way.
           content:
             application/json:
               schema:
@@ -4710,7 +4713,8 @@ paths:
         already in Panelarr. Applying a backup again adds
         nothing twice (result `already_imported`). Chapters Panelarr doesn't
         know yet (a newly attached series is checked first) are placed
-        when they appear, for up to 24 hours (`pending`).
+        when they appear, for up to 24 hours after the work's matching and
+        first check are done (`pending`).
 
         Progress is reported like the preview's (`import.progress`, then
         `import.finished`). Any other import (still previewing, applying
@@ -5820,6 +5824,12 @@ components:
       properties:
         queued:
           type: integer
+          description: Chapter checks queued, one per attached series.
+        matching:
+          type: boolean
+          description: >-
+            Only for one work: it is still being matched with sources, and
+            what that attaches is checked next.
 
     WorkSummary:
       type: object
@@ -6534,7 +6544,7 @@ components:
           description: Chapters that couldn't be placed (no number, or no such chapter in Panelarr after 24 hours).
         pending:
           type: integer
-          description: Chapters waiting for the work's chapters to be known; placed when they appear, for up to 24 hours.
+          description: Chapters waiting for the work's chapters to be known; placed when they appear, for up to 24 hours after its matching and first check.
     ImportResolve:
       type: object
       description: Either a catalogue entry or skip.

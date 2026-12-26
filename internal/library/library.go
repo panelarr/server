@@ -234,8 +234,24 @@ func (s *Service) AddWith(ctx context.Context, v Viewer, entryID string, attach 
 		if _, err := s.rematch(ctx, w.ID, v.UserID, false, priority); err != nil {
 			s.log.WarnContext(ctx, "start matching", "work", w.ID, "err", err)
 		}
+	} else if !opts.Bulk {
+		// Added by hand while it may still wait from an import.
+		if err := s.bringForward(ctx, v, w); err != nil {
+			s.log.WarnContext(ctx, "bring a work forward", "work", w.ID, "err", err)
+		}
 	}
 	return out, nil
+}
+
+// bringForward raises the matching and first checks a work still waits for
+// to a person's priority, when v can see the work.
+func (s *Service) bringForward(ctx context.Context, v Viewer, w db.Work) error {
+	attached, err := s.attachedSources(ctx, []uuid.UUID{w.ID})
+	if err != nil || !v.Visible(w, attached[w.ID]) {
+		return err
+	}
+	_, err = s.st.HurryWorkStart(ctx, w.ID)
+	return err
 }
 
 func workOf(r db.UpsertWorkRow) db.Work {

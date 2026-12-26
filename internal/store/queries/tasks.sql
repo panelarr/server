@@ -100,3 +100,36 @@ RETURNING *;
 SELECT * FROM tasks
 WHERE kind = @kind AND state IN ('queued', 'running') AND payload ->> @field::text = @value::text
 ORDER BY created_at;
+
+-- name: HurryWorkStart :many
+-- A person asked for this work: raises what still has to happen before it
+-- has chapters (matching it, and the first check of a series) to the
+-- priority of a person's own request, 10 and 15. It only raises, queues
+-- nothing and returns the kinds of the live tasks. A running match passes
+-- the new priority on to what it queues. A check is a first one when the
+-- attach that queued it said so: a later, scheduled check of a series that
+-- was never listed isn't.
+UPDATE tasks SET priority = greatest(priority, CASE WHEN kind = 'update.series' THEN 15 ELSE 10 END), updated_at = now()
+WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+        SELECT 'match:' || sqlc.arg(work_id)::uuid
+        UNION ALL
+        SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = sqlc.arg(work_id)::uuid
+        UNION ALL
+        SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = sqlc.arg(work_id)::uuid))
+    AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+RETURNING kind;
+
+-- name: WorkStartLive :one
+-- Whether a work's matching or a first check of it is queued or running
+-- (the same tasks as HurryWorkStart): until then it may have no chapters
+-- only because its turn hasn't come.
+SELECT EXISTS (
+    SELECT 1 FROM tasks
+    WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+            SELECT 'match:' || sqlc.arg(work_id)::uuid
+            UNION ALL
+            SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = sqlc.arg(work_id)::uuid
+            UNION ALL
+            SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = sqlc.arg(work_id)::uuid))
+        AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+);

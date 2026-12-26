@@ -157,7 +157,7 @@ func (s *Service) handleMatchWork(ctx context.Context, t *queue.Task) (any, erro
 		}
 		if _, _, err := s.queue.Enqueue(ctx, queue.NewTask{
 			Kind: KindMatchSource, Payload: matchSourcePayload{WorkID: p.WorkID, SourceID: src.ID},
-			DedupeKey: "match:" + p.WorkID.String() + ":" + src.ID, LimitKey: "source:" + src.ID, CreatedBy: by, Priority: t.Priority,
+			DedupeKey: "match:" + p.WorkID.String() + ":" + src.ID, LimitKey: "source:" + src.ID, CreatedBy: by, Priority: s.priorityNow(ctx, t),
 		}); err != nil {
 			return nil, err
 		}
@@ -233,6 +233,16 @@ type candidate struct {
 	score    float64
 	matched  string
 	evidence Evidence
+}
+
+// priorityNow is a running task's priority as it is now: a person may have
+// asked for the work since it was claimed.
+func (s *Service) priorityNow(ctx context.Context, t *queue.Task) int32 {
+	cur, err := s.st.GetTask(ctx, t.ID)
+	if err != nil {
+		return t.Priority
+	}
+	return cur.Priority
 }
 
 // handleMatchSource searches one source for a work.
@@ -381,7 +391,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	msg := fmt.Sprintf("%d candidates", len(cands))
 	if attached != nil {
 		msg = "attached " + attached.Title
-		s.hooks.SeriesAttached(ctx, *attached, t.Priority < 0)
+		s.hooks.SeriesAttached(ctx, *attached, s.priorityNow(ctx, t) < 0)
 	}
 	if err := s.st.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
 		WorkID: p.WorkID, SourceID: src.ID, Status: status, Message: msg, Queries: nonNil(queries),

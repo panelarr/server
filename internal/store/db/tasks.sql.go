@@ -320,6 +320,45 @@ func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, err
 	return i, err
 }
 
+const hurryWorkStart = `-- name: HurryWorkStart :many
+UPDATE tasks SET priority = greatest(priority, CASE WHEN kind = 'update.series' THEN 15 ELSE 10 END), updated_at = now()
+WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+        SELECT 'match:' || $1::uuid
+        UNION ALL
+        SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = $1::uuid
+        UNION ALL
+        SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = $1::uuid))
+    AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+RETURNING kind
+`
+
+// A person asked for this work: raises what still has to happen before it
+// has chapters (matching it, and the first check of a series) to the
+// priority of a person's own request, 10 and 15. It only raises, queues
+// nothing and returns the kinds of the live tasks. A running match passes
+// the new priority on to what it queues. A check is a first one when the
+// attach that queued it said so: a later, scheduled check of a series that
+// was never listed isn't.
+func (q *Queries) HurryWorkStart(ctx context.Context, workID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, hurryWorkStart, workID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			return nil, err
+		}
+		items = append(items, kind)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertTask = `-- name: InsertTask :one
 INSERT INTO tasks (kind, payload, dedupe_key, limit_key, priority, max_attempts, run_after, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -658,4 +697,27 @@ func (q *Queries) UnclaimTask(ctx context.Context, id uuid.UUID) (Task, error) {
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const workStartLive = `-- name: WorkStartLive :one
+SELECT EXISTS (
+    SELECT 1 FROM tasks
+    WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+            SELECT 'match:' || $1::uuid
+            UNION ALL
+            SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = $1::uuid
+            UNION ALL
+            SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = $1::uuid))
+        AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+)
+`
+
+// Whether a work's matching or a first check of it is queued or running
+// (the same tasks as HurryWorkStart): until then it may have no chapters
+// only because its turn hasn't come.
+func (q *Queries) WorkStartLive(ctx context.Context, workID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, workStartLive, workID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

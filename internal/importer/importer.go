@@ -178,6 +178,8 @@ type Service struct {
 	// afterApplyItem runs after apply went through a series (tests).
 	afterApplyItem func(idx int32)
 	now            func() time.Time
+	// lookupTimeout is the constant of that name, shorter in tests.
+	lookupTimeout time.Duration
 }
 
 // NewService returns the importer and registers its task kinds on q.
@@ -191,7 +193,7 @@ func NewService(st *store.Store, lib *library.Service, m *meta.Service, host *pl
 	if opts.GateWait == 0 {
 		opts.GateWait = 3 * time.Second
 	}
-	s := &Service{st: st, lib: lib, meta: m, host: host, queue: q, hub: hub, log: log, opts: opts, now: time.Now}
+	s := &Service{st: st, lib: lib, meta: m, host: host, queue: q, hub: hub, log: log, opts: opts, now: time.Now, lookupTimeout: lookupTimeout}
 	q.Register(KindPreview, queue.Kind{Handler: s.handlePreview, Concurrency: 2, MaxAttempts: 5})
 	q.Register(KindApply, queue.Kind{Handler: s.handleApply, Concurrency: 2, MaxAttempts: 5})
 	q.Register(KindPlace, queue.Kind{Handler: s.handlePlace, Concurrency: 2, MaxAttempts: 3})

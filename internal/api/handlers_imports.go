@@ -52,6 +52,8 @@ func importError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusConflict, "import_empty", "the draft has no items: add some first")
 	case errors.Is(err, importer.ErrPreviewState):
 		return NewProblem(http.StatusConflict, "import_state", "only a draft can be previewed, or a list whose preview stopped before every item was matched")
+	case errors.Is(err, importer.ErrPreviewUnfinished):
+		return NewProblem(http.StatusConflict, "import_preview_unfinished", "the list's preview stopped before every item was matched: preview it again, then choose")
 	case errors.As(err, &na):
 		return NewProblem(http.StatusUnprocessableEntity, "not_allowed", na.Reason)
 	case err == nil:

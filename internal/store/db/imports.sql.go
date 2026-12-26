@@ -606,6 +606,18 @@ func (q *Queries) ImportBookmarks(ctx context.Context, arg ImportBookmarksParams
 	return result.RowsAffected(), nil
 }
 
+const importHasPendingItems = `-- name: ImportHasPendingItems :one
+SELECT EXISTS (SELECT 1 FROM import_items WHERE import_id = $1 AND outcome = 'pending')
+`
+
+// Whether a preview still has items to match.
+func (q *Queries) ImportHasPendingItems(ctx context.Context, importID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, importHasPendingItems, importID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const importItemsToApply = `-- name: ImportItemsToApply :many
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list FROM import_items
 WHERE import_id = $1 AND applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing') AND idx > $2

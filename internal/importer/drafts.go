@@ -30,6 +30,9 @@ var (
 	// ErrPreviewState: previewing an import that isn't a draft, nor a list
 	// whose preview stopped early.
 	ErrPreviewState = errors.New("importer: the import can't be previewed in its state")
+	// ErrPreviewUnfinished: choosing an entry for a list whose preview
+	// stopped early, which would apply it before the list is previewed.
+	ErrPreviewUnfinished = errors.New("importer: the list's preview isn't finished")
 )
 
 // DraftOpenError: the user has another draft open.

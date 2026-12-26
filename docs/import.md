@@ -397,7 +397,11 @@ created, so History shows it at that time; and chapters Panelarr doesn't know ye
 
 A draft answers for each item: `accepted`, `replaced` or `invalid` with the field and the reason. One bad item doesn't
 stop the others. A file is taken whole or not at all, and names up to 20 problems at once: with a file, the caller can
-correct it and send it again, and a partly imported file would be hard to notice.
+correct it and send it again, and a partly imported file would be hard to notice. It is read as strictly as a call:
+names match with their letter case, and `null` is refused. A byte order mark at the start is accepted.
+
+A chapter with `read_at` but no `read`, `page` or `bookmark` makes its item `invalid`, and so does a number listed twice
+among the chapters an item keeps: either would lose part of what was sent.
 
 ### Drafts
 
@@ -407,11 +411,13 @@ correct it and send it again, and a partly imported file would be hard to notice
 - **Items and the preview don't overlap.** Adding a batch and starting the preview both lock the import's row. A preview
   started while a batch is being added starts after it, with the whole batch; a batch after that is refused.
 - **An interrupted preview goes on.** A backup can be uploaded again; a draft's items can't. So the preview of a list
-  that was cancelled or failed can be started again, and matches what is left.
+  that was cancelled or failed can be started again, and matches what is left. Until then no entry can be chosen for
+  its items (`409`, `import_preview_unfinished`), since a choice after a cancel applies at once. Skipping works.
 
 ### Matching
 
 An item names no source. When its work is clear it is therefore `ready`, never `source_missing`, and no package is
 suggested. A work is clear by the same rule as for backups (one entry with the exact title and a shared author), so
-titles without authors need a choice. A chosen `entry_id` that is gone, or above the user's content rating limit, is
+titles without authors need a choice. The catalogue is searched with the first 500 bytes of a
+title and compared with all of it. A chosen `entry_id` that is gone, or above the user's content rating limit, is
 never replaced by a guess: the item gets the candidates found by title, and a message.

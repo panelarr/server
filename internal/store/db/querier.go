@@ -177,6 +177,8 @@ type Querier interface {
 	ImportApplyProgress(ctx context.Context, importID uuid.UUID) (ImportApplyProgressRow, error)
 	// Bookmarks an import adds; existing ones (and their times) stay.
 	ImportBookmarks(ctx context.Context, arg ImportBookmarksParams) (int64, error)
+	// Whether a preview still has items to match.
+	ImportHasPendingItems(ctx context.Context, importID uuid.UUID) (bool, error)
 	// The next series apply hasn't gone through yet, in file order.
 	ImportItemsToApply(ctx context.Context, arg ImportItemsToApplyParams) ([]ImportItem, error)
 	// The categories of a list's items with how many items each has.

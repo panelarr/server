@@ -95,6 +95,11 @@ func TestListItemLimits(t *testing.T) {
 		{"chapters.0.number", func(it *ListItem) { it.Chapters = num(-0.5) }},
 		{"chapters.0.page", func(it *ListItem) { it.Chapters = num(1); it.Chapters[0].Page = 10_001 }},
 		{"chapters.0.read_at", func(it *ListItem) { it.Chapters = num(1); it.Chapters[0].ReadAt = at("1969-12-31T00:00:00Z") }},
+		{"chapters.0.read", func(it *ListItem) { it.Chapters = []ListChapter{{Number: &one, ReadAt: &readAt}} }},
+		{"", func(it *ListItem) { it.Chapters = []ListChapter{{Number: &one, ReadAt: &readAt, Page: 2}} }},
+		{"", func(it *ListItem) { it.Chapters = []ListChapter{{Number: &one, ReadAt: &readAt, Bookmark: true}} }},
+		{"chapters.1.number", func(it *ListItem) { it.Chapters = append(num(1), ListChapter{Number: &one, Page: 3}) }},
+		{"", func(it *ListItem) { it.Chapters = append(num(1), ListChapter{Number: &one}) }},
 	} {
 		it := ListItem{Ref: "r", Title: "T"}
 		c.change(&it)
@@ -175,7 +180,19 @@ func TestReadList(t *testing.T) {
 	}
 	for _, c := range []struct{ in, field string }{
 		{`{"name":"N","items":[` + item + `]}`, ""},
-		{`{"items":[{"ref":"1","title":"T","year":null,"chapters":[{"number":1,"read_at":null}]}]} `, ""},
+		{"\xef\xbb\xbf" + `{"items":[` + item + `]} `, ""},
+		{`{"items":[{"ref":"1","title":"T","year":null}]}`, "items.0.year"},
+		{`{"items":[{"ref":"1","title":"T","entry_id":null}]}`, "items.0.entry_id"},
+		{`{"items":[{"ref":"1","title":"T","authors":[null]}]}`, "items.0.authors.0"},
+		{`{"items":[{"ref":"1","title":"T","chapters":[{"number":1,"read":null}]}]}`, "items.0.chapters.0.read"},
+		{`{"items":[{"ref":"1","Title":"T"}]}`, "items.0"},
+		{`{"items":[{"ref":"1","title":"T","chapters":[{"number":1,"Read":true}]}]}`, "items.0.chapters.0"},
+		{`{"Items":[` + item + `]}`, "Items"},
+		{`{"name":null,"items":[` + item + `]}`, "name"},
+		{`{"items":null}`, "items"},
+		{`{"items":[{"ref":"1","title":"T","added_at":"2024-03-01"}]}`, "items.0.added_at"},
+		{`{"items":[{"ref":"1","title":"T","chapters":[{"number":1,"read":true,"read_at":"yesterday"}]}]}`, "items.0.chapters.0.read_at"},
+		{`{"items":[{"ref":"1","title":"T","external_ids":[{"provider":"anilist","id":7}]}]}`, "items.0.external_ids.0.id"},
 		{many(MaxListItems, "T"), ""},
 		{many(MaxListItems+1, "T"), "items"},
 		{`[` + item + `]`, "file"},

@@ -4509,7 +4509,9 @@ paths:
         The whole list at once, instead of a draft: a JSON file (an
         `ImportListFile`) as the multipart field `file`, at most 64 MiB
         (larger bodies answer `413`, code `too_large`). The items are the
-        ones `POST /me/imports/{id}/items` takes, with the same limits.
+        ones `POST /me/imports/{id}/items` takes, with the same limits, and
+        are read as strictly: unknown names (letter case counts) and `null`
+        are refused. A byte order mark at the start is fine.
 
         The file is taken whole or not at all: when anything in it isn't
         right, `422`, code `bad_list`, with up to 20 `errors` that name
@@ -4778,7 +4780,10 @@ paths:
         `{"skip": true}` leaves out a series that hasn't been applied.
 
         While the import runs, `409`, code `import_running`. A series in
-        another state answers `409`, code `import_item_state`.
+        another state answers `409`, code `import_item_state`. A list whose
+        preview was cancelled or failed before every item was matched takes
+        no entry, only `skip`: `409`, code `import_preview_unfinished`.
+        Preview it again first.
       x-panelarr-access: user
       requestBody:
         required: true
@@ -6135,7 +6140,7 @@ components:
           description: At most 500 characters.
         alt_titles:
           type: array
-          description: Other titles, for matching; at most 50 of 500 characters. The title and the first two are searched for, all are compared.
+          description: Other titles, for matching; at most 50 of 500 characters. The title and the first two are searched for (up to 500 bytes of each), all are compared.
           items:
             type: string
         authors:
@@ -6192,7 +6197,11 @@ components:
           description: The ID there, as text, at most 200 characters.
     ImportListChapter:
       type: object
-      description: A chapter's reading. One that is neither read nor bookmarked and has no page has nothing to import and isn't kept.
+      description: |
+        A chapter's reading. One that is neither read nor bookmarked and has no
+        page has nothing to import and isn't kept; with `read_at` it makes the
+        item `invalid`, as the date would be lost. Of the chapters kept, each
+        number once.
       additionalProperties: false
       required: [number]
       properties:

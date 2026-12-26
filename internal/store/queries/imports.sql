@@ -133,6 +133,10 @@ SELECT count(*) FILTER (WHERE applied_at IS NOT NULL)::int AS done,
     count(*) FILTER (WHERE applied_at IS NOT NULL OR (result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))::int AS total
 FROM import_items WHERE import_id = $1;
 
+-- name: ImportHasPendingItems :one
+-- Whether a preview still has items to match.
+SELECT EXISTS (SELECT 1 FROM import_items WHERE import_id = $1 AND outcome = 'pending');
+
 -- name: GetImportItem :one
 SELECT * FROM import_items WHERE import_id = @import_id AND idx = @idx;
 

@@ -32,7 +32,8 @@ CREATE UNIQUE INDEX import_items_ref_key ON import_items (import_id, ref) WHERE 
 
 -- +goose Down
 -- The previous version knows no lists. What they imported stays in the
--- users' libraries; only their records go.
+-- users' libraries, but every list import is deleted with its items: open
+-- drafts too, and reading that still waits for its chapters.
 DELETE FROM imports WHERE format = 'list';
 DROP INDEX import_items_ref_key;
 ALTER TABLE import_items DROP COLUMN list, DROP COLUMN ref;

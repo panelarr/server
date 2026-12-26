@@ -814,8 +814,14 @@ type Resolution struct {
 
 // Resolve sets the work of one of an import's series by hand, or skips it.
 // Before apply the choice waits for apply; after, the series is applied
-// right away.
+// right away. While a list's preview is stopped early, no entry can be
+// chosen: nothing was applied yet, and the preview can go on.
 func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution) (db.ImportItem, error) {
+	// Read before the state: once nothing is pending, it stays so.
+	pending, err := s.st.ImportHasPendingItems(ctx, id)
+	if err != nil {
+		return db.ImportItem{}, err
+	}
 	imp, err := s.Get(ctx, userID, id)
 	if err != nil {
 		return db.ImportItem{}, err
@@ -854,6 +860,9 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	case it.Result == "" && (it.Outcome == OutcomeNeedsChoice || it.Outcome == OutcomeNotFound):
 	default:
 		return db.ImportItem{}, ErrItemState
+	}
+	if pending && imp.Format == FormatList && (imp.State == StateCancelled || imp.State == StateFailed) {
+		return db.ImportItem{}, ErrPreviewUnfinished
 	}
 	v, err := s.viewer(ctx, userID)
 	if err != nil {

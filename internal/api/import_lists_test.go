@@ -332,7 +332,7 @@ func TestImportListUpload(t *testing.T) {
 
 	file, err := json.Marshal(obj{"name": "From a file", "items": []obj{
 		{"ref": "a", "title": "Paper Cranes", "authors": []string{"A. Author"}, "chapters": []obj{{"number": 1, "read": true}}},
-		{"ref": "b", "title": "Nothing Like This", "year": nil, "read_through": 3},
+		{"ref": "b", "title": "Nothing Like This", "read_through": 3},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -400,4 +400,67 @@ func TestImportListStartedTwiceAtOnce(t *testing.T) {
 	if created != 1 || len(ids) != 1 {
 		t.Fatalf("%d created, %d drafts", created, len(ids))
 	}
+}
+
+// TestImportLongTitle: a title may have 500 characters, more bytes than the
+// metadata service takes in a search. The preview cuts the search text, of a
+// list and of a backup.
+func TestImportLongTitle(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	long := strings.Repeat("紙の鶴", 166) + "紙の" // 500 characters, 1500 bytes
+	imp := f.user.startList("Long", 201)
+	f.user.addItems(imp.Id,
+		obj{"ref": "a", "title": long, "alt_titles": []string{"x" + strings.TrimSuffix(long, "の")}},
+		obj{"ref": "b", "title": "Paper Cranes", "authors": []string{"A. Author"}})
+	call[apigen.Import](f.user, http.MethodPost, importPath(imp.Id, "/preview"), nil, 202)
+	if got := waitImport(t, f.user, imp.Id); got.State != apigen.ImportStatePreview {
+		t.Fatalf("list %s %s", got.State, deref(got.Message))
+	}
+	if got := outcomes(importItems(t, f.user, imp.Id, "")); got != "0:not_found 1:ready" {
+		t.Fatalf("outcomes %s", got)
+	}
+
+	backup := importBackup()
+	backup.Series = backup.Series[:2]
+	backup.Series[0].Title = long
+	got := waitImport(t, f.user, f.user.uploadImport(backup.File(), 202).Id)
+	if got.State != apigen.ImportStatePreview {
+		t.Fatalf("backup %s %s", got.State, deref(got.Message))
+	}
+}
+
+// TestImportListResolveWhilePreviewStopped: the preview of a list can go on
+// after a cancel, so choosing an entry then must not change the library.
+func TestImportListResolveWhilePreviewStopped(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, false)
+	imp := f.user.startList("Stopped", 201)
+	f.user.addItems(imp.Id, obj{"ref": "a", "title": "Paper Cranes"}, obj{"ref": "b", "title": "Nothing Like This"})
+	if err := f.h.queue.SetPaused(importer.KindPreview, true); err != nil {
+		t.Fatal(err)
+	}
+	call[apigen.Import](f.user, http.MethodPost, importPath(imp.Id, "/preview"), nil, 202)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.h.st.Pool.Exec(context.Background(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first item was matched when it was cancelled.
+	exec(`UPDATE import_items SET outcome = 'needs_choice' WHERE import_id = $1 AND idx = 0`, imp.Id)
+	call[apigen.Import](f.user, http.MethodPost, importPath(imp.Id, "/cancel"), nil, 200)
+	path := importPath(imp.Id, "/items/0/resolve")
+	for _, state := range []string{"cancelled", "failed"} {
+		exec(`UPDATE imports SET state = $2 WHERE id = $1`, imp.Id, state)
+		f.user.expectProblem(http.MethodPost, path, obj{"entry_id": "e1"}, 409, "import_preview_unfinished")
+	}
+	if it := importItems(t, f.user, imp.Id, "")[0]; it.Result != nil || it.AppliedAt != nil || it.Outcome != apigen.ImportOutcomeNeedsChoice {
+		t.Fatalf("item %+v", it)
+	}
+	if _, ok := entryAddedAt(t, f.h, f.userID, "e1"); ok {
+		t.Fatal("the work is in the library")
+	}
+	// Skipping changes nothing in the library, so it works.
+	call[apigen.ImportItem](f.user, http.MethodPost, path, obj{"skip": true}, 200)
 }

@@ -3,14 +3,17 @@
 package importer
 
 import (
-	"bytes"
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -220,6 +223,7 @@ func rowOfItem(it ListItem) (listRow, *FieldError) {
 		return bad("chapters", "at most %d", maxItemChapters)
 	}
 	chs := []Chapter{}
+	listed := map[float64]bool{}
 	for i, c := range it.Chapters {
 		field := fmt.Sprintf("chapters.%d.", i)
 		if c.Number == nil {
@@ -236,8 +240,16 @@ func rowOfItem(it ListItem) (listRow, *FieldError) {
 			return listRow{}, ferr
 		}
 		if !c.Read && !c.Bookmark && c.Page == 0 {
+			if at != nil {
+				return bad(field+"read", "a chapter with read_at needs read, page or bookmark, or none of it would be kept")
+			}
 			continue // nothing to import
 		}
+		// Placing merges a number's entries into one, losing a page or time.
+		if listed[*c.Number] {
+			return bad(field+"number", "an earlier chapter of this item has the same number")
+		}
+		listed[*c.Number] = true
 		ch := Chapter{Number: float32(*c.Number), Read: c.Read, Page: int64(c.Page), Bookmark: c.Bookmark}
 		if at != nil {
 			ch.ReadAt = at.UnixMilli()
@@ -363,7 +375,12 @@ func (b *listBudget) admit(row listRow, replaces int32) *FieldError {
 // item's text and the rows. The file is taken whole or not at all: a
 // *BadListError names everything wrong with it, up to maxFileErrors.
 func readList(r io.Reader) (string, []listRow, error) {
-	dec := json.NewDecoder(r)
+	// Some editors start a file with a byte order mark.
+	br := bufio.NewReader(r)
+	if b, _ := br.Peek(3); string(b) == "\xef\xbb\xbf" {
+		_, _ = br.Discard(3)
+	}
+	dec := json.NewDecoder(br)
 	var errs []FieldError
 	bad := func(field, message string) error {
 		errs = append(errs, FieldError{field, clip(message)})
@@ -412,6 +429,9 @@ func readList(r io.Reader) (string, []listRow, error) {
 			var raw json.RawMessage
 			if err := dec.Decode(&raw); err != nil {
 				return "", nil, broken(err)
+			}
+			if isNull(raw) {
+				return "", nil, bad("name", whyNull)
 			}
 			if err := json.Unmarshal(raw, &name); err != nil {
 				return "", nil, bad("name", "must be text")
@@ -474,25 +494,84 @@ func readList(r io.Reader) (string, []listRow, error) {
 }
 
 // rowOfRaw decodes one item of a file, as strictly as the API's own
-// validation: unknown fields are refused.
+// validation.
 func rowOfRaw(raw json.RawMessage) (listRow, *FieldError) {
 	if len(raw) > maxItemSize {
 		return listRow{}, &FieldError{"", fmt.Sprintf("at most %d KiB of JSON per item", maxItemSize>>10)}
 	}
-	if len(raw) == 0 || raw[0] != '{' {
-		return listRow{}, &FieldError{"", "must be an object"}
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 	var it ListItem
-	if err := dec.Decode(&it); err != nil {
-		var te *json.UnmarshalTypeError
-		if errors.As(err, &te) {
-			return listRow{}, &FieldError{te.Field, "wrong type: " + te.Value}
-		}
-		return listRow{}, &FieldError{"", strings.TrimPrefix(err.Error(), "json: ")}
+	if ferr := decodeStrict("", raw, reflect.ValueOf(&it).Elem()); ferr != nil {
+		return listRow{}, ferr
 	}
 	return rowOfItem(it)
+}
+
+const whyNull = "can't be null; leave it out"
+
+func isNull(raw []byte) bool { return string(raw) == "null" }
+
+// decodeStrict reads raw, the value of the field at path, into v. Unlike
+// encoding/json it refuses null and a name in another letter case, as the
+// API does, and it says which field is wrong.
+func decodeStrict(path string, raw json.RawMessage, v reflect.Value) *FieldError {
+	if isNull(raw) {
+		return &FieldError{path, whyNull}
+	}
+	if v.Kind() == reflect.Pointer {
+		v.Set(reflect.New(v.Type().Elem()))
+		v = v.Elem()
+	}
+	at := func(name string) string {
+		if path == "" {
+			return name
+		}
+		return path + "." + name
+	}
+	switch {
+	case v.Type() == reflect.TypeFor[time.Time]():
+		if json.Unmarshal(raw, v.Addr().Interface()) != nil {
+			return &FieldError{path, "must be a date and time, e.g. 2024-03-01T10:00:00Z"}
+		}
+	case v.Kind() == reflect.Struct:
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return &FieldError{path, "must be an object"}
+		}
+		for i := range v.NumField() {
+			name := v.Type().Field(i).Tag.Get("json")
+			val, ok := fields[name]
+			if !ok {
+				continue
+			}
+			delete(fields, name)
+			if ferr := decodeStrict(at(name), val, v.Field(i)); ferr != nil {
+				return ferr
+			}
+		}
+		if len(fields) > 0 {
+			return &FieldError{path, fmt.Sprintf("unknown field %q", slices.Sorted(maps.Keys(fields))[0])}
+		}
+	case v.Kind() == reflect.Slice:
+		var elems []json.RawMessage
+		if json.Unmarshal(raw, &elems) != nil {
+			return &FieldError{path, "must be a list"}
+		}
+		v.Set(reflect.MakeSlice(v.Type(), len(elems), len(elems)))
+		for i, e := range elems {
+			if ferr := decodeStrict(at(strconv.Itoa(i)), e, v.Index(i)); ferr != nil {
+				return ferr
+			}
+		}
+	default:
+		if err := json.Unmarshal(raw, v.Addr().Interface()); err != nil {
+			var te *json.UnmarshalTypeError
+			if errors.As(err, &te) {
+				return &FieldError{path, "wrong type: " + te.Value}
+			}
+			return &FieldError{path, strings.TrimPrefix(err.Error(), "json: ")}
+		}
+	}
+	return nil
 }
 
 // clip shortens a message that may quote the file.

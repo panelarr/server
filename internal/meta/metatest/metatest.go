@@ -463,6 +463,10 @@ func (h *metaHandler) Search(_ context.Context, req *connect.Request[metav1.Sear
 	if err := h.failure(); err != nil {
 		return nil, err
 	}
+	// As the metadata service, which counts bytes.
+	if len(req.Msg.GetQuery()) > 500 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("query is longer than 500 characters"))
+	}
 	entries, noProviders := h.match(req.Msg.GetFilter(), req.Msg.GetQuery())
 	res := &metav1.SearchResponse{NoProviders: noProviders}
 	for _, e := range entries {

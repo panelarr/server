@@ -335,6 +335,14 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 				current[c.ID] = true
 			}
 		}
+		var unseen []Variant
+		for _, g := range groups {
+			if _, ok := byExtra[g.ExtraKey]; !ok && g.Number == nil {
+				unseen = append(unseen, g.Variants[0])
+			}
+		}
+		now := time.Now()
+		moves := movedExtras(known, unseen, current, now)
 		kept := map[uuid.UUID]bool{}
 		for _, g := range groups {
 			var cur db.Chapter
@@ -344,10 +352,9 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 			} else if cur, ok = byExtra[g.ExtraKey]; !ok {
 				// A copy under a new key of a chapter the series had:
 				// keep the chapter, with everyone's progress on it.
-				if id, moved := movedExtra(known, g.Variants[0], current, time.Now()); moved {
+				if id, moved := moves[g.Variants[0].ID]; moved {
 					i := slices.IndexFunc(existing, func(c db.Chapter) bool { return c.ID == id })
 					cur, ok = existing[i], true
-					current[id] = true
 					if err := q.SetChapterExtraKey(ctx, db.SetChapterExtraKeyParams{ID: id, ExtraKey: g.ExtraKey}); err != nil {
 						return err
 					}
@@ -363,7 +370,7 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 				announce := slices.ContainsFunc(g.Variants, func(v Variant) bool { return v.Announce })
 				if g.Number == nil {
 					v := g.Variants[0]
-					announce = announce && !knownExtra(known, v)
+					announce = announce && !knownExtra(known, v, now)
 					// The chapter isn't made yet: the copy's ID stands in for it.
 					known = append(known, extraCopy{chapterID: v.ID, seriesID: v.SeriesID, name: extraNameOf(v.Volume, v.Name, v.Number), present: true})
 				}

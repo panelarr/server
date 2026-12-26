@@ -69,46 +69,61 @@ type extraCopy struct {
 	uploadedAt *time.Time
 }
 
-// movedExtra finds the chapter that a newly listed copy takes over: one of
-// the same name that the same series listed until recently and lists no more
-// (the source changed its key). Chapters in current still have a copy listed.
-// Of several, it is the first with the copy's upload date, or else the first
-// in known, which is in list order: copies that move together keep theirs.
-func movedExtra(known []extraCopy, v Variant, current map[uuid.UUID]bool, now time.Time) (uuid.UUID, bool) {
-	name := extraNameOf(v.Volume, v.Name, v.Number)
-	first := uuid.Nil
-	for _, k := range known {
-		if k.present || k.seriesID != v.SeriesID || current[k.chapterID] || now.Sub(k.lastSeen) > movedWithin || !k.name.same(name) {
-			continue
-		}
-		if v.UploadedAt != nil && k.uploadedAt != nil && v.UploadedAt.Equal(*k.uploadedAt) {
-			return k.chapterID, true
-		}
-		if first == uuid.Nil {
-			first = k.chapterID
+// movedExtras finds the chapters that newly listed copies take over, by copy
+// ID: each takes one of the same name that the same series listed until
+// recently and lists no more (the source changed its key). Chapters in current
+// still have a copy listed; those taken are added to it.
+//
+// Copies pair by upload date first, all of them, so that a copy without a
+// match can't take the chapter of one further down the list. The rest pair in
+// the order of known, the last listed first and then by list position: copies
+// that move together keep their places.
+func movedExtras(known []extraCopy, added []Variant, current map[uuid.UUID]bool, now time.Time) map[uuid.UUID]uuid.UUID {
+	moved := map[uuid.UUID]uuid.UUID{}
+	for _, byDate := range []bool{true, false} {
+		for _, v := range added {
+			if _, ok := moved[v.ID]; ok {
+				continue
+			}
+			name := extraNameOf(v.Volume, v.Name, v.Number)
+			for _, k := range known {
+				if k.present || k.seriesID != v.SeriesID || current[k.chapterID] || now.Sub(k.lastSeen) > movedWithin || !k.name.same(name) {
+					continue
+				}
+				if byDate && (v.UploadedAt == nil || k.uploadedAt == nil || !v.UploadedAt.Equal(*k.uploadedAt)) {
+					continue
+				}
+				moved[v.ID], current[k.chapterID] = k.chapterID, true
+				break
+			}
 		}
 	}
-	return first, first != uuid.Nil
+	return moved
 }
 
 // knownExtra reports whether another series has had more chapters of this
 // name than the copy's own series: then the copy is one of those, nothing
 // new. Copies pair up one to one, so a series listing a second chapter under
-// a name lists a new one.
-func knownExtra(known []extraCopy, v Variant) bool {
+// a name lists a new one. Another series counts only while it lists a chapter
+// of the name, or did within movedWithin: one it removed long ago is past.
+func knownExtra(known []extraCopy, v Variant, now time.Time) bool {
 	name := extraNameOf(v.Volume, v.Name, v.Number)
 	// Chapters, not copies: a moved chapter has a copy under every key.
 	chapters := map[uuid.UUID]map[uuid.UUID]bool{}
+	recent := map[uuid.UUID]bool{}
 	for _, k := range known {
 		if k.name.same(name) {
 			if chapters[k.seriesID] == nil {
 				chapters[k.seriesID] = map[uuid.UUID]bool{}
 			}
 			chapters[k.seriesID][k.chapterID] = true
+			if k.present || now.Sub(k.lastSeen) <= movedWithin {
+				recent[k.seriesID] = true
+			}
 		}
 	}
-	for _, other := range chapters {
-		if len(other) > len(chapters[v.SeriesID]) {
+	for series, other := range chapters {
+		if recent[series] && len(other) > len(chapters[v.SeriesID]) {
 			return true
 		}
 	}

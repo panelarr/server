@@ -104,7 +104,8 @@ type Querier interface {
 	DropCandidates(ctx context.Context, arg DropCandidatesParams) error
 	ExtendTaskLease(ctx context.Context, arg ExtendTaskLeaseParams) error
 	// Every copy the work's attached series have or had of its unnumbered
-	// chapters, listed or not, in their sources' list order.
+	// chapters, listed or not: the last listed first, then in their sources' list
+	// order. A copy no longer listed keeps the position it had then.
 	ExtraCopies(ctx context.Context, workID uuid.UUID) ([]ExtraCopiesRow, error)
 	FailInterruptedJobRuns(ctx context.Context) (int64, error)
 	// Imports whose task ended without finishing them (an admin cancelled it,

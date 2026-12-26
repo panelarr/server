@@ -208,7 +208,13 @@ type Summary struct {
 	TrackerLinks int `json:"tracker_links"`
 	// ClampedTimes counts read times in the future that apply capped at
 	// the time it ran.
-	ClampedTimes int           `json:"clamped_times,omitempty"`
+	ClampedTimes int `json:"clamped_times,omitempty"`
+	// DroppedDates counts chapters whose exact date from a list was left
+	// out, as it would have moved "continue" back.
+	DroppedDates int `json:"dropped_dates,omitempty"`
+	// ReadThrough counts the items of a list that say up to which chapter
+	// they are read; ChaptersRead has only the chapters listed.
+	ReadThrough  int           `json:"read_through,omitempty"`
 	Categories   []Category    `json:"categories"`
 	PackageHints []PackageHint `json:"package_hints,omitempty"`
 	// NotUsedYet are the fields of a list that are only kept so far.
@@ -673,25 +679,45 @@ func (s *Service) Items(ctx context.Context, userID, id uuid.UUID, outcome, resu
 	return out, nil
 }
 
+// UsedSince: a field of a list that summaries of older imports still list
+// as not used, though it is now.
+func UsedSince(field string) bool { return field == "read_through" || field == "last_read_at" }
+
+// Waiting is the reading of an import that still waits for chapters.
+func (s *Service) Waiting(ctx context.Context, id uuid.UUID) (db.ImportWaitingRow, error) {
+	return s.st.ImportWaiting(ctx, id)
+}
+
 // Delete removes one of the user's imports with its series, stopping its
-// preview if it runs. What it already imported stays.
-func (s *Service) Delete(ctx context.Context, userID, id uuid.UUID) error {
+// preview if it runs. What it already imported stays; the reading that
+// still waited for chapters is given up, and returned.
+func (s *Service) Delete(ctx context.Context, userID, id uuid.UUID) (db.ImportWaitingRow, error) {
+	var lost db.ImportWaitingRow
 	imp, err := s.Get(ctx, userID, id)
 	if err != nil {
-		return err
+		return lost, err
 	}
 	if imp.TaskID.Valid && (imp.State == StatePreviewing || imp.State == StateApplying) {
 		if _, err := s.queue.Cancel(ctx, imp.TaskID.UUID); err != nil && !errors.Is(err, queue.ErrFinished) && !errors.Is(err, queue.ErrNotFound) {
-			return err
+			return lost, err
 		}
 	}
-	if _, err := s.st.DeleteImport(ctx, db.DeleteImportParams{ID: id, UserID: userID}); errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	} else if err != nil {
+	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		var err error
+		if lost, err = q.ImportWaiting(ctx, id); err != nil {
+			return err
+		}
+		_, err = q.DeleteImport(ctx, db.DeleteImportParams{ID: id, UserID: userID})
 		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lost, ErrNotFound
 	}
-	s.log.InfoContext(ctx, "import deleted", "component", "audit", "actor", userID, "import", id)
-	return nil
+	if err != nil {
+		return lost, err
+	}
+	s.log.InfoContext(ctx, "import deleted", "component", "audit", "actor", userID, "import", id, "series_waiting", lost.Series)
+	return lost, nil
 }
 
 func isUniqueViolation(err error) bool {

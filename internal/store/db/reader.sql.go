@@ -208,15 +208,16 @@ WITH visible AS (
     SELECT progress.user_id, progress.chapter_id, progress.work_id, progress.page, progress.pages, progress.completed, progress.updated_at FROM progress
     LEFT JOIN history_hidden ON history_hidden.user_id = progress.user_id AND history_hidden.work_id = progress.work_id
     LEFT JOIN history_cleared ON history_cleared.user_id = progress.user_id
-    WHERE progress.user_id = $5
+    WHERE progress.user_id = $5 AND progress.updated_at <> 'epoch'
       AND (history_hidden.before IS NULL OR progress.updated_at > history_hidden.before)
       AND (history_cleared.before IS NULL OR progress.updated_at > history_cleared.before)
       AND ($6::uuid IS NULL OR progress.work_id = $6::uuid)
 ), entries AS (
     SELECT user_id, chapter_id, work_id, page, pages, completed, updated_at FROM visible WHERE NOT $7::boolean
     UNION ALL
-    (SELECT DISTINCT ON (work_id) user_id, chapter_id, work_id, page, pages, completed, updated_at FROM visible WHERE $7::boolean
-     ORDER BY work_id, updated_at DESC, chapter_id DESC)
+    (SELECT DISTINCT ON (visible.work_id) visible.user_id, visible.chapter_id, visible.work_id, visible.page, visible.pages, visible.completed, visible.updated_at
+     FROM visible JOIN chapters ON chapters.id = visible.chapter_id WHERE $7::boolean
+     ORDER BY visible.work_id, visible.updated_at DESC, chapters.number DESC NULLS FIRST, visible.chapter_id DESC)
 )
 SELECT progress.user_id, progress.chapter_id, progress.work_id, progress.page, progress.pages, progress.completed, progress.updated_at, chapters.id, chapters.work_id, chapters.number, chapters.extra_key, chapters.volume, chapters.title, chapters.preferred_variant_id, chapters.pinned_variant_id, chapters.reason, chapters.available, chapters.created_at, chapters.updated_at, chapters.appeared_at, works.title AS work_title, works.cover_url AS work_cover_url
 FROM entries AS progress
@@ -247,8 +248,9 @@ type HistoryRow struct {
 }
 
 // A user's reading, newest first, without what they took out of view;
-// one entry per chapter, or per series (the latest chapter) with
-// per_series; narrowed to a series or by its title.
+// one entry per chapter, or per series (the latest chapter, of several at
+// the same time the furthest) with per_series; narrowed to a series or by
+// its title. Reading without a date ('epoch', from a list) isn't listed.
 func (q *Queries) History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error) {
 	rows, err := q.db.Query(ctx, history,
 		arg.Q,

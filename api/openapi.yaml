@@ -4573,11 +4573,22 @@ paths:
       operationId: deleteMyImport
       tags: [imports]
       summary: Delete one of your imports
-      description: Deletes the import and its series, stopping it if it runs. What it already imported stays in your library.
+      description: |
+        Deletes the import and its series, stopping it if it runs. What it
+        already imported stays in your library. Reading that still waits
+        for chapters (the import's `waiting`) is given up: then the answer
+        is `200` and says how much, else `204`. Chapters a source adds
+        later aren't marked read by a deleted list either.
       x-panelarr-access: user
       responses:
+        "200":
+          description: Deleted, with reading that was still waiting.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportDeleted"
         "204":
-          description: Deleted.
+          description: Deleted; nothing was waiting.
         default:
           $ref: "#/components/responses/Problem"
 
@@ -4713,8 +4724,17 @@ paths:
         already in Panelarr. Applying a backup again adds
         nothing twice (result `already_imported`). Chapters Panelarr doesn't
         know yet (a newly attached series is checked first) are placed
-        when they appear, for up to 24 hours after the work's matching and
-        first check are done (`pending`).
+        when they appear (`pending`): a backup's for up to 24 hours after
+        the work's matching and first check are done, a list's without a
+        limit, as long as the import isn't deleted.
+
+        `read_through` of a list's item marks every numbered chapter up to
+        it read, also those a source adds later. Each chapter is marked
+        once: one you mark unread afterwards stays unread, and an import
+        of another list doesn't mark it again. Reading without a date is
+        marked read but never dated: it isn't in your history and doesn't
+        count for `last_read_at`. No date of a list moves where you
+        continue a work back.
 
         Progress is reported like the preview's (`import.progress`, then
         `import.finished`). Any other import (still previewing, applying
@@ -5466,6 +5486,7 @@ components:
         updated_at:
           type: string
           format: date-time
+          description: When you last read it. `1970-01-01T00:00:00Z` means nobody knows (marked read by a list without dates); show no date then.
     ChapterPages:
       type: object
       required: [work_id, chapter, variant, origin, pages]
@@ -5897,7 +5918,7 @@ components:
         last_read_at:
           type: string
           format: date-time
-          description: When you last read in it.
+          description: When you last read in it. Absent when you haven't, and when only an import without dates marked it (`started` is true then).
         latest_chapter_at:
           type: string
           format: date-time
@@ -6133,8 +6154,8 @@ components:
         over one is `invalid` and doesn't stop the others. Lengths count
         characters; text can't be blank.
 
-        **Kept, but not used yet:** `year`, `type`, `external_ids`,
-        `last_read_at`, `read_through` and `categories` are stored with the
+        **Kept, but not used yet:** `year`, `type`, `external_ids` and
+        `categories` are stored with the
         import and change neither matching nor your library so far. The
         import's `summary.not_used_yet` counts the items that have them.
         There is no place for a reading status, a score or notes: unknown
@@ -6179,11 +6200,11 @@ components:
         last_read_at:
           type: string
           format: date-time
-          description: When it was last read, after 1970. Not used yet.
+          description: When it was last read, after 1970. History shows it on the last chapter marked read or started when the item first marks anything, unless that chapter has a `read_at` or another one is as late. Chapters marked later get no date from it. A date in the future counts as the time of the apply.
         read_through:
           type: number
           format: double
-          description: Every numbered chapter up to and including this one is read; 0 to 100000. Not used yet, so list the chapters in `chapters` to have them marked.
+          description: Every numbered chapter up to and including this one is read, 0 to 100000; e.g. 45 covers 12.5 and 45, not 45.5. Chapters without a number (specials, notices) aren't. Chapters that appear later are marked then.
         chapters:
           type: array
           description: Reading per chapter, at most 5,000. Placed on the work's chapters by number.
@@ -6227,7 +6248,7 @@ components:
         read_at:
           type: string
           format: date-time
-          description: When you last read it, after 1970; History shows it. Without it, the chapter counts as read when the import was created, but never moves reading you already have in Panelarr.
+          description: When you last read it, after 1970; History shows it. Without it, the chapter is marked without a date, so it isn't in your history, and never moves reading you already have in Panelarr.
         bookmark:
           type: boolean
     ImportItemsAdded:
@@ -6359,6 +6380,33 @@ components:
           description: Series per result of apply (empty before apply).
           items:
             $ref: "#/components/schemas/ImportResultCount"
+        waiting:
+          $ref: "#/components/schemas/ImportWaiting"
+    ImportWaiting:
+      type: object
+      description: |
+        Applied reading that still waits for chapters Panelarr doesn't know
+        yet; absent when none does. Deleting the import gives it up.
+      required: [series, chapters, read_through, works_gone]
+      properties:
+        series:
+          type: integer
+          description: Series with waiting reading.
+        chapters:
+          type: integer
+          description: Listed chapters that wait, over all of them.
+        read_through:
+          type: integer
+          description: Series read up to a chapter above the highest one Panelarr knows.
+        works_gone:
+          type: integer
+          description: Of the series, those whose work is no longer in Panelarr. Their reading can't be placed any more; import the titles again.
+    ImportDeleted:
+      type: object
+      required: [waiting]
+      properties:
+        waiting:
+          $ref: "#/components/schemas/ImportWaiting"
     ImportProgress:
       type: object
       required: [done, total]
@@ -6416,6 +6464,12 @@ components:
         clamped_times:
           type: integer
           description: Last-read times in the future (a wrong clock in the other app) that apply capped at the time it ran.
+        dropped_dates:
+          type: integer
+          description: 'Chapters whose exact date from a list was left out, as it would have moved "Continue" back. They are marked without a date.'
+        read_through:
+          type: integer
+          description: Items of a list with `read_through`. `chapters_read` counts only listed chapters.
         categories:
           type: array
           items:
@@ -6436,7 +6490,7 @@ components:
       properties:
         field:
           type: string
-          description: A field of `ImportListItem`, e.g. `read_through`.
+          description: A field of `ImportListItem`, e.g. `categories`.
         series:
           type: integer
     ImportCategory:
@@ -6509,7 +6563,14 @@ components:
           $ref: "#/components/schemas/ImportResult"
         message:
           type: string
-          description: Why, for `not_allowed`; after apply, what it kept (e.g. another series attached on the source).
+          description: Why, for `not_allowed`; after apply, what it kept (e.g. another series attached on the source). Also a warning when `read_through` is above the highest chapter Panelarr knows, or when the work was deleted while reading waited.
+        added:
+          type: boolean
+          description: Whether apply added the work to your library (after apply). Always false for imports applied before the server recorded it.
+        highest_chapter:
+          type: number
+          format: double
+          description: The highest chapter number Panelarr knows of the work, when it knows any.
         work_id:
           type: string
           format: uuid
@@ -6538,13 +6599,13 @@ components:
           description: When apply (or resolving it) went through the series.
         placed:
           type: integer
-          description: Chapters whose reading was placed on a Panelarr chapter, by the source's chapter key, else by number.
+          description: Chapters whose reading was placed on a Panelarr chapter, by the source's chapter key, else by number; with `read_through`, also those marked by it.
         unplaced:
           type: integer
-          description: Chapters that couldn't be placed (no number, or no such chapter in Panelarr after 24 hours).
+          description: Chapters that couldn't be placed (no number, or, for a backup, no such chapter in Panelarr after 24 hours).
         pending:
           type: integer
-          description: Chapters waiting for the work's chapters to be known; placed when they appear, for up to 24 hours after its matching and first check.
+          description: Listed chapters waiting for the work's chapters to be known; placed when they appear, a backup's for up to 24 hours after its matching and first check.
     ImportResolve:
       type: object
       description: Either a catalogue entry or skip.

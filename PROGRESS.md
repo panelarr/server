@@ -68,7 +68,7 @@ A second import format beside backups, over the same preview, choices and apply.
 - [x] **S1. Import a list:** the whole list format; a draft (`POST /me/imports/lists`, one open per user) filled in batches of 100 (`POST …/items`, a repeated `ref` replaces, a result per item) and previewed (`POST …/preview`), or a JSON file (`POST /me/imports/lists/upload`); items without a source are `ready`; `entry_id` is taken as chosen; chapters placed by number; fields only kept so far are counted in `summary.not_used_yet`.
 - [x] **S4. Calm bulk adds:** works an import adds (from a backup or a list) are matched and first checked at a priority below downloads; asking for one brings it forward, the scheduled checks don't.
 - [ ] **S2. Match lists well:** IDs at other sites, year and type; many choices in one call; matching `not_found` items again.
-- [ ] **S3. Reading for lists:** `read_through`, waiting without a deadline, dates that make sense in History.
+- [x] **S3. Reading for lists:** `read_through`, waiting without a deadline, dates that make sense in History; the report says what was `added` and what still waits.
 
 ## Single sign-on (OIDC)
 

@@ -77,7 +77,8 @@ GROUP BY source_compat_id ORDER BY source_compat_id;
 -- name: ListImportItems :many
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories,
     outcome, work_id, entry_id, source_id, source_state, candidates, chapters_read, bookmarks, pending, message,
-    result, applied_at, placed, unplaced, ref, list, jsonb_array_length(chapters)::int AS chapters
+    result, applied_at, placed, unplaced, ref, list, added, jsonb_array_length(chapters)::int AS chapters,
+    coalesce((SELECT max(c.number) FROM chapters c WHERE c.work_id = import_items.work_id), -1)::float8 AS highest_chapter
 FROM import_items
 WHERE import_id = @import_id AND (sqlc.narg(outcome)::text IS NULL OR outcome = sqlc.narg(outcome))
   AND (sqlc.narg(result)::text IS NULL OR result = sqlc.narg(result)) AND idx > @after
@@ -109,6 +110,12 @@ RETURNING *;
 -- Counts read times from the future that apply capped, for the report.
 UPDATE imports SET summary = jsonb_set(summary, '{clamped_times}',
     to_jsonb(coalesce((summary->>'clamped_times')::int, 0) + @clamped::int))
+WHERE id = @id;
+
+-- name: AddImportDroppedDates :exec
+-- Counts a list's exact dates that were left out, for the report.
+UPDATE imports SET summary = jsonb_set(summary, '{dropped_dates}',
+    to_jsonb(coalesce((summary->>'dropped_dates')::int, 0) + @dropped::int))
 WHERE id = @id;
 
 -- name: FinishImportApply :one
@@ -150,13 +157,20 @@ FOR UPDATE OF import_items;
 -- name: FinishImportItem :exec
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
     message = @message, placed = @placed, unplaced = @unplaced, pending = @pending,
-    pending_chapters = @pending_chapters, pending_until = @pending_until, applied_at = now()
+    pending_chapters = @pending_chapters, pending_until = @pending_until, added = @added,
+    read_numbers = @read_numbers, read_marked = @read_marked, applied_at = now()
 WHERE import_id = @import_id AND idx = @idx;
 
 -- name: SetImportItemPending :exec
 UPDATE import_items SET placed = @placed, unplaced = @unplaced, pending = @pending,
-    pending_chapters = @pending_chapters, pending_until = @pending_until, message = @message
+    pending_chapters = @pending_chapters, pending_until = @pending_until, message = @message,
+    read_numbers = @read_numbers, read_marked = @read_marked
 WHERE import_id = @import_id AND idx = @idx;
+
+-- name: SetImportItemAdded :exec
+-- Written before the work is added, so an apply that is interrupted right
+-- after still knows that it was the one.
+UPDATE import_items SET added = true WHERE import_id = @import_id AND idx = @idx;
 
 -- name: SetImportItemChoice :execrows
 -- A series resolved by hand, or skipped: not once it was applied, nor
@@ -166,14 +180,99 @@ UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id
 WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'already_imported')
   AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying'));
 
--- name: WorkHasPendingImports :one
-SELECT EXISTS (SELECT 1 FROM import_items WHERE work_id = $1 AND pending > 0);
-
--- name: PendingImportItemsOnWork :many
-SELECT import_id, idx FROM import_items WHERE work_id = $1 AND pending > 0 ORDER BY import_id, idx;
+-- name: PlaceableImportItems :many
+-- The applied items with reading for this work's chapters. Runs after every
+-- chapter check, and items of lists wait without a deadline, so those count
+-- only when there is a chapter to place something on: one they list, or one
+-- up to read_through they haven't marked yet (or, applied before
+-- read_numbers existed, any).
+SELECT i.import_id, i.idx FROM import_items i
+WHERE i.work_id = @work_id::uuid AND i.pending > 0 AND i.list IS NULL
+UNION ALL
+SELECT i.import_id, i.idx FROM import_items i
+WHERE i.work_id = @work_id::uuid AND i.list IS NOT NULL AND i.result IN ('applied', 'already_imported')
+  AND ((i.read_numbers IS NULL AND EXISTS (SELECT 1 FROM chapters c WHERE c.work_id = i.work_id AND c.number IS NOT NULL))
+    OR (i.pending > 0 AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(i.pending_chapters) p
+        JOIN chapters c ON c.work_id = i.work_id AND c.number = (p ->> 'number')::float8))
+    OR EXISTS (
+        SELECT c.number FROM chapters c WHERE c.work_id = i.work_id AND c.number <= (i.list ->> 'read_through')::float8
+        EXCEPT SELECT unnest(i.read_numbers)))
+ORDER BY import_id, idx;
 
 -- name: PendingImportItemsOfImport :many
-SELECT idx, pending_until FROM import_items WHERE import_id = $1 AND pending > 0 ORDER BY idx;
+-- Series of a backup with waiting chapters. Lists have no deadline: a
+-- chapter check places what they wait for.
+SELECT idx, pending_until FROM import_items WHERE import_id = $1 AND pending > 0 AND list IS NULL ORDER BY idx;
+
+-- name: ImportWaiting :one
+-- The reading of an import that still waits for chapters: listed ones, and
+-- items read up to a chapter above the highest known one. works_gone counts
+-- the items of these whose work was deleted.
+SELECT count(*)::int AS series, coalesce(sum(i.pending), 0)::int AS chapters,
+    (count(*) FILTER (WHERE i.short))::int AS read_through, (count(*) FILTER (WHERE i.work_id IS NULL))::int AS works_gone
+FROM (
+    SELECT work_id, pending, coalesce((list ->> 'read_through')::float8
+        > coalesce((SELECT max(number) FROM chapters WHERE chapters.work_id = import_items.work_id), -1), false) AS short
+    FROM import_items WHERE import_id = $1 AND result IN ('applied', 'already_imported')
+) i
+WHERE i.pending > 0 OR i.short;
+
+-- name: ShareWork :one
+-- Keeps a work and its list of chapters as they are until the transaction
+-- ends: rebuilding the chapters (LockWork) and deleting the work wait.
+-- Taken before the import's item, as deleting a work locks them in that
+-- order.
+SELECT id FROM works WHERE id = $1 FOR KEY SHARE;
+
+-- name: LockReading :exec
+-- Serialises changes to many of a user's chapters of one work (marking
+-- them, placing imported reading), which would otherwise lock the same
+-- rows in different orders.
+SELECT pg_advisory_xact_lock(hashtextextended('panelarr.reading:' || CAST(sqlc.arg(user_id)::uuid AS text)
+    || ':' || CAST(sqlc.arg(work_id)::uuid AS text), 0));
+
+-- name: ReadingOrder :many
+-- A work's chapters in reading order, as the chapter list has them.
+SELECT id, number, available, created_at FROM chapters WHERE work_id = $1 ORDER BY number NULLS LAST, created_at, id;
+
+-- name: NumbersReadByOtherItems :many
+-- The chapter numbers the user's other items of lists marked read on this
+-- work: one of them without progress now was marked unread by the user.
+SELECT DISTINCT unnest(import_items.read_numbers)::float8 AS number
+FROM import_items JOIN imports ON imports.id = import_items.import_id
+WHERE import_items.work_id = @work_id::uuid AND import_items.list IS NOT NULL AND imports.user_id = @user_id
+  AND (import_items.import_id, import_items.idx) <> (@import_id::uuid, @idx::int);
+
+-- name: ImportListProgress :execrows
+-- A list's reading. Undated reading has the time 'epoch', which is older
+-- than any other: it never moves a page or time. As with a backup, a read
+-- chapter stays read and a newer page or time is kept. A chapter the user
+-- opened after they made the import (since) isn't marked read.
+INSERT INTO progress (user_id, chapter_id, work_id, page, completed, updated_at)
+SELECT @user_id, c.id, c.work_id, x.page, x.completed, x.read_at
+FROM (SELECT unnest(@chapter_ids::uuid[]) AS chapter_id, unnest(@pages::int[]) AS page,
+             unnest(@completed::boolean[]) AS completed, unnest(@read_at::timestamptz[]) AS read_at) AS x
+JOIN chapters c ON c.id = x.chapter_id
+ORDER BY c.id
+ON CONFLICT (user_id, chapter_id) DO UPDATE SET
+    completed  = progress.completed OR EXCLUDED.completed,
+    page       = CASE WHEN EXCLUDED.updated_at > progress.updated_at AND NOT progress.completed
+                      THEN EXCLUDED.page ELSE progress.page END,
+    updated_at = GREATEST(progress.updated_at, EXCLUDED.updated_at)
+WHERE (EXCLUDED.completed AND NOT progress.completed AND progress.updated_at <= @since)
+   OR EXCLUDED.updated_at > progress.updated_at;
+
+-- name: ImportListProgressAgain :execrows
+-- The same for chapters an earlier list marked read. It never marks one
+-- read again: without progress, or unread, the user marked it so since.
+-- Only a newer page or time is taken.
+UPDATE progress SET
+    page       = CASE WHEN NOT progress.completed THEN x.page ELSE progress.page END,
+    updated_at = x.read_at
+FROM (SELECT unnest(@chapter_ids::uuid[]) AS chapter_id, unnest(@pages::int[]) AS page,
+             unnest(@read_at::timestamptz[]) AS read_at) AS x
+WHERE progress.user_id = @user_id AND progress.chapter_id = x.chapter_id AND x.read_at > progress.updated_at;
 
 -- name: ChaptersBySourceKey :many
 -- A work's chapters by the keys of one attached series' chapters.

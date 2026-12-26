@@ -1,6 +1,6 @@
 -- name: CreateImport :one
-INSERT INTO imports (user_id, format, file_sha256, state, summary)
-VALUES (@user_id, @format, @file_sha256, 'previewing', @summary)
+INSERT INTO imports (user_id, format, file_sha256, state, summary, origin)
+VALUES (@user_id, @format, @file_sha256, 'previewing', @summary, @origin)
 RETURNING *;
 
 -- name: GetImport :one
@@ -324,8 +324,8 @@ ON CONFLICT (user_id, chapter_id) DO NOTHING;
 -- A list, as an open draft or (uploaded whole) previewing. No row when the
 -- user has an open draft already; a second running import still violates
 -- imports_running_key.
-INSERT INTO imports (user_id, format, name, file_sha256, state, summary)
-VALUES (@user_id, 'list', @name, @file_sha256, @state, @summary)
+INSERT INTO imports (user_id, format, name, file_sha256, state, summary, origin)
+VALUES (@user_id, 'list', @name, @file_sha256, @state, @summary, @origin)
 ON CONFLICT (user_id) WHERE state = 'draft' DO NOTHING
 RETURNING *;
 

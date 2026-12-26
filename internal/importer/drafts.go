@@ -48,7 +48,7 @@ func (e *DraftOpenError) Error() string { return "importer: a draft is open: " +
 
 // StartList opens a draft for the user, or returns the open one when it
 // has the same name (created false), so a repeated call finds it again.
-func (s *Service) StartList(ctx context.Context, userID uuid.UUID, name string) (db.Import, bool, error) {
+func (s *Service) StartList(ctx context.Context, userID uuid.UUID, name, origin string) (db.Import, bool, error) {
 	name, ferr := cleanText("name", name, MaxListName)
 	if ferr != nil {
 		return db.Import{}, false, ferr
@@ -75,7 +75,7 @@ func (s *Service) StartList(ctx context.Context, userID uuid.UUID, name string) 
 		} else if n >= MaxImports {
 			return db.Import{}, false, ErrTooMany
 		}
-		imp, err := s.st.CreateListImport(ctx, db.CreateListImportParams{UserID: userID, Name: name, State: StateDraft, Summary: sum})
+		imp, err := s.st.CreateListImport(ctx, db.CreateListImportParams{UserID: userID, Name: name, State: StateDraft, Summary: sum, Origin: origin})
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Another call opened a draft since: look at that one.
 			if err := ctx.Err(); err != nil {
@@ -86,7 +86,7 @@ func (s *Service) StartList(ctx context.Context, userID uuid.UUID, name string) 
 		if err != nil {
 			return db.Import{}, false, err
 		}
-		s.log.InfoContext(ctx, "import list started", "component", "audit", "actor", userID, "import", imp.ID)
+		s.log.InfoContext(ctx, "import list started", "component", "audit", "actor", userID, "import", imp.ID, "origin", origin)
 		return imp, true, nil
 	}
 }
@@ -364,7 +364,7 @@ func (s *Service) storeList(ctx context.Context, v library.Viewer, f *os.File, s
 			return ErrTooMany
 		}
 		var err error
-		imp, err = q.CreateListImport(ctx, db.CreateListImportParams{UserID: v.UserID, Name: name, FileSha256: sum, State: StatePreviewing, Summary: []byte("{}")})
+		imp, err = q.CreateListImport(ctx, db.CreateListImportParams{UserID: v.UserID, Name: name, FileSha256: sum, State: StatePreviewing, Summary: []byte("{}"), Origin: OriginFile})
 		if isUniqueViolation(err) {
 			return ErrRunning
 		}

@@ -81,10 +81,10 @@ Users sign in with an OpenID Connect provider next to their password; off unless
 
 ## AI assistants (MCP)
 
-An optional `/mcp` endpoint lets an assistant search the catalogue and, later, hand over a list to import. See [docs/mcp.md](docs/mcp.md).
+An optional `/mcp` endpoint lets an assistant search the catalogue and hand over a list to import. See [docs/mcp.md](docs/mcp.md).
 
 - [x] **S5. Endpoint and catalogue tools:** off by default (`PANELARR_MCP_ENABLED`); stateless Streamable HTTP with the official Go SDK, personal API keys only, a checked `Origin`, a call rate per user; `search_catalogue` and `get_catalogue_entries`, which call the REST operations in the process.
-- [ ] **Import tools:** the assistant adds a list, previews it, resolves what's unclear and applies it.
+- [x] **S6. Import tools:** the assistant adds a list, previews it, resolves what's unclear and applies it (only with the counts it showed); imports record their `origin`; a ready prompt is in [docs/mcp.md](docs/mcp.md).
 
 ## Working assumptions
 

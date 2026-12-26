@@ -64,7 +64,7 @@ func pluginError(ctx context.Context, err error) error {
 		case plugin.CodeInvalidArgument:
 			return NewProblem(http.StatusBadRequest, CodeInvalidRequest, pluginDetail(ctx, pe))
 		case plugin.CodeNotFound:
-			return NewProblem(http.StatusNotFound, CodeNotFound, pluginDetail(ctx, pe))
+			return theirs(NewProblem(http.StatusNotFound, CodeNotFound, pluginDetail(ctx, pe)))
 		case plugin.CodeUnimplemented:
 			detail := "the plugin doesn't support this"
 			// Admins also see what the plugin said: it names the HTTP

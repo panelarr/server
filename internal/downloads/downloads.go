@@ -195,6 +195,12 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 	if err := t.Decode(&p); err != nil {
 		return nil, queue.Permanent(err)
 	}
+	// Queued with the ID of a chapter that a join made another one's.
+	if id, err := s.st.ResolveChapter(ctx, p.ChapterID); err == nil {
+		p.ChapterID = id
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
 	if f, err := s.st.GetChapterFile(ctx, p.ChapterID); err == nil {
 		return map[string]string{"skipped": "downloaded", "key": f.Key}, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -421,7 +427,8 @@ func (s *Service) Open(ctx context.Context, chapterID uuid.UUID) (*File, error) 
 	return &File{ChapterFile: f, Archive: arc, Closer: sf}, nil
 }
 
-// DeleteFile deletes a chapter's downloaded file (an admin's action).
+// DeleteFile deletes a chapter's downloaded file (an admin's action). When a
+// join left a spare file of the chapter, that one is read from then on.
 func (s *Service) DeleteFile(ctx context.Context, chapterID uuid.UUID) error {
 	f, err := s.st.GetChapterFile(ctx, chapterID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -437,7 +444,14 @@ func (s *Service) DeleteFile(ctx context.Context, chapterID uuid.UUID) error {
 	if err := b.Delete(ctx, f.Key); err != nil {
 		return err
 	}
-	if _, err := s.st.DeleteChapterFile(ctx, f.ID); err != nil {
+	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if _, err := q.DeleteChapterFile(ctx, f.ID); err != nil {
+			return err
+		}
+		_, err := q.PromoteSpareFile(ctx, f.ChapterID)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	s.log.InfoContext(ctx, "chapter file deleted", "component", "audit", "chapter", chapterID, "key", f.Key)

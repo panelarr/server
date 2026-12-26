@@ -153,7 +153,7 @@ func NewHandler(deps Deps) (http.Handler, error) {
 			})
 			r.Get("/openapi.json", serveSpec)
 			r.Get("/events", s.streamEvents)
-			strict := apigen.NewStrictHandlerWithOptions(s, nil, apigen.StrictHTTPServerOptions{
+			strict := apigen.NewStrictHandlerWithOptions(s, []apigen.StrictMiddlewareFunc{s.followJoins}, apigen.StrictHTTPServerOptions{
 				RequestErrorHandlerFunc:  writeBadRequest,
 				ResponseErrorHandlerFunc: writeError(deps.Log),
 			})

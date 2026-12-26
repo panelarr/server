@@ -123,6 +123,15 @@ func (s *Service) rematch(ctx context.Context, workID, by uuid.UUID, force bool,
 	return t, err
 }
 
+// current is the work an ID stands for: another one when it was joined.
+func (s *Service) current(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	into, err := s.st.ResolveWork(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return id, nil
+	}
+	return into, err
+}
+
 // handleMatchWork fans a work's matching out into one task per source, so
 // each source's limits apply.
 func (s *Service) handleMatchWork(ctx context.Context, t *queue.Task) (any, error) {
@@ -130,6 +139,11 @@ func (s *Service) handleMatchWork(ctx context.Context, t *queue.Task) (any, erro
 	if err := t.Decode(&p); err != nil {
 		return nil, queue.Permanent(err)
 	}
+	id, err := s.current(ctx, p.WorkID)
+	if err != nil {
+		return nil, err
+	}
+	p.WorkID = id
 	srcs, err := s.host.Sources(ctx, adminViewer.plugins(), false)
 	if err != nil {
 		return nil, err
@@ -263,6 +277,9 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 		return nil, queue.Permanent(errors.New(queue.ReasonSourceGone))
 	}
 	if err != nil {
+		return nil, err
+	}
+	if p.WorkID, err = s.current(ctx, p.WorkID); err != nil {
 		return nil, err
 	}
 	w, err := s.st.GetWork(ctx, p.WorkID)

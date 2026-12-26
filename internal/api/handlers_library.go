@@ -294,7 +294,8 @@ func (s *Server) AttachSeries(ctx context.Context, req apigen.AttachSeriesReques
 	case b.Url != nil && b.SourceId == nil && b.Key == nil:
 		se, err = s.deps.Library.AttachURL(ctx, v, req.WorkId, *b.Url)
 		if errors.Is(err, plugins.ErrNotFound) {
-			return nil, NewProblem(http.StatusNotFound, "url_unknown", "no source recognises this URL")
+			// The sources were asked and none knows it.
+			return nil, theirs(NewProblem(http.StatusNotFound, "url_unknown", "no source recognises this URL"))
 		}
 	case b.Url == nil && b.SourceId != nil && b.Key != nil:
 		se, err = s.deps.Library.AttachRef(ctx, v, req.WorkId, library.SourceRef{SourceID: *b.SourceId, Key: *b.Key}, library.OriginManual)

@@ -45,6 +45,9 @@ type Problem struct {
 	WorkID       *uuid.UUID
 	WorkTitle    string
 	ChapterLabel string
+	// theirs: the answer is another service's (a source, the metadata
+	// service), so running the request again would only ask it again.
+	theirs bool
 }
 
 func (p *Problem) Error() string { return p.Code + ": " + p.Detail }
@@ -52,6 +55,12 @@ func (p *Problem) Error() string { return p.Code + ": " + p.Detail }
 // NewProblem builds a Problem.
 func NewProblem(status int, code, detail string) *Problem {
 	return &Problem{Status: status, Code: code, Detail: detail}
+}
+
+// theirs marks a problem as another service's answer.
+func theirs(p *Problem) *Problem {
+	p.theirs = true
+	return p
 }
 
 // writeProblem writes p as application/problem+json.

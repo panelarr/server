@@ -55,9 +55,13 @@ func (s *Service) List(ctx context.Context, workID, userID uuid.UUID) ([]Chapter
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
+	known, err := s.st.KnownChapters(ctx, db.KnownChaptersParams{UserID: userID, WorkID: workID})
+	if err != nil {
+		return nil, err
+	}
 	out := make([]Chapter, 0, len(chs))
 	for _, c := range chs {
-		ch := Chapter{Chapter: c, Variants: counts[c.ID], New: seen != nil && c.Available && c.CreatedAt.After(*seen)}
+		ch := Chapter{Chapter: c, Variants: counts[c.ID], New: seen != nil && c.Available && c.CreatedAt.After(*seen) && !slices.Contains(known, c.ID)}
 		if c.PreferredVariantID.Valid {
 			if v, ok := byID[c.PreferredVariantID.UUID]; ok {
 				ch.Chosen = &v
@@ -112,7 +116,11 @@ func (s *Service) Get(ctx context.Context, workID, chapterID, userID uuid.UUID) 
 		}
 	}
 	if le, err := s.st.GetLibraryEntry(ctx, db.GetLibraryEntryParams{UserID: userID, WorkID: workID}); err == nil {
-		d.New = c.Available && c.CreatedAt.After(le.SeenAt)
+		known, err := s.st.KnownChapters(ctx, db.KnownChaptersParams{UserID: userID, WorkID: workID})
+		if err != nil {
+			return Detail{}, err
+		}
+		d.New = c.Available && c.CreatedAt.After(le.SeenAt) && !slices.Contains(known, c.ID)
 	}
 	return d, nil
 }

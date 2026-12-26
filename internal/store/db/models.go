@@ -46,6 +46,11 @@ type Chapter struct {
 	AppearedAt         *time.Time
 }
 
+type ChapterAlias struct {
+	OldID     uuid.UUID
+	ChapterID uuid.UUID
+}
+
 type ChapterFile struct {
 	ID            uuid.UUID
 	ChapterID     uuid.UUID
@@ -56,6 +61,19 @@ type ChapterFile struct {
 	Sha256        string
 	FromVariantID uuid.NullUUID
 	CreatedAt     time.Time
+	Spare         bool
+}
+
+type ContinuePoint struct {
+	UserID    uuid.UUID
+	WorkID    uuid.UUID
+	ChapterID uuid.UUID
+	SetAt     time.Time
+}
+
+type CopyAlias struct {
+	OldID  uuid.UUID
+	CopyID uuid.UUID
 }
 
 type HistoryCleared struct {
@@ -153,6 +171,13 @@ type JobRun struct {
 	Progress    []byte
 	StartedAt   time.Time
 	FinishedAt  *time.Time
+}
+
+type JoinKnownChapter struct {
+	UserID    uuid.UUID
+	ChapterID uuid.UUID
+	NotNew    bool
+	NotUpdate bool
 }
 
 type LibraryEntry struct {
@@ -440,6 +465,38 @@ type Work struct {
 	MetaSyncedAt     time.Time
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+}
+
+type WorkAlias struct {
+	OldID  uuid.UUID
+	WorkID uuid.UUID
+}
+
+type WorkJoin struct {
+	ID            uuid.UUID
+	KeptWorkID    uuid.UUID
+	JoinedWorkID  uuid.UUID
+	KeptEntryID   string
+	JoinedEntryID string
+	KeptTitle     string
+	JoinedTitle   string
+	State         string
+	Reasons       []string
+	Forced        bool
+	DecidedBy     uuid.NullUUID
+	FoundAt       time.Time
+	CheckedAt     time.Time
+	JoinedAt      *time.Time
+	SettledAt     *time.Time
+}
+
+type WorkJoinRow struct {
+	ID        int64
+	JoinID    uuid.UUID
+	UserID    uuid.NullUUID
+	TableName string
+	Side      string
+	Data      []byte
 }
 
 type WorkSourceMatch struct {

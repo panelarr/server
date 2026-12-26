@@ -35,18 +35,18 @@ func TestContinueAtReReadLastChapter(t *testing.T) {
 		{ChapterID: order[0].ID, Page: 3, Completed: true, UpdatedAt: t0},
 		{ChapterID: order[1].ID, Page: 0, Completed: true, UpdatedAt: t0.Add(time.Hour)},
 	}
-	if got := ContinueAt(order, rows); got != nil {
+	if got := ContinueAt(order, rows, nil); got != nil {
 		t.Fatalf("continue at %s with everything read", got)
 	}
 	// The earlier chapter re-read later: continue after it, at nothing unread.
 	rows[0].UpdatedAt = t0.Add(2 * time.Hour)
 	rows[0].Page = 0
-	if got := ContinueAt(order, rows); got != nil {
+	if got := ContinueAt(order, rows, nil); got != nil {
 		t.Fatalf("continue at %s after re-reading the first chapter", got)
 	}
 	rows[1].Completed = false
 	rows[1].UpdatedAt = t0.Add(3 * time.Hour)
-	if got := ContinueAt(order, rows); got == nil || *got != order[1].ID {
+	if got := ContinueAt(order, rows, nil); got == nil || *got != order[1].ID {
 		t.Fatalf("continue at %v, want the unread last chapter", got)
 	}
 }

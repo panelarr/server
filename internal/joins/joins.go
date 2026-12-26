@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package joins joins two works that turned out to be one, after the metadata
+// service merged their entries: everything of the joined work goes to the one
+// that stays, for every user, and its old IDs keep resolving. The rules are in
+// docs/joining.md.
+package joins
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/panelarr/server/internal/auth"
+	"github.com/panelarr/server/internal/events"
+	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/store"
+	"github.com/panelarr/server/internal/store/db"
+	"github.com/panelarr/server/internal/users"
+)
+
+// States of a pair.
+const (
+	StateFound  = "found"
+	StateAsked  = "asked"
+	StateApart  = "apart"
+	StateJoined = "joined"
+)
+
+// Reasons a pair isn't joined unless an admin says so.
+const (
+	// ReasonDifferentSeries: a source has a different series attached to
+	// each, so it knows them as two.
+	ReasonDifferentSeries = "different_series"
+	// ReasonRejectedSeries: a person rejected the series that the other
+	// work has attached.
+	ReasonRejectedSeries = "rejected_series"
+	// ReasonHidesWork: somebody who follows one of them could no longer
+	// see the work.
+	ReasonHidesWork = "hides_work"
+)
+
+// Errors callers map to responses.
+var (
+	// ErrBusy: a task, an import or a reader is using one of the works.
+	// Nothing was changed; try again later.
+	ErrBusy = errors.New("joins: one of the works is in use")
+	// ErrGone: the pair is no longer two works of one entry.
+	ErrGone = errors.New("joins: the pair doesn't exist any more")
+	// ErrApart: an admin wants to keep the two works.
+	ErrApart = errors.New("joins: the works are kept apart")
+)
+
+// HeldError is a pair that needs an admin's word.
+type HeldError struct{ Reasons []string }
+
+func (e *HeldError) Error() string { return "joins: left apart: " + strings.Join(e.Reasons, ", ") }
+
+// EventJoined tells clients that a work is now another one.
+const EventJoined = "work.joined"
+
+// JoinedEvent is the event's data.
+type JoinedEvent struct {
+	WorkID uuid.UUID `json:"work_id"`
+	Into   uuid.UUID `json:"into"`
+}
+
+// Chapters rebuilds a work's chapters.
+type Chapters interface {
+	// Rebuild must announce and download nothing: every chapter was there
+	// on one of the sides.
+	Rebuild(ctx context.Context, workID uuid.UUID) error
+}
+
+// Service joins works.
+type Service struct {
+	st          *store.Store
+	chapters    Chapters
+	hub         *events.Hub
+	log         *slog.Logger
+	hideUnknown func(ctx context.Context) bool
+	// step, when set, runs before each step of a join; an error ends it
+	// there (tests only).
+	step func(name string) error
+}
+
+// NewService returns the service. hideUnknown says whether the instance hides
+// works without a content rating.
+func NewService(st *store.Store, chs Chapters, hub *events.Hub, hideUnknown func(ctx context.Context) bool, log *slog.Logger) *Service {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Service{st: st, chapters: chs, hub: hub, hideUnknown: hideUnknown, log: log}
+}
+
+// Found records that joined's entry was merged into kept's.
+func (s *Service) Found(ctx context.Context, kept, joined db.Work) (db.WorkJoin, error) {
+	return s.st.FoundJoin(ctx, db.FoundJoinParams{
+		KeptWorkID: kept.ID, JoinedWorkID: joined.ID, KeptEntryID: kept.MetaEntryID, JoinedEntryID: joined.MetaEntryID,
+		KeptTitle: kept.Title, JoinedTitle: joined.Title,
+	})
+}
+
+// lockTimeout is how long a join waits for a lock somebody holds, while they
+// may wait for its own.
+const lockTimeout = "250ms"
+
+// Check looks at a pair without changing the works and records why it needs an
+// admin's word (nothing when it is safe).
+func (s *Service) Check(ctx context.Context, id uuid.UUID) ([]string, error) {
+	hide := s.hideUnknown(ctx)
+	var reasons []string
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		pair, err := q.GetJoin(ctx, id)
+		if err != nil {
+			return gone(err)
+		}
+		if pair.State == StateJoined {
+			return ErrGone
+		}
+		p, err := load(ctx, q, pair, false)
+		if err != nil {
+			return err
+		}
+		if reasons, err = p.reasons(ctx, q, hide); err != nil {
+			return err
+		}
+		return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons})
+	})
+	return reasons, err
+}
+
+// Join joins a pair in one transaction: afterwards it is joined completely or
+// not at all. force joins it in spite of the reasons against it. ErrBusy asks
+// to try again later.
+func (s *Service) Join(ctx context.Context, id uuid.UUID, force bool) error {
+	hide := s.hideUnknown(ctx)
+	var done db.WorkJoin
+	var held *HeldError
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := q.SetLockTimeout(ctx, lockTimeout); err != nil {
+			return err
+		}
+		pair, err := q.LockJoin(ctx, id)
+		if err != nil {
+			return gone(err)
+		}
+		switch pair.State {
+		case StateJoined:
+			return nil // by an attempt whose answer got lost
+		case StateApart:
+			return ErrApart
+		}
+		p, err := load(ctx, q, pair, true)
+		if err != nil {
+			return err
+		}
+		reasons, err := p.reasons(ctx, q, hide)
+		if err != nil {
+			return err
+		}
+		if len(reasons) > 0 && !force {
+			held = &HeldError{Reasons: reasons}
+			return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons})
+		}
+		p.step = s.step
+		if err := p.join(ctx, q); err != nil {
+			return err
+		}
+		if err := q.FinishJoin(ctx, db.FinishJoinParams{ID: id, Reasons: reasons, Forced: len(reasons) > 0}); err != nil {
+			return err
+		}
+		done = pair
+		return p.at("commit")
+	})
+	if err != nil {
+		return busy(err)
+	}
+	if held != nil {
+		return held
+	}
+	if done.ID == uuid.Nil {
+		return nil
+	}
+	s.log.InfoContext(ctx, "works joined", "component", "audit", "work", done.JoinedWorkID, "into", done.KeptWorkID, "forced", force)
+	if err := s.settle(ctx, done); err != nil {
+		// Done again by Settle.
+		s.log.WarnContext(ctx, "rebuild a joined work", "work", done.KeptWorkID, "err", err)
+	}
+	return nil
+}
+
+// Settle does what follows a join for those that were interrupted before it.
+func (s *Service) Settle(ctx context.Context) error {
+	rows, err := s.st.UnsettledJoins(ctx)
+	if err != nil {
+		return err
+	}
+	for _, j := range rows {
+		if err := s.settle(ctx, j); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// settle rebuilds the work's chapters, which also places imported reading that
+// waits, and tells clients. All of it may run twice.
+func (s *Service) settle(ctx context.Context, j db.WorkJoin) error {
+	// The work may have been joined into another one since.
+	into := j.KeptWorkID
+	if id, err := s.st.ResolveWork(ctx, into); err == nil {
+		into = id
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err := s.chapters.Rebuild(ctx, into); err != nil {
+		return err
+	}
+	ids, err := s.st.LibraryUserIDs(ctx, into)
+	if err != nil {
+		return err
+	}
+	to := events.Audience{Admins: true, Users: ids}
+	s.hub.Publish(EventJoined, JoinedEvent{WorkID: j.JoinedWorkID, Into: into}, to)
+	s.hub.Publish("library.changed", map[string]any{"work_id": into}, events.Audience{Users: ids})
+	return s.st.SettleJoin(ctx, j.ID)
+}
+
+func gone(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrGone
+	}
+	return err
+}
+
+// busy maps a lock that wasn't free in time, or a deadlock, to ErrBusy.
+func busy(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && (pg.Code == "55P03" || pg.Code == "40P01") {
+		return fmt.Errorf("%w: %w", ErrBusy, err)
+	}
+	return err
+}
+
+func viewerOf(u db.User, hideUnknown bool) library.Viewer {
+	return library.Viewer{UserID: u.ID, Grants: users.Effective(u), Admin: u.Role == auth.RoleAdmin, HideUnknown: hideUnknown}
+}

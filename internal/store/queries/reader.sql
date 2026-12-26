@@ -10,6 +10,18 @@ ON CONFLICT (user_id, chapter_id) DO UPDATE SET
     updated_at = now()
 RETURNING *;
 
+-- name: UpdateProgress :one
+-- UpsertProgress for a chapter the user has progress in already: it writes
+-- the row alone, so it doesn't wait while the work's chapters are rebuilt. No
+-- row: there is none under this work, or a join just moved it.
+UPDATE progress SET
+    page = @page, pages = COALESCE(sqlc.narg(pages), pages),
+    completed = CASE WHEN @set_completed::boolean THEN @completed::boolean
+                     ELSE completed OR @completed::boolean END,
+    updated_at = now()
+WHERE user_id = @user_id AND chapter_id = @chapter_id AND work_id = @work_id
+RETURNING *;
+
 -- name: GetProgress :one
 SELECT * FROM progress WHERE user_id = @user_id AND chapter_id = @chapter_id;
 
@@ -106,5 +118,5 @@ SELECT * FROM progress WHERE user_id = @user_id AND work_id = ANY(@work_ids::uui
 -- name: CountDownloadedByWork :many
 SELECT chapters.work_id, count(*) AS downloaded
 FROM chapter_files JOIN chapters ON chapters.id = chapter_files.chapter_id
-WHERE chapters.work_id = ANY(@work_ids::uuid[])
+WHERE chapters.work_id = ANY(@work_ids::uuid[]) AND NOT chapter_files.spare
 GROUP BY chapters.work_id;

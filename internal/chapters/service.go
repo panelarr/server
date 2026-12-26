@@ -34,6 +34,9 @@ var (
 	ErrNotThisChapter = errors.New("chapters: the variant isn't a copy of this chapter")
 )
 
+// errWorkJoined: the series moved to another work while it was checked.
+var errWorkJoined = errors.New("chapters: the work was joined into another one meanwhile")
+
 const settingLanguages = "chapters.languages"
 
 // adminView sees every source (background work).
@@ -269,6 +272,13 @@ func (s *Service) handleUpdateSeries(ctx context.Context, t *queue.Task) (any, e
 		if err := q.LockWork(ctx, se.WorkID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		// The work may have been joined into another since the task started:
+		// try again, on that one.
+		if now, err := q.GetSourceSeries(ctx, se.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		} else if err != nil || now.WorkID != se.WorkID {
+			return errWorkJoined
+		}
 		keys := make([]string, 0, len(list))
 		for i, c := range list {
 			params := db.UpsertSourceChapterParams{
@@ -338,6 +348,17 @@ func variantOf(r db.WorkVariantsRow) Variant {
 // Unify rebuilds a work's canonical chapters from its attached series and
 // returns how many chapters are new.
 func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
+	return s.unify(ctx, workID, false)
+}
+
+// Rebuild is Unify after two works were joined: no chapter is news, as each
+// was there on one of them, so nothing is announced or downloaded.
+func (s *Service) Rebuild(ctx context.Context, workID uuid.UUID) error {
+	_, err := s.unify(ctx, workID, true)
+	return err
+}
+
+func (s *Service) unify(ctx context.Context, workID uuid.UUID, quiet bool) (int, error) {
 	langs := s.languages(ctx)
 	var added []uuid.UUID
 	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
@@ -435,12 +456,17 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 				cur, err = q.InsertChapter(ctx, db.InsertChapterParams{
 					WorkID: workID, Number: g.Number, ExtraKey: g.ExtraKey, Volume: g.Volume(),
 					Title: choice.Variant.Name, PreferredVariantID: preferred, Reason: choice.Reason,
-					Announce: announce,
+					Announce: announce && !quiet,
 				})
 				if err != nil {
 					return err
 				}
 				added = append(added, cur.ID)
+				if quiet {
+					if err := q.BackdateChapter(ctx, cur.ID); err != nil {
+						return err
+					}
+				}
 			} else if err := q.UpdateChapter(ctx, db.UpdateChapterParams{
 				ID: cur.ID, Volume: g.Volume(), Title: choice.Variant.Name, PreferredVariantID: preferred,
 				Reason: choice.Reason, Available: true,
@@ -498,8 +524,12 @@ func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	s.publish(ctx, workID, len(added))
-	if len(added) > 0 && s.onNew != nil {
+	if quiet {
+		s.publish(ctx, workID, 0)
+	} else {
+		s.publish(ctx, workID, len(added))
+	}
+	if len(added) > 0 && s.onNew != nil && !quiet {
 		s.onNew(ctx, workID, added)
 	}
 	for _, f := range s.unified {

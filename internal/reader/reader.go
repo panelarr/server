@@ -415,16 +415,43 @@ func (s *Service) SetProgress(ctx context.Context, v library.Viewer, chapterID u
 	if pages != nil && page >= *pages {
 		page = *pages - 1
 	}
-	p, err := s.st.UpsertProgress(ctx, db.UpsertProgressParams{
+	// Every page turn but the first only writes its own row: no lock on the
+	// work, which a rebuild of its chapters holds for as long as that takes.
+	p, err := s.st.UpdateProgress(ctx, db.UpdateProgressParams{
 		UserID: v.UserID, ChapterID: chapterID, WorkID: ch.WorkID, Page: page, Pages: pages, Completed: done,
 		SetCompleted: completed != nil,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The work first, as everyone else who locks a work and its chapters:
+		// a new row's foreign keys alone would take the chapter first.
+		err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) (err error) {
+			if err := holdWork(ctx, q, ch.WorkID); err != nil {
+				return err
+			}
+			p, err = q.UpsertProgress(ctx, db.UpsertProgressParams{
+				UserID: v.UserID, ChapterID: chapterID, WorkID: ch.WorkID, Page: page, Pages: pages, Completed: done,
+				SetCompleted: completed != nil,
+			})
+			return err
+		})
+	}
 	if err != nil {
 		return db.Progress{}, err
 	}
 	s.hub.Publish("progress.synced", map[string]any{"work_id": ch.WorkID, "chapter_id": chapterID, "page": p.Page, "completed": p.Completed},
 		events.Audience{Users: []uuid.UUID{v.UserID}})
 	return p, nil
+}
+
+// holdWork keeps a work from being joined into another until q's transaction
+// ends. ErrNotFound when it was meanwhile: its chapters then have other IDs,
+// and removing something by the old ones would silently do nothing.
+func holdWork(ctx context.Context, q *db.Queries, workID uuid.UUID) error {
+	_, err := q.ShareWork(ctx, workID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
 // MarkRead marks chapters of a work read (or unread: forgets progress).
@@ -445,6 +472,9 @@ func (s *Service) MarkRead(ctx context.Context, v library.Viewer, workID uuid.UU
 		}
 	}
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := holdWork(ctx, q, workID); err != nil {
+			return err
+		}
 		if err := q.LockReading(ctx, db.LockReadingParams{UserID: v.UserID, WorkID: workID}); err != nil {
 			return err
 		}
@@ -498,7 +528,15 @@ func (s *Service) WorkProgress(ctx context.Context, v library.Viewer, workID uui
 	for i, c := range list {
 		order[i] = ReadingChapter{ID: c.ID, Available: c.Available}
 	}
-	return rows, ContinueAt(order, rows), nil
+	points, err := s.st.ContinuePoints(ctx, db.ContinuePointsParams{UserID: v.UserID, WorkIds: []uuid.UUID{workID}})
+	if err != nil {
+		return nil, nil, err
+	}
+	var point *db.ContinuePoint
+	if len(points) > 0 {
+		point = &points[0]
+	}
+	return rows, ContinueAt(order, rows, point), nil
 }
 
 // ReadingChapter is a chapter in reading order, for ContinueAt.
@@ -510,22 +548,18 @@ type ReadingChapter struct {
 // ContinueAt is where to continue a work: the chapter read last when it
 // isn't finished, else the first available chapter after it that isn't
 // read (from the start when nothing was read). Ties (chapters marked read
-// together) go to the later one in reading order.
-func ContinueAt(order []ReadingChapter, rows []db.Progress) *uuid.UUID {
+// together) go to the later one in reading order. point, when there is one,
+// stands in for the chapter read last (see LastRead).
+func ContinueAt(order []ReadingChapter, rows []db.Progress, point *db.ContinuePoint) *uuid.UUID {
 	pos := make(map[uuid.UUID]int, len(order))
 	for i, c := range order {
 		pos[c.ID] = i
 	}
 	byChapter := make(map[uuid.UUID]db.Progress, len(rows))
-	var last *db.Progress
-	for i := range rows {
-		r := &rows[i]
-		byChapter[r.ChapterID] = *r
-		if last == nil || r.UpdatedAt.After(last.UpdatedAt) ||
-			(r.UpdatedAt.Equal(last.UpdatedAt) && pos[r.ChapterID] > pos[last.ChapterID]) {
-			last = r
-		}
+	for _, r := range rows {
+		byChapter[r.ChapterID] = r
 	}
+	last := LastRead(order, rows, point)
 	start := 0
 	if last != nil {
 		if !last.Completed {
@@ -541,6 +575,32 @@ func ContinueAt(order []ReadingChapter, rows []db.Progress) *uuid.UUID {
 		}
 	}
 	return nil
+}
+
+// LastRead is the chapter a user goes on from: the one read last, or that of
+// point (left by joining two works, see docs/joining.md) until they read
+// something after it was set. A point whose chapter has no progress any more
+// (marked unread) doesn't count.
+func LastRead(order []ReadingChapter, rows []db.Progress, point *db.ContinuePoint) *db.Progress {
+	pos := make(map[uuid.UUID]int, len(order))
+	for i, c := range order {
+		pos[c.ID] = i
+	}
+	var last, set *db.Progress
+	for i := range rows {
+		r := &rows[i]
+		if point != nil && r.ChapterID == point.ChapterID {
+			set = r
+		}
+		if last == nil || r.UpdatedAt.After(last.UpdatedAt) ||
+			(r.UpdatedAt.Equal(last.UpdatedAt) && pos[r.ChapterID] > pos[last.ChapterID]) {
+			last = r
+		}
+	}
+	if set != nil && !last.UpdatedAt.After(point.SetAt) {
+		return set
+	}
+	return last
 }
 
 // HistoryQuery narrows a user's history: one entry per series (the latest
@@ -653,11 +713,15 @@ func (s *Service) SetBookmarks(ctx context.Context, v library.Viewer, workID uui
 			return nil, fmt.Errorf("%w: chapter %s isn't part of the work", ErrNotFound, id)
 		}
 	}
-	if on {
-		err = s.st.AddBookmarks(ctx, db.AddBookmarksParams{UserID: v.UserID, ChapterIds: chapterIDs, WorkID: workID})
-	} else {
-		err = s.st.DeleteBookmarks(ctx, db.DeleteBookmarksParams{UserID: v.UserID, ChapterIds: chapterIDs})
-	}
+	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := holdWork(ctx, q, workID); err != nil {
+			return err
+		}
+		if on {
+			return q.AddBookmarks(ctx, db.AddBookmarksParams{UserID: v.UserID, ChapterIds: chapterIDs, WorkID: workID})
+		}
+		return q.DeleteBookmarks(ctx, db.DeleteBookmarksParams{UserID: v.UserID, ChapterIds: chapterIDs})
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -714,6 +778,14 @@ func (s *Service) LibraryStats(ctx context.Context, userID uuid.UUID, workIDs []
 	prog, err := s.st.LibraryProgress(ctx, db.LibraryProgressParams{UserID: userID, WorkIds: workIDs})
 	if err != nil {
 		return nil, err
+	}
+	points, err := s.st.ContinuePoints(ctx, db.ContinuePointsParams{UserID: userID, WorkIds: workIDs})
+	if err != nil {
+		return nil, err
+	}
+	pointOf := make(map[uuid.UUID]*db.ContinuePoint, len(points))
+	for i := range points {
+		pointOf[points[i].WorkID] = &points[i]
 	}
 	files, err := s.st.CountDownloadedByWork(ctx, workIDs)
 	if err != nil {
@@ -784,7 +856,7 @@ func (s *Service) LibraryStats(ctx context.Context, userID uuid.UUID, workIDs []
 	}
 	for id, list := range order {
 		st := out[id]
-		st.Continue = ContinueAt(list, byWork[id])
+		st.Continue = ContinueAt(list, byWork[id], pointOf[id])
 		out[id] = st
 	}
 	return out, nil

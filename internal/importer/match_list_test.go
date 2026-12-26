@@ -254,6 +254,101 @@ func TestMatchList(t *testing.T) {
 	}
 }
 
+// TestMatchListSharedID: an ID that several entries carry is a doubt, unless
+// another ID leads to just one of them.
+func TestMatchListSharedID(t *testing.T) {
+	t.Parallel()
+	mf := listCatalogue(t)
+	for _, e := range []*metav1.Entry{
+		entry("tide", "Low Tide", "L. Sand", manga, 2011, "anilist:30", "mal:31"),
+		entry("tide2", "Low Tide", "L. Sand", manhwa, 2019, "anilist:30", "mal:32"),
+		entry("kite", "Red Kite", "M. Air", manga, 2012, "anilist:40"),
+		adult(entry("kite2", "Red Kite", "M. Air", manga, 2012, "anilist:40", "mal:42")),
+		adult(entry("fern", "Fern Hill", "N. Moss", manga, 2013, "anilist:50")),
+		entry("fern2", "Fern Hill", "N. Moss", manga, 2013, "anilist:50", "mal:52"),
+		entry("lamp", "Salt Lamp", "O. Glow", manga, 2014, "anilist:60"),
+	} {
+		mf.AddEntry(e)
+	}
+	mf.SetMoreEntries("anilist", "60")
+	f := newListFixture(t, mf)
+	year := 2019
+	manhwaType := "manhwa"
+	cases := []struct {
+		name       string
+		item       ListItem
+		outcome    string
+		entry      string
+		candidates string
+		message    string
+	}{
+		{"shared", ListItem{Title: "Low Tide", ExternalIDs: ids("anilist:30")}, OutcomeNeedsChoice, "", "tide tide2", whyIDShared},
+		{"facts don't pick", ListItem{Title: "Low Tide", Authors: []string{"L. Sand"}, Year: &year, Type: &manhwaType, ExternalIDs: ids("anilist:30")}, OutcomeNeedsChoice, "", "tide tide2", whyIDShared},
+		{"another ID picks", ListItem{Title: "Low Tide", ExternalIDs: ids("anilist:30", "mal:32")}, OutcomeReady, "tide2", "", ""},
+		{"another ID picks, asked first", ListItem{Title: "Low Tide", ExternalIDs: ids("mal:32", "anilist:30")}, OutcomeReady, "tide2", "", ""},
+		{"picked, but in doubt", ListItem{Title: "Something Else", ExternalIDs: ids("anilist:30", "mal:32")}, OutcomeNeedsChoice, "", "tide2 tide", whyIDTitle},
+		{"shared and another work", ListItem{Title: "Low Tide", ExternalIDs: ids("anilist:30", "anilist:4")}, OutcomeNeedsChoice, "", "tide tide2 river", whyIDsDisagree},
+		{"only said to be shared", ListItem{Title: "Salt Lamp", ExternalIDs: ids("anilist:60")}, OutcomeNeedsChoice, "", "lamp", whyIDUnknown},
+		{"shared with a hidden one", ListItem{Title: "Red Kite", ExternalIDs: ids("anilist:40")}, OutcomeNeedsChoice, "", "kite", whyIDUnknown},
+		{"the answer is the hidden one", ListItem{Title: "Fern Hill", ExternalIDs: ids("anilist:50")}, OutcomeNeedsChoice, "", "fern2", whyIDUnknown},
+		{"picked past a hidden one", ListItem{Title: "Fern Hill", ExternalIDs: ids("anilist:50", "mal:52")}, OutcomeReady, "fern2", "", ""},
+		{"picked, the hidden one", ListItem{Title: "Red Kite", ExternalIDs: ids("anilist:40", "mal:42")}, OutcomeNotAllowed, "", "", "content rating"},
+	}
+	items := make([]ListItem, len(cases))
+	for i, c := range cases {
+		items[i] = c.item
+	}
+	id := f.draft(items...)
+	waitState(t, f.n.imp, f.user, id, is(StatePreview))
+	for i, it := range f.items(id) {
+		c := cases[i]
+		if cands := candidateIDs(t, it); it.Outcome != c.outcome || it.EntryID != c.entry || cands != c.candidates {
+			t.Errorf("%s: %s %q, candidates %q; want %s %q, %q", c.name, it.Outcome, it.EntryID, cands, c.outcome, c.entry, c.candidates)
+		}
+		if (c.message == "") != (it.Message == "") || !strings.Contains(it.Message, c.message) {
+			t.Errorf("%s: message %q, want %q", c.name, it.Message, c.message)
+		}
+	}
+
+	// Who sees everything is told that an ID is shared, also when the
+	// others aren't listed.
+	v := viewerFor(t, f.st, f.user)
+	v.Admin = true
+	lm, err := f.n.imp.newMatcher(v).matchList(context.Background(), "Salt Lamp", &ListDetails{ExternalIDs: ids("anilist:60")}, true)
+	if err != nil || lm.entry != nil || lm.why != whyIDShared {
+		t.Fatalf("%+v %v", lm, err)
+	}
+}
+
+// TestMatchListIDUnavailable: an ID that couldn't be asked for isn't one
+// nobody knows, and the item matches when it is matched again later.
+func TestMatchListIDUnavailable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mf := listCatalogue(t)
+	mf.SetProviderDown("downsite", true)
+	f := newListFixture(t, mf)
+	id := f.draft(
+		ListItem{Title: "Later Work", ExternalIDs: ids("downsite:1")},
+		ListItem{Title: "Later Work", ExternalIDs: ids("anilist:999")},
+	)
+	waitState(t, f.n.imp, f.user, id, is(StatePreview))
+	for i, want := range []string{whyIDUnchecked, whyIDUnknown} {
+		if it := f.items(id)[i]; it.Outcome != OutcomeNotFound || it.Message != want {
+			t.Errorf("item %d: %s %q, want %q", i, it.Outcome, it.Message, want)
+		}
+	}
+	mf.SetProvidersUp()
+	mf.AddEntry(entry("later", "Later Work", "", manga, 2020, "downsite:1"))
+	if _, err := f.n.imp.Rematch(ctx, f.user, id, []string{OutcomeNotFound}); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, f.n.imp, f.user, id, is(StatePreview))
+	if it := f.items(id)[0]; it.Outcome != OutcomeReady || it.EntryID != "later" {
+		t.Fatalf("%s %s %q", it.Outcome, it.EntryID, it.Message)
+	}
+}
+
 // TestMatchListMergedEntry: IDs of two entries that were merged lead to the
 // same one.
 func TestMatchListMergedEntry(t *testing.T) {

@@ -519,7 +519,7 @@ as [described above](#the-preview-internalimporter); these rules are for lists o
 | Step | The item is clear when |
 |---|---|
 | 1. The chosen `entry_id` | The entry exists and the user may see it. Nothing else is compared |
-| 2. `external_ids` | Every ID that leads somewhere leads to the same entry, that entry's title fits, and nothing [speaks against it](#what-speaks-against-an-entry) |
+| 2. `external_ids` | Every ID that leads somewhere leads to the same entry, at least one of them to [no other](#an-id-that-several-works-carry), that entry's title fits, and nothing [speaks against it](#what-speaks-against-an-entry) |
 | 3. Title and author | Exactly one entry has one of the item's titles and shares an author, as for backups, and nothing speaks against it. The year isn't compared here |
 | 4. Title, year and type | Exactly one entry has one of the item's titles at all, its year is the same or one off, its type is the same, and nothing speaks against it |
 
@@ -539,15 +539,28 @@ a provider that can look up other sites' IDs when it doesn't know one.
 | The ID | What happens |
 |---|---|
 | Leads to an entry | See step 2 |
+| Leads to several entries | See [below](#an-id-that-several-works-carry) |
 | Is unknown to the catalogue | Counts neither for nor against: steps 3 and 4 go on. The message says so when they find nothing |
-| Can't be checked: the provider doesn't answer, or the item has more than five IDs to ask for | As unknown, but step 4 isn't enough then. The message says that matching again later may help, and names a site the preview has [stopped asking](#what-a-preview-asks-of-the-metadata-service) |
+| Can't be checked: the metadata service says a provider that may know it can't be asked, no answer comes in time, or the item has more than five IDs to ask for | As unknown, but step 4 isn't enough then. The message says that matching again later may help, and names a site the preview has [stopped asking](#what-a-preview-asks-of-the-metadata-service) |
 | Leads to an entry the catalogue has marked as removed | As unknown |
+
+#### An ID that several works carry
+
+Two editions that a provider keeps apart can both name the same record at another site. The metadata service then lists
+every entry that carries the ID (the first and up to four others, and whether there are more), and the ID alone doesn't say
+which is meant: the item is `needs_choice` with "several works carry its ID", and they are all offered.
+
+Another ID of the item decides when it leads to just one of them: that entry is then checked like any other. Its title, its
+authors, its type and its year don't decide, since an ID in doubt isn't settled by weaker facts.
+
+An ID that an entry already found lists isn't looked up, so the item's other IDs are not checked for being shared.
 
 #### What speaks against an entry
 
 | Doubt | Steps |
 |---|---|
-| Two IDs lead to different entries | 2 |
+| Two IDs lead to different entries, with none in common | 2 |
+| An ID leads to several entries and no other ID to just one of them | 2 |
 | The ID's entry has a title that doesn't fit | 2 |
 | The entry has another ID at a site the item gives an ID for. This also catches a wrong ID that the catalogue doesn't know | 2, 3, 4 |
 | The item's `type` and the entry's are different kinds of work: a novel and a comic, for example. They often share the title and the author. *Manga* against *manhwa* or *webtoon* is no doubt here, as lists use these loosely, but isn't "the same type" in step 4 | 2, 3, 4 |
@@ -570,7 +583,8 @@ user's library already.
 - **Above the user's content rating limit.** A clear work is `not_allowed`, as for backups. In a doubt, such an entry is left
   out of the candidates and isn't mentioned: the message is the one an unknown ID would get. When no other candidate is
   left, the item is `not_found`. It still counts as an entry with the
-  title: leaving it out would make the other one look like the only one.
+  title or the ID: leaving it out would make the other one look like the only one. So an ID that a visible and a hidden
+  entry carry leaves the visible one to be chosen, with the message an unknown ID would get.
 - **Duplicate entries.** Two identical entries make steps 3 and 4 unclear, so a catalogue with many duplicates means many
   needless choices: merge them first. An ID leads to one of the two, which is enough for step 2.
 - **A chosen entry that is gone**, or above the limit, is never replaced: the item gets the candidates found by title, and a message.

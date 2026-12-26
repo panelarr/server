@@ -54,6 +54,9 @@ type Fake struct {
 	delay time.Duration
 	// merged maps entries to the ones they were merged into.
 	merged map[string]string
+	// more marks IDs ("provider:id") whose lookup says that entries are
+	// left out.
+	more map[string]bool
 	// calls counts catalogue calls by name.
 	calls map[string]int
 	// via records which API started each sync: "jobs" or "admin".
@@ -150,6 +153,17 @@ func (f *Fake) Merge(from, into string) {
 		f.merged = map[string]string{}
 	}
 	f.merged[from] = into
+}
+
+// SetMoreEntries makes a lookup of an ID say that more entries carry it
+// than it lists.
+func (f *Fake) SetMoreEntries(provider, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.more == nil {
+		f.more = map[string]bool{}
+	}
+	f.more[provider+":"+id] = true
 }
 
 // Calls returns how often search, entry and lookup were called since the
@@ -596,12 +610,33 @@ func (h *metaHandler) LookupExternal(_ context.Context, req *connect.Request[met
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
 	provider := req.Msg.GetProvider()
-	for _, e := range h.f.entries {
-		if slices.ContainsFunc(e.GetExternalIds(), func(x *metadatav1.ExternalId) bool {
+	// Entries that carry the ID, the first added answering for it; as the
+	// metadata service, at most 4 others are listed.
+	res := &metav1.LookupExternalResponse{MoreEntries: h.f.more[provider+":"+req.Msg.GetExternalId()]}
+	seen := map[string]bool{}
+	for _, c := range h.f.entries {
+		if !slices.ContainsFunc(c.GetExternalIds(), func(x *metadatav1.ExternalId) bool {
 			return x.GetProvider() == provider && x.GetId() == req.Msg.GetExternalId()
 		}) {
-			return connect.NewResponse(&metav1.LookupExternalResponse{Entry: h.f.entry(e.GetId())}), nil
+			continue
 		}
+		e := h.f.entry(c.GetId())
+		if seen[e.GetId()] {
+			continue
+		}
+		seen[e.GetId()] = true
+		switch {
+		case res.Entry == nil:
+			res.Entry = e
+		case e.GetState() == metadatav1.EntryState_ENTRY_STATE_REMOVED:
+		case len(res.OtherEntries) == 4:
+			res.MoreEntries = true
+		default:
+			res.OtherEntries = append(res.OtherEntries, e)
+		}
+	}
+	if res.Entry != nil {
+		return connect.NewResponse(res), nil
 	}
 	if h.f.providerDown[provider] {
 		return nil, h.f.unavailable(provider)

@@ -30,7 +30,7 @@ DELETE FROM storages WHERE id = $1;
 SELECT count(*) FROM chapter_files WHERE storage_id = $1;
 
 -- name: GetChapterFile :one
-SELECT * FROM chapter_files WHERE chapter_id = $1;
+SELECT * FROM chapter_files WHERE chapter_id = $1 AND NOT spare;
 
 -- name: InsertChapterFile :one
 INSERT INTO chapter_files (chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id)
@@ -43,13 +43,21 @@ UPDATE chapter_files SET storage_id = @storage_id, key = @key WHERE id = @id;
 -- name: DeleteChapterFile :execrows
 DELETE FROM chapter_files WHERE id = $1;
 
+-- name: PromoteSpareFile :execrows
+-- After a chapter's file was deleted: a file kept from a joined work (see
+-- docs/joining.md) takes over.
+UPDATE chapter_files SET spare = false WHERE id = (
+    SELECT s.id FROM chapter_files s WHERE s.chapter_id = @chapter_id AND s.spare
+      AND NOT EXISTS (SELECT 1 FROM chapter_files f WHERE f.chapter_id = @chapter_id AND NOT f.spare)
+    ORDER BY s.created_at, s.id LIMIT 1);
+
 -- name: FilesOnStorage :many
 SELECT * FROM chapter_files WHERE storage_id = @storage_id ORDER BY created_at, id LIMIT @lim;
 
 -- name: DownloadedChapterIDs :many
 SELECT chapter_files.chapter_id FROM chapter_files
 JOIN chapters ON chapters.id = chapter_files.chapter_id
-WHERE chapters.work_id = $1;
+WHERE chapters.work_id = $1 AND NOT chapter_files.spare;
 
 -- name: SetAutoDownload :execrows
 UPDATE library_entries SET auto_download = @auto_download WHERE user_id = @user_id AND work_id = @work_id;

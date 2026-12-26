@@ -12,10 +12,10 @@ FROM chapters
 JOIN library_entries ON library_entries.work_id = chapters.work_id AND library_entries.user_id = @user_id
 JOIN works ON works.id = chapters.work_id
 LEFT JOIN progress ON progress.user_id = @user_id AND progress.chapter_id = chapters.id
-LEFT JOIN chapter_files ON chapter_files.chapter_id = chapters.id
+LEFT JOIN chapter_files ON chapter_files.chapter_id = chapters.id AND NOT chapter_files.spare
 LEFT JOIN tasks AS downloads ON downloads.dedupe_key = 'download:' || chapters.id::text AND downloads.state IN ('queued', 'running')
 WHERE chapters.work_id = ANY(@work_ids::uuid[]) AND chapters.available
-  AND chapters.appeared_at > library_entries.added_at
+  AND chapters.appeared_at > GREATEST(library_entries.added_at, library_entries.updates_after)
   AND (sqlc.narg(before)::timestamptz IS NULL
        OR (chapters.appeared_at, chapters.id) < (sqlc.narg(before)::timestamptz, sqlc.narg(before_id)::uuid))
 ORDER BY chapters.appeared_at DESC, chapters.id DESC

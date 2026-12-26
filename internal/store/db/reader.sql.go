@@ -79,7 +79,7 @@ func (q *Queries) CountBookmarks(ctx context.Context, arg CountBookmarksParams) 
 const countDownloadedByWork = `-- name: CountDownloadedByWork :many
 SELECT chapters.work_id, count(*) AS downloaded
 FROM chapter_files JOIN chapters ON chapters.id = chapter_files.chapter_id
-WHERE chapters.work_id = ANY($1::uuid[])
+WHERE chapters.work_id = ANY($1::uuid[]) AND NOT chapter_files.spare
 GROUP BY chapters.work_id
 `
 

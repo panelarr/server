@@ -106,5 +106,5 @@ SELECT * FROM progress WHERE user_id = @user_id AND work_id = ANY(@work_ids::uui
 -- name: CountDownloadedByWork :many
 SELECT chapters.work_id, count(*) AS downloaded
 FROM chapter_files JOIN chapters ON chapters.id = chapter_files.chapter_id
-WHERE chapters.work_id = ANY(@work_ids::uuid[])
+WHERE chapters.work_id = ANY(@work_ids::uuid[]) AND NOT chapter_files.spare
 GROUP BY chapters.work_id;

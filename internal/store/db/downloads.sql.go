@@ -39,7 +39,7 @@ func (q *Queries) AutoDownloadUsers(ctx context.Context, workID uuid.UUID) ([]uu
 }
 
 const chapterFileByKey = `-- name: ChapterFileByKey :one
-SELECT id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at FROM chapter_files WHERE storage_id = $1 AND key = $2
+SELECT id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at, spare FROM chapter_files WHERE storage_id = $1 AND key = $2
 `
 
 type ChapterFileByKeyParams struct {
@@ -60,6 +60,7 @@ func (q *Queries) ChapterFileByKey(ctx context.Context, arg ChapterFileByKeyPara
 		&i.Sha256,
 		&i.FromVariantID,
 		&i.CreatedAt,
+		&i.Spare,
 	)
 	return i, err
 }
@@ -149,7 +150,7 @@ func (q *Queries) DeleteStorage(ctx context.Context, id string) (int64, error) {
 const downloadedChapterIDs = `-- name: DownloadedChapterIDs :many
 SELECT chapter_files.chapter_id FROM chapter_files
 JOIN chapters ON chapters.id = chapter_files.chapter_id
-WHERE chapters.work_id = $1
+WHERE chapters.work_id = $1 AND NOT chapter_files.spare
 `
 
 func (q *Queries) DownloadedChapterIDs(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error) {
@@ -173,7 +174,7 @@ func (q *Queries) DownloadedChapterIDs(ctx context.Context, workID uuid.UUID) ([
 }
 
 const filesOnStorage = `-- name: FilesOnStorage :many
-SELECT id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at FROM chapter_files WHERE storage_id = $1 ORDER BY created_at, id LIMIT $2
+SELECT id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at, spare FROM chapter_files WHERE storage_id = $1 ORDER BY created_at, id LIMIT $2
 `
 
 type FilesOnStorageParams struct {
@@ -200,6 +201,7 @@ func (q *Queries) FilesOnStorage(ctx context.Context, arg FilesOnStorageParams) 
 			&i.Sha256,
 			&i.FromVariantID,
 			&i.CreatedAt,
+			&i.Spare,
 		); err != nil {
 			return nil, err
 		}
@@ -212,7 +214,7 @@ func (q *Queries) FilesOnStorage(ctx context.Context, arg FilesOnStorageParams) 
 }
 
 const getChapterFile = `-- name: GetChapterFile :one
-SELECT id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at FROM chapter_files WHERE chapter_id = $1
+SELECT id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at, spare FROM chapter_files WHERE chapter_id = $1 AND NOT spare
 `
 
 func (q *Queries) GetChapterFile(ctx context.Context, chapterID uuid.UUID) (ChapterFile, error) {
@@ -228,6 +230,7 @@ func (q *Queries) GetChapterFile(ctx context.Context, chapterID uuid.UUID) (Chap
 		&i.Sha256,
 		&i.FromVariantID,
 		&i.CreatedAt,
+		&i.Spare,
 	)
 	return i, err
 }
@@ -275,7 +278,7 @@ func (q *Queries) GetStorage(ctx context.Context, id string) (Storage, error) {
 const insertChapterFile = `-- name: InsertChapterFile :one
 INSERT INTO chapter_files (chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at
+RETURNING id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at, spare
 `
 
 type InsertChapterFileParams struct {
@@ -309,6 +312,7 @@ func (q *Queries) InsertChapterFile(ctx context.Context, arg InsertChapterFilePa
 		&i.Sha256,
 		&i.FromVariantID,
 		&i.CreatedAt,
+		&i.Spare,
 	)
 	return i, err
 }
@@ -443,6 +447,23 @@ type MoveChapterFileParams struct {
 func (q *Queries) MoveChapterFile(ctx context.Context, arg MoveChapterFileParams) error {
 	_, err := q.db.Exec(ctx, moveChapterFile, arg.StorageID, arg.Key, arg.ID)
 	return err
+}
+
+const promoteSpareFile = `-- name: PromoteSpareFile :execrows
+UPDATE chapter_files SET spare = false WHERE id = (
+    SELECT s.id FROM chapter_files s WHERE s.chapter_id = $1 AND s.spare
+      AND NOT EXISTS (SELECT 1 FROM chapter_files f WHERE f.chapter_id = $1 AND NOT f.spare)
+    ORDER BY s.created_at, s.id LIMIT 1)
+`
+
+// After a chapter's file was deleted: a file kept from a joined work (see
+// docs/joining.md) takes over.
+func (q *Queries) PromoteSpareFile(ctx context.Context, chapterID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, promoteSpareFile, chapterID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setAutoDownload = `-- name: SetAutoDownload :execrows

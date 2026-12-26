@@ -187,7 +187,15 @@ func (s *Service) placeList(ctx context.Context, q *db.Queries, userID uuid.UUID
 		out.clamped += clamped
 	}
 	out.marked = len(marks) > 0
-	out.droppedDates = keepContinue(order, rows, todo, created)
+	points, err := q.ContinuePoints(ctx, db.ContinuePointsParams{UserID: userID, WorkIds: []uuid.UUID{workID}})
+	if err != nil {
+		return out, err
+	}
+	var point *db.ContinuePoint
+	if len(points) > 0 {
+		point = &points[0]
+	}
+	out.droppedDates = keepContinue(order, rows, todo, created, point)
 
 	pp := db.ImportListProgressParams{UserID: userID, Since: created}
 	ap := db.ImportListProgressAgainParams{UserID: userID}
@@ -263,7 +271,7 @@ func dateLast(det *ListDetails, chapters []byte, marks map[float64]*listMark, la
 // forward. If the dates would move it back, those later ones are dropped,
 // and the chapters are marked without a date. It returns how many dates it
 // dropped.
-func keepContinue(order []db.ReadingOrderRow, rows []db.Progress, marks []*listMark, since time.Time) (dropped int32) {
+func keepContinue(order []db.ReadingOrderRow, rows []db.Progress, marks []*listMark, since time.Time, point *db.ContinuePoint) (dropped int32) {
 	if len(rows) == 0 {
 		return 0 // nothing read here yet
 	}
@@ -273,7 +281,7 @@ func keepContinue(order []db.ReadingOrderRow, rows []db.Progress, marks []*listM
 		chs[i], pos[c.ID] = reader.ReadingChapter{ID: c.ID, Available: c.Available}, i
 	}
 	at := func(rows []db.Progress) int {
-		if id := reader.ContinueAt(chs, rows); id != nil {
+		if id := reader.ContinueAt(chs, rows, point); id != nil {
 			return pos[*id]
 		}
 		return len(order) // everything is read

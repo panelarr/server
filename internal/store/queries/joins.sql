@@ -1,0 +1,419 @@
+-- Joining two works (docs/joining.md). "kept" stays, "joined" goes away.
+
+-- name: ResolveWork :one
+-- The work an old ID of a joined work now stands for.
+SELECT work_id FROM work_aliases WHERE old_id = $1;
+
+-- name: ResolveWorks :many
+SELECT * FROM work_aliases WHERE old_id = ANY(@ids::uuid[]);
+
+-- name: ResolveChapter :one
+SELECT chapter_id FROM chapter_aliases WHERE old_id = $1;
+
+-- name: ResolveChapters :many
+SELECT * FROM chapter_aliases WHERE old_id = ANY(@ids::uuid[]);
+
+-- name: ResolveCopies :many
+SELECT * FROM copy_aliases WHERE old_id = ANY(@ids::uuid[]);
+
+-- name: RepointCopyAliases :exec
+UPDATE copy_aliases SET copy_id = m.new_id
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+WHERE copy_aliases.copy_id = m.old_id;
+
+-- name: AddCopyAliases :exec
+INSERT INTO copy_aliases (old_id, copy_id)
+SELECT m.old_id, m.new_id FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m;
+
+-- name: SetLockTimeout :exec
+-- For the rest of the transaction. Below PostgreSQL's deadlock_timeout (1 s),
+-- so that a join gives way before a reader is chosen to fail.
+SELECT set_config('lock_timeout', @timeout::text, true);
+
+-- name: LockJoinWorks :many
+SELECT * FROM works WHERE id = ANY(@ids::uuid[]) ORDER BY id FOR UPDATE;
+
+-- name: LockJoinTasks :many
+-- The live tasks about either work, its series or its chapters. Locked, so
+-- none starts: claiming skips locked tasks.
+SELECT * FROM tasks
+WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+    SELECT 'match:' || w.id FROM works w WHERE w.id = ANY(@ids::uuid[])
+    UNION ALL
+    SELECT 'import.place.' || w.id FROM works w WHERE w.id = ANY(@ids::uuid[])
+    UNION ALL
+    SELECT 'match:' || w.id || ':' || s.id FROM works w CROSS JOIN sources s WHERE w.id = ANY(@ids::uuid[])
+    UNION ALL
+    SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = ANY(@ids::uuid[])
+    UNION ALL
+    SELECT 'download:' || c.id FROM chapters c WHERE c.work_id = ANY(@ids::uuid[])))
+ORDER BY id FOR UPDATE;
+
+-- name: JoinBusy :one
+-- What else must not run meanwhile: moving files while one of the works has
+-- some, and an import with one of the works or their entries.
+SELECT (EXISTS (
+    SELECT 1 FROM tasks WHERE tasks.kind = 'storage.move' AND tasks.state = 'running'
+      AND EXISTS (SELECT 1 FROM chapter_files JOIN chapters ON chapters.id = chapter_files.chapter_id
+                  WHERE chapters.work_id = ANY(@ids::uuid[]))
+) OR EXISTS (
+    SELECT 1 FROM imports JOIN import_items ON import_items.import_id = imports.id
+    WHERE imports.state IN ('previewing', 'applying')
+      AND (import_items.work_id = ANY(@ids::uuid[]) OR import_items.entry_id = ANY(@entry_ids::text[]))
+))::boolean AS busy;
+
+-- name: LockJoinItems :many
+SELECT import_id, idx FROM import_items WHERE work_id = ANY(@ids::uuid[]) ORDER BY import_id, idx FOR UPDATE;
+
+-- name: JoinReaders :many
+-- Everyone with something of their own on either work.
+SELECT user_id FROM library_entries WHERE library_entries.work_id = ANY(@ids::uuid[])
+UNION SELECT user_id FROM progress WHERE progress.work_id = ANY(@ids::uuid[])
+UNION SELECT user_id FROM bookmarks WHERE bookmarks.work_id = ANY(@ids::uuid[])
+ORDER BY user_id;
+
+-- name: LockJoinChapters :many
+-- After this, new progress and bookmarks on them wait, then fail on the
+-- foreign key, and the caller looks the chapter up again.
+SELECT * FROM chapters WHERE work_id = ANY(@ids::uuid[]) ORDER BY id FOR UPDATE;
+
+-- name: LockJoinProgress :many
+SELECT * FROM progress WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, chapter_id FOR UPDATE;
+
+-- name: LockJoinBookmarks :many
+SELECT * FROM bookmarks WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, chapter_id FOR UPDATE;
+
+-- name: JoinEntries :many
+SELECT * FROM library_entries WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, work_id;
+
+-- name: LockJoinEntries :many
+SELECT * FROM library_entries WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, work_id FOR UPDATE;
+
+-- name: LockJoinSeries :many
+SELECT * FROM source_series WHERE work_id = ANY(@ids::uuid[]) ORDER BY id FOR UPDATE;
+
+-- name: JoinContinuePoints :many
+SELECT * FROM continue_points WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, work_id FOR UPDATE;
+
+-- name: JoinCopies :many
+-- The copies both have of the same series, by their key at the source.
+SELECT k.id AS kept_id, j.id AS joined_id, k.chapter_id AS kept_chapter, j.chapter_id AS joined_chapter
+FROM source_chapters j JOIN source_chapters k ON k.key = j.key
+WHERE j.source_series_id = @joined_series AND k.source_series_id = @kept_series
+ORDER BY k.position, k.id;
+
+-- name: UsersByID :many
+SELECT * FROM users WHERE id = ANY(@ids::uuid[]);
+
+-- name: RecordJoinWork :exec
+INSERT INTO work_join_rows (join_id, table_name, side, data)
+SELECT @join_id, 'works', CASE WHEN w.id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(w)
+FROM works w WHERE w.id = ANY(ARRAY[@kept::uuid, @joined::uuid]);
+
+-- name: RecordJoinUsers :exec
+-- Rows that belong to a user: those of the joined work, and those of the
+-- kept one that they are combined with.
+INSERT INTO work_join_rows (join_id, user_id, table_name, side, data)
+SELECT @join_id::uuid, x.user_id, x.table_name, x.side, x.data FROM (
+    SELECT l.user_id, 'library_entries' AS table_name, CASE WHEN l.work_id = @kept THEN 'kept' ELSE 'joined' END AS side, to_jsonb(l) AS data
+    FROM library_entries l WHERE l.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
+    UNION ALL
+    SELECT h.user_id, 'history_hidden', CASE WHEN h.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(h)
+    FROM history_hidden h WHERE h.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
+    UNION ALL
+    SELECT c.user_id, 'continue_points', CASE WHEN c.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(c)
+    FROM continue_points c WHERE c.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
+    UNION ALL
+    SELECT r.user_id, 'reader_settings', CASE WHEN r.scope = 'work:' || @kept::uuid THEN 'kept' ELSE 'joined' END, to_jsonb(r)
+    FROM reader_settings r WHERE r.scope = ANY(ARRAY['work:' || @kept::uuid, 'work:' || @joined::uuid])
+    UNION ALL
+    SELECT p.user_id, 'progress', 'joined', to_jsonb(p) FROM progress p WHERE p.work_id = @joined
+    UNION ALL
+    SELECT p.user_id, 'progress', 'kept', to_jsonb(p) FROM progress p WHERE p.work_id = @kept AND p.chapter_id = ANY(@twins::uuid[])
+    UNION ALL
+    SELECT b.user_id, 'bookmarks', 'joined', to_jsonb(b) FROM bookmarks b WHERE b.work_id = @joined
+    UNION ALL
+    SELECT b.user_id, 'bookmarks', 'kept', to_jsonb(b) FROM bookmarks b WHERE b.work_id = @kept AND b.chapter_id = ANY(@twins::uuid[])
+) x;
+
+-- name: RecordJoinShared :exec
+-- Rows everyone shares. Of chapters and copies that only move, the ID is
+-- enough: they don't change.
+INSERT INTO work_join_rows (join_id, table_name, side, data)
+SELECT @join_id::uuid, x.table_name, x.side, x.data FROM (
+    SELECT 'source_series' AS table_name, CASE WHEN s.work_id = @kept THEN 'kept' ELSE 'joined' END AS side, to_jsonb(s) AS data
+    FROM source_series s WHERE s.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
+    UNION ALL
+    SELECT 'work_source_matches', CASE WHEN m.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(m)
+    FROM work_source_matches m WHERE m.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
+    UNION ALL
+    SELECT 'chapters', CASE WHEN c.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(c)
+    FROM chapters c WHERE c.id = ANY(@merged_chapters::uuid[])
+    UNION ALL
+    SELECT 'chapters_moved', 'joined', jsonb_agg(c.id)
+    FROM chapters c WHERE c.work_id = @joined AND c.id <> ALL(@merged_chapters::uuid[]) HAVING count(*) > 0
+    UNION ALL
+    SELECT 'source_chapters', 'joined', to_jsonb(sc) FROM source_chapters sc WHERE sc.id = ANY(@merged_copies::uuid[])
+    UNION ALL
+    SELECT 'chapter_files', 'joined', to_jsonb(f)
+    FROM chapter_files f WHERE f.chapter_id = ANY(@merged_chapters::uuid[])
+      AND f.chapter_id IN (SELECT c.id FROM chapters c WHERE c.work_id = @joined)
+    UNION ALL
+    SELECT 'import_items', 'joined', jsonb_build_object('import_id', i.import_id, 'idx', i.idx, 'entry_id', i.entry_id)
+    FROM import_items i WHERE i.work_id = @joined
+) x;
+
+-- name: SetJoinedSeries :exec
+-- A series both had: how it stands after the join.
+UPDATE source_series k SET state = @state, origin = @origin, priority = @priority,
+    checked_at = GREATEST(k.checked_at, j.checked_at), listed_at = GREATEST(k.listed_at, j.listed_at),
+    check_error = CASE WHEN j.checked_at > k.checked_at THEN j.check_error ELSE k.check_error END, updated_at = now()
+FROM source_series j WHERE k.id = @kept_id AND j.id = @joined_id;
+
+-- name: RepointChapterCopies :exec
+-- Chapters and files that name a copy which becomes another one.
+UPDATE chapters SET
+    preferred_variant_id = COALESCE((SELECT x.new_id FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS x WHERE x.old_id = preferred_variant_id), preferred_variant_id),
+    pinned_variant_id = COALESCE((SELECT x.new_id FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS x WHERE x.old_id = pinned_variant_id), pinned_variant_id)
+WHERE chapters.work_id = @joined AND (preferred_variant_id = ANY(@old_ids::uuid[]) OR pinned_variant_id = ANY(@old_ids::uuid[]));
+
+-- name: RepointFileCopies :exec
+UPDATE chapter_files SET from_variant_id = m.new_id
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+WHERE chapter_files.from_variant_id = m.old_id
+  AND chapter_files.chapter_id IN (SELECT chapters.id FROM chapters WHERE chapters.work_id = @joined);
+
+-- name: CombineCopies :exec
+-- The same copy on both sides: whether it is still listed as the later check
+-- found it.
+UPDATE source_chapters k SET
+    present = CASE WHEN j.last_seen_at > k.last_seen_at THEN j.present ELSE k.present END,
+    first_seen_at = LEAST(k.first_seen_at, j.first_seen_at), last_seen_at = GREATEST(k.last_seen_at, j.last_seen_at),
+    announce = k.announce AND j.announce, chapter_id = COALESCE(k.chapter_id, j.chapter_id)
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+JOIN source_chapters j ON j.id = m.old_id
+WHERE k.id = m.new_id;
+
+-- name: DeleteCopies :exec
+DELETE FROM source_chapters WHERE id = ANY(@ids::uuid[]);
+
+-- name: MoveCopies :exec
+UPDATE source_chapters SET source_series_id = @kept_series WHERE source_series_id = @joined_series;
+
+-- name: DeleteSeries :exec
+DELETE FROM source_series WHERE id = $1;
+
+-- name: MoveSeries :exec
+UPDATE source_series SET work_id = @kept, state = @state, updated_at = now() WHERE id = @id;
+
+-- name: SetExtraKeys :exec
+UPDATE chapters SET extra_key = 'v:' || m.new_id
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+WHERE chapters.work_id = @joined AND chapters.number IS NULL AND chapters.extra_key = 'v:' || m.old_id;
+
+-- name: CombineChapters :exec
+UPDATE chapters k SET
+    available = k.available OR j.available,
+    preferred_variant_id = CASE WHEN k.available THEN k.preferred_variant_id ELSE COALESCE(j.preferred_variant_id, k.preferred_variant_id) END,
+    reason = CASE WHEN k.available THEN k.reason ELSE j.reason END,
+    pinned_variant_id = COALESCE(k.pinned_variant_id, j.pinned_variant_id),
+    created_at = LEAST(k.created_at, j.created_at), appeared_at = LEAST(k.appeared_at, j.appeared_at), updated_at = now()
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+JOIN chapters j ON j.id = m.old_id
+WHERE k.id = m.new_id;
+
+-- name: RepointCopiesOfChapters :exec
+UPDATE source_chapters SET chapter_id = m.new_id
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+WHERE source_chapters.chapter_id = m.old_id;
+
+-- name: CombineFiles :exec
+-- The kept chapter's file is read, the other becomes a spare.
+UPDATE chapter_files f SET chapter_id = m.new_id,
+    spare = f.spare OR EXISTS (SELECT 1 FROM chapter_files k WHERE k.chapter_id = m.new_id AND NOT k.spare)
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+WHERE f.chapter_id = m.old_id;
+
+-- name: CombineProgress :exec
+-- Read on either side is read, the later time counts. The page is the newer
+-- reading's, or while neither finished the chapter the further one's (as a
+-- share of the pages when both counts are known: copies differ).
+INSERT INTO progress AS k (user_id, chapter_id, work_id, page, pages, completed, updated_at)
+SELECT j.user_id, m.new_id, @kept, j.page, j.pages, j.completed, j.updated_at
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+JOIN progress j ON j.chapter_id = m.old_id
+ON CONFLICT (user_id, chapter_id) DO UPDATE SET
+    (page, pages) = (SELECT CASE WHEN t.other THEN EXCLUDED.page ELSE k.page END, CASE WHEN t.other THEN EXCLUDED.pages ELSE k.pages END
+        FROM (SELECT CASE
+            WHEN k.completed OR EXCLUDED.completed THEN EXCLUDED.updated_at > k.updated_at
+            WHEN k.pages IS NOT NULL AND EXCLUDED.pages IS NOT NULL
+                THEN EXCLUDED.page::float8 / EXCLUDED.pages > k.page::float8 / k.pages
+            ELSE EXCLUDED.page > k.page END AS other) t),
+    completed = k.completed OR EXCLUDED.completed,
+    updated_at = GREATEST(k.updated_at, EXCLUDED.updated_at);
+
+-- name: CombineBookmarks :exec
+INSERT INTO bookmarks AS k (user_id, chapter_id, work_id, created_at)
+SELECT j.user_id, m.new_id, @kept, j.created_at
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+JOIN bookmarks j ON j.chapter_id = m.old_id
+ON CONFLICT (user_id, chapter_id) DO UPDATE SET created_at = LEAST(k.created_at, EXCLUDED.created_at);
+
+-- name: RepointChapterAliases :exec
+UPDATE chapter_aliases SET chapter_id = m.new_id
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+WHERE chapter_aliases.chapter_id = m.old_id;
+
+-- name: AddChapterAliases :exec
+INSERT INTO chapter_aliases (old_id, chapter_id)
+SELECT m.old_id, m.new_id FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m;
+
+-- name: DropCombinedProgress :exec
+-- What CombineProgress copied.
+DELETE FROM progress WHERE work_id = @joined AND chapter_id = ANY(@ids::uuid[]);
+
+-- name: DropCombinedBookmarks :exec
+DELETE FROM bookmarks WHERE work_id = @joined AND chapter_id = ANY(@ids::uuid[]);
+
+-- name: DropJoinedContinuePoints :exec
+DELETE FROM continue_points WHERE work_id = @joined;
+
+-- name: DeleteCombinedChapters :execrows
+DELETE FROM chapters WHERE work_id = @joined AND id = ANY(@ids::uuid[]);
+
+-- name: MoveChapters :exec
+UPDATE chapters SET work_id = @kept WHERE work_id = @joined;
+
+-- name: MoveProgress :exec
+UPDATE progress SET work_id = @kept WHERE work_id = @joined;
+
+-- name: MoveBookmarks :exec
+UPDATE bookmarks SET work_id = @kept WHERE work_id = @joined;
+
+-- name: PutJoinedEntry :exec
+INSERT INTO library_entries (user_id, work_id, added_at, seen_at, auto_download, updates_after)
+VALUES (@user_id, @work_id, @added_at, @seen_at, @auto_download, @updates_after)
+ON CONFLICT (user_id, work_id) DO UPDATE SET added_at = EXCLUDED.added_at, seen_at = EXCLUDED.seen_at,
+    auto_download = EXCLUDED.auto_download, updates_after = EXCLUDED.updates_after;
+
+-- name: DropJoinedEntries :exec
+DELETE FROM library_entries WHERE work_id = @joined;
+
+-- name: CombineHidden :exec
+INSERT INTO history_hidden AS k (user_id, work_id, before)
+SELECT j.user_id, @kept, j.before FROM history_hidden j WHERE j.work_id = @joined
+ON CONFLICT (user_id, work_id) DO UPDATE SET before = GREATEST(k.before, EXCLUDED.before);
+
+-- name: DropJoinedHidden :exec
+DELETE FROM history_hidden WHERE work_id = @joined;
+
+-- name: CombineReaderSettings :exec
+INSERT INTO reader_settings AS k (user_id, scope, settings, updated_at)
+SELECT j.user_id, 'work:' || @kept::uuid, j.settings, j.updated_at FROM reader_settings j WHERE j.scope = 'work:' || @joined::uuid
+ON CONFLICT (user_id, scope) DO UPDATE SET settings = EXCLUDED.settings, updated_at = EXCLUDED.updated_at
+WHERE EXCLUDED.updated_at > k.updated_at;
+
+-- name: DropJoinedReaderSettings :exec
+DELETE FROM reader_settings WHERE scope = 'work:' || @joined::uuid;
+
+-- name: CombineMatches :exec
+INSERT INTO work_source_matches (work_id, source_id, status, message, queries, checked_at)
+SELECT @kept, j.source_id, j.status, j.message, j.queries, j.checked_at FROM work_source_matches j WHERE j.work_id = @joined
+ON CONFLICT (work_id, source_id) DO NOTHING;
+
+-- name: DropJoinedMatches :exec
+DELETE FROM work_source_matches WHERE work_id = @joined;
+
+-- name: MatchAttached :exec
+-- A source with an attached series is matched, whatever a match said.
+UPDATE work_source_matches m SET status = 'matched', message = 'attached ' || s.title
+FROM source_series s
+WHERE m.work_id = @kept AND s.work_id = m.work_id AND s.source_id = m.source_id AND s.state = 'attached' AND m.status <> 'matched';
+
+-- name: MoveImportItems :exec
+UPDATE import_items SET work_id = @kept::uuid, entry_id = @kept_entry WHERE work_id = @joined::uuid;
+
+-- name: RepointTask :execrows
+-- A live task about what was joined, now about what stayed. Nothing when
+-- the same task is live there already.
+UPDATE tasks SET dedupe_key = @dedupe_key, payload = tasks.payload || @payload::jsonb, updated_at = now()
+WHERE tasks.id = @id AND NOT EXISTS (
+    SELECT 1 FROM tasks o WHERE o.dedupe_key = @dedupe_key AND o.state IN ('queued', 'running') AND o.id <> tasks.id);
+
+-- name: RepointOldDownloads :exec
+-- Finished and failed downloads, so they stay listed and can be retried.
+UPDATE tasks SET payload = tasks.payload || jsonb_build_object('chapter_id', m.new_id), dedupe_key = 'download:' || m.new_id, updated_at = tasks.updated_at
+FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
+WHERE tasks.kind = 'download.chapter' AND tasks.state NOT IN ('queued', 'running') AND tasks.dedupe_key = 'download:' || m.old_id;
+
+-- name: SetContinuePoint :exec
+INSERT INTO continue_points (user_id, work_id, chapter_id, set_at) VALUES (@user_id, @work_id, @chapter_id, now())
+ON CONFLICT (user_id, work_id) DO UPDATE SET chapter_id = EXCLUDED.chapter_id, set_at = EXCLUDED.set_at;
+
+-- name: DropContinuePoint :exec
+DELETE FROM continue_points WHERE user_id = @user_id AND work_id = @work_id;
+
+-- name: ContinuePoints :many
+SELECT * FROM continue_points WHERE user_id = @user_id AND work_id = ANY(@work_ids::uuid[]);
+
+-- name: RepointWorkAliases :exec
+UPDATE work_aliases SET work_id = @kept WHERE work_id = @joined;
+
+-- name: AddWorkAlias :exec
+INSERT INTO work_aliases (old_id, work_id) VALUES (@old_id, @work_id);
+
+-- name: JoinLeftovers :one
+-- What still points at the joined work: it isn't deleted then, as the rows
+-- would go with it.
+SELECT (SELECT count(*) FROM library_entries WHERE library_entries.work_id = @joined)
+     + (SELECT count(*) FROM source_series WHERE source_series.work_id = @joined)
+     + (SELECT count(*) FROM work_source_matches WHERE work_source_matches.work_id = @joined)
+     + (SELECT count(*) FROM chapters WHERE chapters.work_id = @joined)
+     + (SELECT count(*) FROM progress WHERE progress.work_id = @joined)
+     + (SELECT count(*) FROM bookmarks WHERE bookmarks.work_id = @joined)
+     + (SELECT count(*) FROM history_hidden WHERE history_hidden.work_id = @joined)
+     + (SELECT count(*) FROM continue_points WHERE continue_points.work_id = @joined)
+     + (SELECT count(*) FROM work_aliases WHERE work_aliases.work_id = @joined)
+     + (SELECT count(*) FROM import_items WHERE import_items.work_id = @joined) AS rows;
+
+-- name: DeleteWork :execrows
+DELETE FROM works WHERE id = $1;
+
+-- name: FoundJoin :one
+-- Records that two works became one; again, it only refreshes the pair.
+INSERT INTO work_joins (kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title)
+VALUES (@kept_work_id, @joined_work_id, @kept_entry_id, @joined_entry_id, @kept_title, @joined_title)
+ON CONFLICT (joined_work_id) DO UPDATE SET kept_work_id = EXCLUDED.kept_work_id, kept_entry_id = EXCLUDED.kept_entry_id,
+    joined_entry_id = EXCLUDED.joined_entry_id, kept_title = EXCLUDED.kept_title, joined_title = EXCLUDED.joined_title, checked_at = now()
+WHERE work_joins.state <> 'joined'
+RETURNING *;
+
+-- name: LockJoin :one
+SELECT * FROM work_joins WHERE id = $1 FOR UPDATE;
+
+-- name: GetJoin :one
+SELECT * FROM work_joins WHERE id = $1;
+
+-- name: SetJoinReasons :exec
+UPDATE work_joins SET reasons = @reasons, checked_at = now() WHERE id = @id AND state <> 'joined';
+
+-- name: FinishJoin :exec
+UPDATE work_joins SET state = 'joined', reasons = @reasons, forced = @forced, joined_at = now() WHERE id = @id;
+
+-- name: FollowJoin :exec
+-- Pairs that were waiting to be joined into the work that is gone now.
+UPDATE work_joins SET kept_work_id = @kept, kept_entry_id = @kept_entry, kept_title = @kept_title
+WHERE state <> 'joined' AND kept_work_id = @joined AND joined_work_id <> @kept;
+
+-- name: DropReversedJoin :exec
+-- The same pair found the other way round.
+DELETE FROM work_joins WHERE state <> 'joined' AND kept_work_id = @joined AND joined_work_id = @kept;
+
+-- name: DropJoin :exec
+DELETE FROM work_joins WHERE id = @id AND state <> 'joined';
+
+-- name: UnsettledJoins :many
+SELECT * FROM work_joins WHERE state = 'joined' AND settled_at IS NULL ORDER BY joined_at;
+
+-- name: SettleJoin :exec
+UPDATE work_joins SET settled_at = now() WHERE id = $1;

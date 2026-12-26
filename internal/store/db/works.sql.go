@@ -17,7 +17,7 @@ const addLibraryEntry = `-- name: AddLibraryEntry :one
 INSERT INTO library_entries (user_id, work_id, added_at)
 VALUES ($1, $2, coalesce($3::timestamptz, now()))
 ON CONFLICT DO NOTHING
-RETURNING user_id, work_id, added_at, seen_at, auto_download
+RETURNING user_id, work_id, added_at, seen_at, auto_download, updates_after
 `
 
 type AddLibraryEntryParams struct {
@@ -36,6 +36,7 @@ func (q *Queries) AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams
 		&i.AddedAt,
 		&i.SeenAt,
 		&i.AutoDownload,
+		&i.UpdatesAfter,
 	)
 	return i, err
 }
@@ -250,7 +251,7 @@ func (q *Queries) FollowedWorksBySync(ctx context.Context, lim int32) ([]Work, e
 }
 
 const getLibraryEntry = `-- name: GetLibraryEntry :one
-SELECT user_id, work_id, added_at, seen_at, auto_download FROM library_entries WHERE user_id = $1 AND work_id = $2
+SELECT user_id, work_id, added_at, seen_at, auto_download, updates_after FROM library_entries WHERE user_id = $1 AND work_id = $2
 `
 
 type GetLibraryEntryParams struct {
@@ -267,6 +268,7 @@ func (q *Queries) GetLibraryEntry(ctx context.Context, arg GetLibraryEntryParams
 		&i.AddedAt,
 		&i.SeenAt,
 		&i.AutoDownload,
+		&i.UpdatesAfter,
 	)
 	return i, err
 }

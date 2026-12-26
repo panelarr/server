@@ -15,12 +15,15 @@ type Querier interface {
 	// Queued and running tasks of a kind whose payload has field = value.
 	ActiveTasksOf(ctx context.Context, arg ActiveTasksOfParams) ([]Task, error)
 	AddBookmarks(ctx context.Context, arg AddBookmarksParams) error
+	AddChapterAliases(ctx context.Context, arg AddChapterAliasesParams) error
+	AddCopyAliases(ctx context.Context, arg AddCopyAliasesParams) error
 	// Counts read times from the future that apply capped, for the report.
 	AddImportClampedTimes(ctx context.Context, arg AddImportClampedTimesParams) error
 	// Counts a list's exact dates that were left out, for the report.
 	AddImportDroppedDates(ctx context.Context, arg AddImportDroppedDatesParams) error
 	// added_at defaults to now (an import passes the date from its backup).
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
+	AddWorkAlias(ctx context.Context, arg AddWorkAliasParams) error
 	AssignVariants(ctx context.Context, arg AssignVariantsParams) error
 	AttachedOnSource(ctx context.Context, arg AttachedOnSourceParams) (SourceSeries, error)
 	// A work that has the series (by key) attached on one of the sources,
@@ -47,6 +50,21 @@ type Querier interface {
 	ClearDefaultStorage(ctx context.Context) error
 	ClearHistory(ctx context.Context, userID uuid.UUID) error
 	ClearLibraryViewDefault(ctx context.Context, arg ClearLibraryViewDefaultParams) error
+	CombineBookmarks(ctx context.Context, arg CombineBookmarksParams) error
+	CombineChapters(ctx context.Context, arg CombineChaptersParams) error
+	// The same copy on both sides: whether it is still listed as the later check
+	// found it.
+	CombineCopies(ctx context.Context, arg CombineCopiesParams) error
+	// The kept chapter's file is read, the other becomes a spare.
+	CombineFiles(ctx context.Context, arg CombineFilesParams) error
+	CombineHidden(ctx context.Context, arg CombineHiddenParams) error
+	CombineMatches(ctx context.Context, arg CombineMatchesParams) error
+	// Read on either side is read, the later time counts. The page is the newer
+	// reading's, or while neither finished the chapter the further one's (as a
+	// share of the pages when both counts are known: copies differ).
+	CombineProgress(ctx context.Context, arg CombineProgressParams) error
+	CombineReaderSettings(ctx context.Context, arg CombineReaderSettingsParams) error
+	ContinuePoints(ctx context.Context, arg ContinuePointsParams) ([]ContinuePoint, error)
 	CountAttachedByWork(ctx context.Context, workIds []uuid.UUID) ([]CountAttachedByWorkRow, error)
 	CountBookmarks(ctx context.Context, arg CountBookmarksParams) ([]CountBookmarksRow, error)
 	CountChaptersByWork(ctx context.Context, arg CountChaptersByWorkParams) ([]CountChaptersByWorkRow, error)
@@ -75,6 +93,8 @@ type Querier interface {
 	DeleteAssignment(ctx context.Context, arg DeleteAssignmentParams) (int64, error)
 	DeleteBookmarks(ctx context.Context, arg DeleteBookmarksParams) error
 	DeleteChapterFile(ctx context.Context, id uuid.UUID) (int64, error)
+	DeleteCombinedChapters(ctx context.Context, arg DeleteCombinedChaptersParams) (int64, error)
+	DeleteCopies(ctx context.Context, ids []uuid.UUID) error
 	DeleteExpiredSessions(ctx context.Context) (int64, error)
 	// Of these chapters of a work, deletes the ghosts: chapters no attached
 	// series has a variant for, listed or not (only a replaced or detached
@@ -94,6 +114,7 @@ type Querier interface {
 	DeleteProgress(ctx context.Context, arg DeleteProgressParams) error
 	DeleteProxy(ctx context.Context, id string) (int64, error)
 	DeleteReaderSettings(ctx context.Context, arg DeleteReaderSettingsParams) (int64, error)
+	DeleteSeries(ctx context.Context, id uuid.UUID) error
 	DeleteSession(ctx context.Context, id uuid.UUID) error
 	DeleteSetting(ctx context.Context, key string) error
 	DeleteSolver(ctx context.Context, id string) (int64, error)
@@ -105,11 +126,24 @@ type Querier interface {
 	DeleteUserSessions(ctx context.Context, userID uuid.UUID) error
 	DeleteUserSessionsByMethod(ctx context.Context, arg DeleteUserSessionsByMethodParams) (int64, error)
 	DeleteUserSessionsExcept(ctx context.Context, arg DeleteUserSessionsExceptParams) error
+	DeleteWork(ctx context.Context, id uuid.UUID) (int64, error)
 	// Before attaching another series of the same source.
 	DemoteAttached(ctx context.Context, arg DemoteAttachedParams) error
 	DownloadedChapterIDs(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error)
 	// Candidates of a source are replaced on every matching run.
 	DropCandidates(ctx context.Context, arg DropCandidatesParams) error
+	DropCombinedBookmarks(ctx context.Context, arg DropCombinedBookmarksParams) error
+	// What CombineProgress copied.
+	DropCombinedProgress(ctx context.Context, arg DropCombinedProgressParams) error
+	DropContinuePoint(ctx context.Context, arg DropContinuePointParams) error
+	DropJoin(ctx context.Context, id uuid.UUID) error
+	DropJoinedContinuePoints(ctx context.Context, joined uuid.UUID) error
+	DropJoinedEntries(ctx context.Context, joined uuid.UUID) error
+	DropJoinedHidden(ctx context.Context, joined uuid.UUID) error
+	DropJoinedMatches(ctx context.Context, joined uuid.UUID) error
+	DropJoinedReaderSettings(ctx context.Context, joined uuid.UUID) error
+	// The same pair found the other way round.
+	DropReversedJoin(ctx context.Context, arg DropReversedJoinParams) error
 	ExtendTaskLease(ctx context.Context, arg ExtendTaskLeaseParams) error
 	// Every copy the work's attached series have or had of its unnumbered
 	// chapters, listed or not: the last listed first, then in their sources' list
@@ -129,9 +163,14 @@ type Querier interface {
 	// Ends a preview, unless the import was deleted or moved on meanwhile.
 	FinishImportPreview(ctx context.Context, arg FinishImportPreviewParams) (Import, error)
 	FinishJobRun(ctx context.Context, arg FinishJobRunParams) (JobRun, error)
+	FinishJoin(ctx context.Context, arg FinishJoinParams) error
 	FinishTask(ctx context.Context, arg FinishTaskParams) (Task, error)
+	// Pairs that were waiting to be joined into the work that is gone now.
+	FollowJoin(ctx context.Context, arg FollowJoinParams) error
 	// Works someone follows, least recently refreshed first.
 	FollowedWorksBySync(ctx context.Context, lim int32) ([]Work, error)
+	// Records that two works became one; again, it only refreshes the pair.
+	FoundJoin(ctx context.Context, arg FoundJoinParams) (WorkJoin, error)
 	GetAPIKeyByHash(ctx context.Context, keyHash []byte) (GetAPIKeyByHashRow, error)
 	GetChapter(ctx context.Context, id uuid.UUID) (Chapter, error)
 	GetChapterFile(ctx context.Context, chapterID uuid.UUID) (ChapterFile, error)
@@ -143,6 +182,7 @@ type Querier interface {
 	GetImportDraft(ctx context.Context, userID uuid.UUID) (Import, error)
 	GetImportItem(ctx context.Context, arg GetImportItemParams) (ImportItem, error)
 	GetJobRun(ctx context.Context, id uuid.UUID) (JobRun, error)
+	GetJoin(ctx context.Context, id uuid.UUID) (WorkJoin, error)
 	GetLibraryEntry(ctx context.Context, arg GetLibraryEntryParams) (LibraryEntry, error)
 	GetLibraryView(ctx context.Context, arg GetLibraryViewParams) (LibraryView, error)
 	GetLiveTaskByDedupeKey(ctx context.Context, dedupeKey string) (Task, error)
@@ -236,6 +276,18 @@ type Querier interface {
 	InsertSolver(ctx context.Context, arg InsertSolverParams) (NetworkSolver, error)
 	// Returns no row when a live task with the same dedupe key exists.
 	InsertTask(ctx context.Context, arg InsertTaskParams) (Task, error)
+	// What else must not run meanwhile: moving files while one of the works has
+	// some, and an import with one of the works or their entries.
+	JoinBusy(ctx context.Context, arg JoinBusyParams) (bool, error)
+	JoinContinuePoints(ctx context.Context, ids []uuid.UUID) ([]ContinuePoint, error)
+	// The copies both have of the same series, by their key at the source.
+	JoinCopies(ctx context.Context, arg JoinCopiesParams) ([]JoinCopiesRow, error)
+	JoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEntry, error)
+	// What still points at the joined work: it isn't deleted then, as the rows
+	// would go with it.
+	JoinLeftovers(ctx context.Context, joined uuid.UUID) (int32, error)
+	// Everyone with something of their own on either work.
+	JoinReaders(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
 	LastJobRuns(ctx context.Context) ([]JobRun, error)
 	// The chapters of some works, with when their chosen copy was uploaded
 	// and when a later check found them.
@@ -298,6 +350,19 @@ type Querier interface {
 	LockImport(ctx context.Context, arg LockImportParams) (Import, error)
 	// An import's series with whose it is, locked while its chapters are placed.
 	LockImportItem(ctx context.Context, arg LockImportItemParams) (LockImportItemRow, error)
+	LockJoin(ctx context.Context, id uuid.UUID) (WorkJoin, error)
+	LockJoinBookmarks(ctx context.Context, ids []uuid.UUID) ([]Bookmark, error)
+	// After this, new progress and bookmarks on them wait, then fail on the
+	// foreign key, and the caller looks the chapter up again.
+	LockJoinChapters(ctx context.Context, ids []uuid.UUID) ([]Chapter, error)
+	LockJoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEntry, error)
+	LockJoinItems(ctx context.Context, ids []uuid.UUID) ([]LockJoinItemsRow, error)
+	LockJoinProgress(ctx context.Context, ids []uuid.UUID) ([]Progress, error)
+	LockJoinSeries(ctx context.Context, ids []uuid.UUID) ([]SourceSeries, error)
+	// The live tasks about either work, its series or its chapters. Locked, so
+	// none starts: claiming skips locked tasks.
+	LockJoinTasks(ctx context.Context, ids []uuid.UUID) ([]Task, error)
+	LockJoinWorks(ctx context.Context, ids []uuid.UUID) ([]Work, error)
 	// Serialises changes to one user's views, so the limit, the single
 	// default and the order hold under concurrent requests.
 	LockLibraryViews(ctx context.Context, userID uuid.UUID) error
@@ -314,7 +379,15 @@ type Querier interface {
 	MarkLibrarySeen(ctx context.Context, arg MarkLibrarySeenParams) (int64, error)
 	MarkSourceChaptersAbsent(ctx context.Context, arg MarkSourceChaptersAbsentParams) error
 	MarkSourcesAbsent(ctx context.Context, arg MarkSourcesAbsentParams) error
+	// A source with an attached series is matched, whatever a match said.
+	MatchAttached(ctx context.Context, kept uuid.UUID) error
+	MoveBookmarks(ctx context.Context, arg MoveBookmarksParams) error
 	MoveChapterFile(ctx context.Context, arg MoveChapterFileParams) error
+	MoveChapters(ctx context.Context, arg MoveChaptersParams) error
+	MoveCopies(ctx context.Context, arg MoveCopiesParams) error
+	MoveImportItems(ctx context.Context, arg MoveImportItemsParams) error
+	MoveProgress(ctx context.Context, arg MoveProgressParams) error
+	MoveSeries(ctx context.Context, arg MoveSeriesParams) error
 	// Chapters found after each library entry was last seen.
 	NewChaptersForUser(ctx context.Context, arg NewChaptersForUserParams) ([]NewChaptersForUserRow, error)
 	// The chapter numbers the user's other items of lists marked read on this
@@ -332,15 +405,38 @@ type Querier interface {
 	// up to read_through they haven't marked yet (or, applied before
 	// read_numbers existed, any).
 	PlaceableImportItems(ctx context.Context, workID uuid.UUID) ([]PlaceableImportItemsRow, error)
+	// After a chapter's file was deleted: a file kept from a joined work (see
+	// docs/joining.md) takes over.
+	PromoteSpareFile(ctx context.Context, chapterID uuid.UUID) (int64, error)
 	PruneFinishedTasks(ctx context.Context, before *time.Time) (int64, error)
 	PruneJobRuns(ctx context.Context, arg PruneJobRunsParams) (int64, error)
 	PutImageRetrySetting(ctx context.Context, arg PutImageRetrySettingParams) (ImageRetrySetting, error)
+	PutJoinedEntry(ctx context.Context, arg PutJoinedEntryParams) error
 	PutPreferences(ctx context.Context, arg PutPreferencesParams) (UserPreference, error)
 	PutReaderSettings(ctx context.Context, arg PutReaderSettingsParams) (ReaderSetting, error)
 	PutSetting(ctx context.Context, arg PutSettingParams) error
 	// A work's chapters in reading order, as the chapter list has them.
 	ReadingOrder(ctx context.Context, workID uuid.UUID) ([]ReadingOrderRow, error)
+	// Rows everyone shares. Of chapters and copies that only move, the ID is
+	// enough: they don't change.
+	RecordJoinShared(ctx context.Context, arg RecordJoinSharedParams) error
+	// Rows that belong to a user: those of the joined work, and those of the
+	// kept one that they are combined with.
+	RecordJoinUsers(ctx context.Context, arg RecordJoinUsersParams) error
+	RecordJoinWork(ctx context.Context, arg RecordJoinWorkParams) error
 	RemoveLibraryEntry(ctx context.Context, arg RemoveLibraryEntryParams) (int64, error)
+	RepointChapterAliases(ctx context.Context, arg RepointChapterAliasesParams) error
+	// Chapters and files that name a copy which becomes another one.
+	RepointChapterCopies(ctx context.Context, arg RepointChapterCopiesParams) error
+	RepointCopiesOfChapters(ctx context.Context, arg RepointCopiesOfChaptersParams) error
+	RepointCopyAliases(ctx context.Context, arg RepointCopyAliasesParams) error
+	RepointFileCopies(ctx context.Context, arg RepointFileCopiesParams) error
+	// Finished and failed downloads, so they stay listed and can be retried.
+	RepointOldDownloads(ctx context.Context, arg RepointOldDownloadsParams) error
+	// A live task about what was joined, now about what stayed. Nothing when
+	// the same task is live there already.
+	RepointTask(ctx context.Context, arg RepointTaskParams) (int64, error)
+	RepointWorkAliases(ctx context.Context, arg RepointWorkAliasesParams) error
 	// Running tasks whose lease ran out (the server stopped) go back to the
 	// queue.
 	RequeueExpiredTasks(ctx context.Context) (int64, error)
@@ -348,13 +444,22 @@ type Querier interface {
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
 	// A list's items to match again: only those nothing was decided for.
 	ResetImportItems(ctx context.Context, arg ResetImportItemsParams) (int64, error)
+	ResolveChapter(ctx context.Context, oldID uuid.UUID) (uuid.UUID, error)
+	ResolveChapters(ctx context.Context, ids []uuid.UUID) ([]ChapterAlias, error)
+	ResolveCopies(ctx context.Context, ids []uuid.UUID) ([]CopyAlias, error)
+	// Joining two works (docs/joining.md). "kept" stays, "joined" goes away.
+	// The work an old ID of a joined work now stands for.
+	ResolveWork(ctx context.Context, oldID uuid.UUID) (uuid.UUID, error)
+	ResolveWorks(ctx context.Context, ids []uuid.UUID) ([]WorkAlias, error)
 	RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error)
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
 	SetAutoDownload(ctx context.Context, arg SetAutoDownloadParams) (int64, error)
 	// An unnumbered chapter now stands for another copy.
 	SetChapterExtraKey(ctx context.Context, arg SetChapterExtraKeyParams) error
 	SetChapterPin(ctx context.Context, arg SetChapterPinParams) error
+	SetContinuePoint(ctx context.Context, arg SetContinuePointParams) error
 	SetDefaultStorage(ctx context.Context, id string) (int64, error)
+	SetExtraKeys(ctx context.Context, arg SetExtraKeysParams) error
 	// Written before the work is added, so an apply that is interrupted right
 	// after still knows that it was the one.
 	SetImportItemAdded(ctx context.Context, arg SetImportItemAddedParams) error
@@ -366,7 +471,13 @@ type Querier interface {
 	SetImportSummary(ctx context.Context, arg SetImportSummaryParams) error
 	SetImportTask(ctx context.Context, arg SetImportTaskParams) error
 	SetJobRunProgress(ctx context.Context, arg SetJobRunProgressParams) error
+	SetJoinReasons(ctx context.Context, arg SetJoinReasonsParams) error
+	// A series both had: how it stands after the join.
+	SetJoinedSeries(ctx context.Context, arg SetJoinedSeriesParams) error
 	SetLibraryViewDefault(ctx context.Context, arg SetLibraryViewDefaultParams) error
+	// For the rest of the transaction. Below PostgreSQL's deadlock_timeout (1 s),
+	// so that a join gives way before a reader is chosen to fail.
+	SetLockTimeout(ctx context.Context, timeout string) error
 	SetPluginConfig(ctx context.Context, arg SetPluginConfigParams) error
 	SetPluginState(ctx context.Context, arg SetPluginStateParams) (Plugin, error)
 	SetSeriesChecked(ctx context.Context, arg SetSeriesCheckedParams) error
@@ -379,6 +490,7 @@ type Querier interface {
 	SetUnavailableReasons(ctx context.Context, arg SetUnavailableReasonsParams) error
 	SetUserPassword(ctx context.Context, arg SetUserPasswordParams) error
 	SetUserRole(ctx context.Context, arg SetUserRoleParams) (User, error)
+	SettleJoin(ctx context.Context, id uuid.UUID) error
 	// Keeps a work and its list of chapters as they are until the transaction
 	// ends: rebuilding the chapters (LockWork) and deleting the work wait.
 	// Taken before the import's item, as deleting a work locks them in that
@@ -398,6 +510,7 @@ type Querier interface {
 	TouchUserLogin(ctx context.Context, id uuid.UUID) error
 	// Back to the queue without counting the attempt (the server stopped).
 	UnclaimTask(ctx context.Context, id uuid.UUID) (Task, error)
+	UnsettledJoins(ctx context.Context) ([]WorkJoin, error)
 	UpdateChapter(ctx context.Context, arg UpdateChapterParams) error
 	// How the chapter checks of these works' attached series stand.
 	UpdateChecksOf(ctx context.Context, workIds []uuid.UUID) (UpdateChecksOfRow, error)
@@ -428,6 +541,7 @@ type Querier interface {
 	UpsertSourceSeries(ctx context.Context, arg UpsertSourceSeriesParams) (SourceSeries, error)
 	UpsertWork(ctx context.Context, arg UpsertWorkParams) (UpsertWorkRow, error)
 	UpsertWorkSourceMatch(ctx context.Context, arg UpsertWorkSourceMatchParams) error
+	UsersByID(ctx context.Context, ids []uuid.UUID) ([]User, error)
 	// Which of the given users have a linked login.
 	UsersWithIdentities(ctx context.Context, userIds []uuid.UUID) ([]uuid.UUID, error)
 	WorkProgress(ctx context.Context, arg WorkProgressParams) ([]Progress, error)

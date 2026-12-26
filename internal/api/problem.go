@@ -6,9 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -102,10 +106,95 @@ func writeError(log *slog.Logger) func(w http.ResponseWriter, r *http.Request, e
 	}
 }
 
+// The spec check knows a date-time only by its shape; this one refuses what
+// can't be read as a time (30 February), naming the field.
+func init() {
+	openapi3.DefineStringFormatValidator("date-time", openapi3.NewCallbackValidator(func(s string) error {
+		var t time.Time
+		if t.UnmarshalText([]byte(s)) != nil {
+			return errors.New("must be a date and time that exists, e.g. 2024-03-01T10:00:00Z")
+		}
+		return nil
+	}))
+}
+
 // writeBadRequest answers requests the generated code couldn't decode
-// (bad parameters or JSON).
+// (bad parameters or JSON). What passed the spec check is mostly a number
+// the server's type can't hold, such as 2001.0 for a whole number.
 func writeBadRequest(w http.ResponseWriter, r *http.Request, err error) {
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) && r.GetBody != nil {
+		if body, berr := r.GetBody(); berr == nil {
+			defer body.Close() //nolint:errcheck // a buffer
+			if field := fieldAt(body, te.Offset); field != "" {
+				writeProblem(w, r, fieldProblem(field, "can't be "+te.Value+": must be "+typeName(te.Type)))
+				return
+			}
+		}
+	}
 	writeProblem(w, r, NewProblem(http.StatusBadRequest, CodeInvalidRequest, err.Error()))
+}
+
+// typeName is a Go type for a caller.
+func typeName(t reflect.Type) string {
+	switch t.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return "a whole number without a decimal point"
+	case reflect.Float32, reflect.Float64:
+		return "a number"
+	}
+	return "a " + t.Kind().String()
+}
+
+// fieldAt returns the dotted path (as validationProblem names fields) of
+// the value of a JSON body that ends at or after offset, or "".
+func fieldAt(body io.Reader, offset int64) string {
+	type level struct {
+		key   string
+		n     int
+		array bool
+		value bool // the next token of an object is a value
+	}
+	var stack []*level
+	dec := json.NewDecoder(body)
+	dec.UseNumber()
+	for {
+		t, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		var top *level
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		if d, ok := t.(json.Delim); ok && (d == '}' || d == ']') {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		if top != nil && !top.array && !top.value {
+			top.key, _ = t.(string)
+			top.value = true
+			continue
+		}
+		if top != nil {
+			if top.array {
+				top.key = strconv.Itoa(top.n)
+				top.n++
+			}
+			top.value = false
+		}
+		if d, ok := t.(json.Delim); ok {
+			stack = append(stack, &level{array: d == '['})
+			continue
+		}
+		if dec.InputOffset() >= offset {
+			path := make([]string, len(stack))
+			for i, l := range stack {
+				path[i] = l.key
+			}
+			return strings.Join(path, ".")
+		}
+	}
 }
 
 func ptr[T any](v T) *T { return &v }

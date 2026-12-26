@@ -332,3 +332,59 @@ func TestRunSyncUsesTheJobsAPI(t *testing.T) {
 		t.Fatalf("down: %v", err)
 	}
 }
+
+// TestLookupExternal: an ID leads to its entry, also through a merge, and a
+// provider that can't be asked is told from an ID nobody has.
+func TestLookupExternal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := metatest.New(t)
+	s := newService(t, meta.Conn{})
+	if _, err := s.Save(ctx, meta.Conn{URL: fake.URL, APIKey: metatest.AdminKey}); err != nil {
+		t.Fatal(err)
+	}
+	add := func(id, anilist string, r metadatav1.ContentRating) {
+		fake.AddEntry(&metav1.Entry{Id: id, Title: id, ContentRating: r, ExternalIds: []*metadatav1.ExternalId{{Provider: "anilist", Id: anilist}}})
+	}
+	add("a", "1", metadatav1.ContentRating_CONTENT_RATING_SAFE)
+	add("old", "2", metadatav1.ContentRating_CONTENT_RATING_SAFE)
+	add("x", "3", metadatav1.ContentRating_CONTENT_RATING_EROTIC)
+	fake.Merge("old", "a")
+	admin, user := meta.Viewer{Admin: true}, meta.Viewer{Ceiling: "safe"}
+	for _, c := range []struct {
+		provider, id string
+		v            meta.Viewer
+		want         string // "" for ErrNotFound
+	}{
+		{"anilist", "1", user, "a"}, {"anilist", "2", user, "a"}, {"anilist", "3", admin, "x"},
+		{"anilist", "3", user, ""}, {"anilist", "4", admin, ""}, {"mal", "1", admin, ""},
+	} {
+		e, err := s.LookupExternal(ctx, c.provider, c.id, c.v)
+		if (c.want == "") != errors.Is(err, meta.ErrNotFound) || e.GetId() != c.want {
+			t.Errorf("%s %s: %s %v", c.provider, c.id, e.GetId(), err)
+		}
+	}
+	for _, explicit := range []bool{true, false} {
+		fake.SetProviderDown("mal", explicit)
+		var down *meta.ProviderUnavailableError
+		if _, err := s.LookupExternal(ctx, "mal", "1", admin); !errors.As(err, &down) || down.Provider != "mal" {
+			t.Errorf("provider down (%t): %v", explicit, err)
+		}
+	}
+	// A provider's own failure, whatever its code, isn't the service's.
+	fake.FailWith(connect.CodeResourceExhausted)
+	var down *meta.ProviderUnavailableError
+	if _, err := s.LookupExternal(ctx, "mal", "1", admin); !errors.As(err, &down) {
+		t.Errorf("rate limit: %v", err)
+	}
+	// The service itself being away, or refusing the key, is.
+	fake.FailWith(connect.CodePermissionDenied)
+	if _, err := s.LookupExternal(ctx, "mal", "1", admin); err == nil || errors.As(err, &down) || errors.Is(err, meta.ErrNotFound) {
+		t.Errorf("key refused: %v", err)
+	}
+	fake.FailWith(0)
+	fake.SetDown(true)
+	if _, err := s.LookupExternal(ctx, "mal", "1", admin); err == nil || errors.Is(err, meta.ErrNotFound) {
+		t.Errorf("service down: %v", err)
+	}
+}

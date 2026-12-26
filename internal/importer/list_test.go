@@ -100,6 +100,10 @@ func TestListItemLimits(t *testing.T) {
 		{"", func(it *ListItem) { it.Chapters = []ListChapter{{Number: &one, ReadAt: &readAt, Bookmark: true}} }},
 		{"chapters.1.number", func(it *ListItem) { it.Chapters = append(num(1), ListChapter{Number: &one, Page: 3}) }},
 		{"", func(it *ListItem) { it.Chapters = append(num(1), ListChapter{Number: &one}) }},
+		{"", func(it *ListItem) { it.Chapters = append(num(1), num(1)...) }},
+		{"chapters.1.number", func(it *ListItem) {
+			it.Chapters = append(num(1), ListChapter{Number: &one, Read: true, ReadAt: &readAt})
+		}},
 	} {
 		it := ListItem{Ref: "r", Title: "T"}
 		c.change(&it)
@@ -130,6 +134,13 @@ func TestListRow(t *testing.T) {
 	var chs []Chapter
 	if err := json.Unmarshal(row.chapters, &chs); err != nil {
 		t.Fatal(err)
+	}
+	// Listed twice with the same data: once, and counted once.
+	again, ferr := rowOfItem(ListItem{Ref: "r", Title: "T", Chapters: []ListChapter{
+		{Number: &n1, Read: true, ReadAt: &readAt}, {Number: &n1, Read: true, ReadAt: &readAt}, {Number: &n3, Bookmark: true}, {Number: &n3, Bookmark: true},
+	}})
+	if ferr != nil || again.read != 1 || again.bookmarks != 1 || again.counts != (ListCounts{Chapters: 2, Dated: 1}) {
+		t.Fatalf("listed twice: %+v (%v)", again, ferr)
 	}
 	want := []Chapter{{Number: 1.1, Read: true, ReadAt: readAt.UnixMilli()}, {Number: 3, Page: 4, Bookmark: true}}
 	if fmt.Sprint(chs) != fmt.Sprint(want) {
@@ -223,6 +234,18 @@ func TestReadList(t *testing.T) {
 		var bad *BadListError
 		if !errors.As(err, &bad) || bad.Errors[0].Field != c.field || bad.Errors[0].Message == "" {
 			t.Errorf("%.60s: %v, want an error on %s", c.in, err, c.field)
+		}
+	}
+	// "Leave it out" is no advice for what every item needs.
+	for in, required := range map[string]bool{
+		`{"items":[{"ref":"1","title":null}]}`:                                                  true,
+		`{"items":[{"ref":"1","title":"T","chapters":[{"number":null}]}]}`:                      true,
+		`{"items":[{"ref":"1","title":"T","external_ids":[{"provider":"anilist","id":null}]}]}`: true,
+		`{"items":[{"ref":"1","title":"T","year":null}]}`:                                       false,
+	} {
+		var bad *BadListError
+		if _, _, err := readList(strings.NewReader(in)); !errors.As(err, &bad) || strings.Contains(bad.Errors[0].Message, "leave it out") == required {
+			t.Errorf("%s: %v", in, err)
 		}
 	}
 	// Everything wrong is named at once, up to a limit.

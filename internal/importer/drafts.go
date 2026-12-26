@@ -30,9 +30,15 @@ var (
 	// ErrPreviewState: previewing an import that isn't a draft, nor a list
 	// whose preview stopped early.
 	ErrPreviewState = errors.New("importer: the import can't be previewed in its state")
-	// ErrPreviewUnfinished: choosing an entry for a list whose preview
-	// stopped early, which would apply it before the list is previewed.
-	ErrPreviewUnfinished = errors.New("importer: the list's preview isn't finished")
+	// ErrPreviewUnfinished: resolving an item that isn't matched yet, or
+	// choosing an entry for a list whose preview stopped early, which would
+	// apply it before the list is previewed.
+	ErrPreviewUnfinished = errors.New("importer: the preview isn't finished")
+	// ErrRematchState: matching again an import that isn't a list whose
+	// preview or apply is over.
+	ErrRematchState = errors.New("importer: the import can't be matched again")
+	// ErrNothingToMatch: no item of the outcomes asked for is left.
+	ErrNothingToMatch = errors.New("importer: no items to match again")
 )
 
 // DraftOpenError: the user has another draft open.
@@ -218,13 +224,8 @@ func summarizeList(ctx context.Context, q *db.Queries, id uuid.UUID) ([]byte, er
 	for i, c := range cats {
 		sum.Categories[i] = Category{Name: c.Name, Series: int(c.Series)}
 	}
-	for _, f := range []UnusedField{
-		{"year", int(tot.WithYear)}, {"type", int(tot.WithType)}, {"external_ids", int(tot.WithExternalIds)},
-		{"categories", int(tot.WithCategories)},
-	} {
-		if f.Series > 0 {
-			sum.NotUsedYet = append(sum.NotUsedYet, f)
-		}
+	if tot.WithCategories > 0 {
+		sum.NotUsedYet = append(sum.NotUsedYet, UnusedField{"categories", int(tot.WithCategories)})
 	}
 	raw, err := json.Marshal(sum)
 	if err != nil {
@@ -285,6 +286,56 @@ func (s *Service) StartPreview(ctx context.Context, userID, id uuid.UUID) (db.Im
 		return db.Import{}, err
 	}
 	s.log.InfoContext(ctx, "import list previewing", "component", "audit", "actor", userID, "import", id)
+	return imp, nil
+}
+
+// Rematch matches the items of a list again that have one of the outcomes
+// (not_found, needs_choice) and weren't chosen, skipped or applied, once
+// its preview or apply is over. The import then is in preview again, and
+// applying it goes on with what is new.
+func (s *Service) Rematch(ctx context.Context, userID, id uuid.UUID, outcomes []string) (db.Import, error) {
+	if _, err := s.Get(ctx, userID, id); err != nil { // settles dead imports, too
+		return db.Import{}, err
+	}
+	var imp db.Import
+	var n int64
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		cur, err := q.LockImport(ctx, db.LockImportParams{ID: id, UserID: userID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case cur.Format != FormatList || cur.State == StateDraft:
+			return ErrRematchState
+		case cur.State == StatePreviewing || cur.State == StateApplying:
+			return ErrRunning
+		}
+		if n, err = q.ResetImportItems(ctx, db.ResetImportItemsParams{ImportID: id, Outcomes: outcomes}); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNothingToMatch
+		}
+		imp, err = q.StartListPreview(ctx, id)
+		if isUniqueViolation(err) {
+			return ErrRunning
+		}
+		if err != nil {
+			return err
+		}
+		created, err := s.enqueuePreview(ctx, q, &imp)
+		if err == nil && !created {
+			return ErrRunning // as in StartPreview
+		}
+		return err
+	})
+	if err != nil {
+		return db.Import{}, err
+	}
+	s.log.InfoContext(ctx, "import list matching again", "component", "audit", "actor", userID, "import", id, "series", n)
 	return imp, nil
 }
 

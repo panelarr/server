@@ -64,8 +64,8 @@ var (
 // ListItem is one title of a list, as the caller gives it. The same shape
 // is read from an uploaded file.
 type ListItem struct {
-	Ref         string        `json:"ref"`
-	Title       string        `json:"title"`
+	Ref         string        `json:"ref" required:"true"`
+	Title       string        `json:"title" required:"true"`
 	AltTitles   []string      `json:"alt_titles"`
 	Authors     []string      `json:"authors"`
 	Year        *int          `json:"year"`
@@ -81,7 +81,7 @@ type ListItem struct {
 
 // ListChapter is the reading of one chapter of a list's item.
 type ListChapter struct {
-	Number   *float64   `json:"number"`
+	Number   *float64   `json:"number" required:"true"`
 	Read     bool       `json:"read"`
 	Page     int        `json:"page"`
 	ReadAt   *time.Time `json:"read_at"`
@@ -90,8 +90,8 @@ type ListChapter struct {
 
 // ExternalID is a title's ID at another site.
 type ExternalID struct {
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
+	Provider string `json:"provider" required:"true"`
+	ID       string `json:"id" required:"true"`
 }
 
 // ListDetails is what only an item of a list has, stored with it
@@ -223,7 +223,7 @@ func rowOfItem(it ListItem) (listRow, *FieldError) {
 		return bad("chapters", "at most %d", maxItemChapters)
 	}
 	chs := []Chapter{}
-	listed := map[float64]bool{}
+	listed := map[float64]Chapter{}
 	for i, c := range it.Chapters {
 		field := fmt.Sprintf("chapters.%d.", i)
 		if c.Number == nil {
@@ -245,14 +245,19 @@ func rowOfItem(it ListItem) (listRow, *FieldError) {
 			}
 			continue // nothing to import
 		}
-		// Placing merges a number's entries into one, losing a page or time.
-		if listed[*c.Number] {
-			return bad(field+"number", "an earlier chapter of this item has the same number")
-		}
-		listed[*c.Number] = true
 		ch := Chapter{Number: float32(*c.Number), Read: c.Read, Page: int64(c.Page), Bookmark: c.Bookmark}
 		if at != nil {
 			ch.ReadAt = at.UnixMilli()
+		}
+		// Placing merges a number's entries into one, losing a page or time.
+		if first, ok := listed[*c.Number]; ok {
+			if first == ch {
+				continue // the same twice
+			}
+			return bad(field+"number", "an earlier chapter of this item has the same number, with other data")
+		}
+		listed[*c.Number] = ch
+		if at != nil {
 			det.Counts.Dated++
 		}
 		switch {
@@ -506,7 +511,10 @@ func rowOfRaw(raw json.RawMessage) (listRow, *FieldError) {
 	return rowOfItem(it)
 }
 
-const whyNull = "can't be null; leave it out"
+const (
+	whyNull         = "can't be null; leave it out"
+	whyNullRequired = "can't be null; it is required, so give it a value"
+)
 
 func isNull(raw []byte) bool { return string(raw) == "null" }
 
@@ -544,6 +552,9 @@ func decodeStrict(path string, raw json.RawMessage, v reflect.Value) *FieldError
 				continue
 			}
 			delete(fields, name)
+			if isNull(val) && v.Type().Field(i).Tag.Get("required") != "" {
+				return &FieldError{at(name), whyNullRequired}
+			}
 			if ferr := decodeStrict(at(name), val, v.Field(i)); ferr != nil {
 				return ferr
 			}

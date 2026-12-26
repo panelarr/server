@@ -201,6 +201,8 @@ type EntryCandidate struct {
 	Score        float64
 	MatchedTitle string
 	AuthorsMatch *bool
+	// Full is the whole entry, when it was read (for the first hits).
+	Full *metav1.Entry
 }
 
 // FromSource is the outcome of adding a series found on a source.
@@ -236,6 +238,22 @@ func (s *Service) AddFromSource(ctx context.Context, v Viewer, ref SourceRef) (F
 	return FromSource{Candidates: m.Candidates}, nil
 }
 
+// CandidateOf is an entry as a candidate for a series known by names and
+// people.
+func CandidateOf(e *metav1.Entry, names, people []string) EntryCandidate {
+	c := EntryCandidate{Full: e, Entry: &metav1.EntrySummary{
+		Id: e.GetId(), Title: e.GetTitle(), Type: e.GetType(), Status: e.GetStatus(), ContentRating: e.GetContentRating(),
+		OriginalLanguage: e.GetOriginalLanguage(), Year: e.GetDates().GetStart().GetYear(), Cover: meta.CoverOf(e.GetImages()),
+	}}
+	c.Score, _, c.MatchedTitle = textmatch.Best(names, entryTitles(e, ""))
+	c.Score = round(c.Score)
+	if ep, ps := textmatch.RealNames(entryPeople(e)), textmatch.RealNames(people); len(ep) > 0 && len(ps) > 0 {
+		m := textmatch.PeopleOverlap(ep, ps)
+		c.AuthorsMatch = &m
+	}
+	return c
+}
+
 // EntryMatch is what the catalogue has for a series.
 type EntryMatch struct {
 	// Strong is the one entry with the exact title and a shared author,
@@ -244,6 +262,13 @@ type EntryMatch struct {
 	// Candidates are the entries whose titles are close enough, best
 	// first, at most five.
 	Candidates []EntryCandidate
+	// Exact are all entries found that have one of the names as a title,
+	// whoever their people are. One without Full was too far down to be
+	// read.
+	Exact []EntryCandidate
+	// Missed is why an entry's details couldn't be read, if that happened:
+	// Strong and Exact may then lack an entry.
+	Missed error
 }
 
 // maxSearchBytes is the longest text the metadata service searches for.
@@ -270,6 +295,14 @@ func (s *Service) MatchEntry(ctx context.Context, v Viewer, names, people []stri
 	people = textmatch.RealNames(people)
 	seen := map[string]*EntryCandidate{}
 	var order []string
+	wanted := map[string]bool{}
+	for _, n := range names {
+		if k := textmatch.Normalize(n); k != "" {
+			wanted[k] = true
+		}
+	}
+	exact := map[string]string{} // the title found, by entry
+	out := EntryMatch{}
 	for i, q := range names {
 		if i >= 3 {
 			break
@@ -283,6 +316,9 @@ func (s *Service) MatchEntry(ctx context.Context, v Viewer, names, people []stri
 		}
 		for _, h := range res.GetHits() {
 			id := h.GetEntry().GetId()
+			if h.GetMatchedField() != "person" && wanted[textmatch.Normalize(h.GetMatched())] {
+				exact[id] = h.GetMatched()
+			}
 			if _, ok := seen[id]; ok {
 				continue
 			}
@@ -296,17 +332,27 @@ func (s *Service) MatchEntry(ctx context.Context, v Viewer, names, people []stri
 		titles := []string{c.Entry.GetTitle()}
 		if i < 5 { // full titles and people for the first few
 			if e, err := s.meta.GetEntry(ctx, id, "", v.meta()); err == nil {
+				c.Full = e
 				titles = entryTitles(e, "")
 				if ep := textmatch.RealNames(entryPeople(e)); len(ep) > 0 && len(people) > 0 {
 					m := textmatch.PeopleOverlap(ep, people)
 					c.AuthorsMatch = &m
 				}
+			} else if !errors.Is(err, meta.ErrNotFound) {
+				out.Missed = err
 			}
 		}
 		c.Score, _, c.MatchedTitle = textmatch.Best(names, titles)
 		c.Score = round(c.Score)
 		if c.Score >= DefaultMatchSettings.CandidateScore {
 			cands = append(cands, c)
+		}
+		if t, ok := exact[id]; c.Score >= 1 || ok {
+			x := *c
+			if x.Score < 1 {
+				x.Score, x.MatchedTitle = 1, t
+			}
+			out.Exact = append(out.Exact, x)
 		}
 	}
 	slices.SortStableFunc(cands, func(a, b *EntryCandidate) int {
@@ -324,7 +370,6 @@ func (s *Service) MatchEntry(ctx context.Context, v Viewer, names, people []stri
 			strong = append(strong, c)
 		}
 	}
-	out := EntryMatch{}
 	if len(strong) == 1 {
 		out.Strong = strong[0]
 	}

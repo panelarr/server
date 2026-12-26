@@ -54,7 +54,13 @@ func importError(ctx context.Context, err error) error {
 	case errors.Is(err, importer.ErrPreviewState):
 		return NewProblem(http.StatusConflict, "import_state", "only a draft can be previewed, or a list whose preview stopped before every item was matched")
 	case errors.Is(err, importer.ErrPreviewUnfinished):
-		return NewProblem(http.StatusConflict, "import_preview_unfinished", "the list's preview stopped before every item was matched: preview it again, then choose")
+		return NewProblem(http.StatusConflict, "import_preview_unfinished", "the series aren't all matched yet: preview the list (again), then choose; a backup whose preview stopped has to be uploaded again")
+	case errors.Is(err, importer.ErrRematchState):
+		return NewProblem(http.StatusConflict, "import_state", "only a list whose preview was started can be matched again")
+	case errors.Is(err, importer.ErrNothingToMatch):
+		return NewProblem(http.StatusConflict, "import_nothing_to_match", "no item with these outcomes is left to match again")
+	case errors.Is(err, importer.ErrChoiceTwice):
+		return NewProblem(http.StatusConflict, "duplicate_choice", "an earlier choice of this call is for the same series")
 	case errors.As(err, &na):
 		return NewProblem(http.StatusUnprocessableEntity, "not_allowed", na.Reason)
 	case err == nil:
@@ -220,22 +226,97 @@ func (s *Server) CancelMyImport(ctx context.Context, req apigen.CancelMyImportRe
 	return apigen.CancelMyImport200JSONResponse(out), nil
 }
 
+// toResolution checks that a choice is either an entry or skip.
+func toResolution(entryID *string, skip *bool) (importer.Resolution, error) {
+	switch {
+	case deref(skip) && entryID != nil:
+		return importer.Resolution{}, fieldProblem("skip", "give entry_id or skip, not both")
+	case deref(skip):
+		return importer.Resolution{Skip: true}, nil
+	case strings.TrimSpace(deref(entryID)) != "":
+		return importer.Resolution{EntryID: *entryID}, nil
+	}
+	return importer.Resolution{}, fieldProblem("entry_id", "give entry_id or skip")
+}
+
+// ResolveMyImportItems makes many choices at once.
+func (s *Server) ResolveMyImportItems(ctx context.Context, req apigen.ResolveMyImportItemsRequestObject) (apigen.ResolveMyImportItemsResponseObject, error) {
+	out := apigen.ResolveMyImportItems200JSONResponse{Results: make([]apigen.ImportChoiceResult, len(req.Body.Choices))}
+	refuse := func(i int, err error) {
+		r := &out.Results[i]
+		r.Status = apigen.ImportChoiceResultStatusRefused
+		out.Refused++
+		var p *Problem
+		if !errors.As(err, &p) {
+			s.deps.Log.ErrorContext(ctx, "resolve import series", "import", req.Id, "idx", r.Idx, "err", err, "request_id", RequestID(ctx))
+			p = NewProblem(http.StatusInternalServerError, CodeInternal, "something went wrong; try this one again")
+		}
+		r.Code, r.Message = &p.Code, nonEmpty(p.Detail)
+	}
+	var choices []importer.Choice
+	var at []int // the position of each choice in the call
+	for i, c := range req.Body.Choices {
+		out.Results[i].Idx = int(c.Idx)
+		r, err := toResolution(c.EntryId, c.Skip)
+		if err != nil {
+			refuse(i, err)
+			continue
+		}
+		choices, at = append(choices, importer.Choice{Idx: c.Idx, Resolution: r}), append(at, i)
+	}
+	chosen, err := s.deps.Importer.ResolveMany(ctx, callerID(ctx), req.Id, choices)
+	if err != nil {
+		return nil, importError(ctx, err)
+	}
+	for j, c := range chosen {
+		if c.Err != nil {
+			refuse(at[j], importError(ctx, c.Err))
+			continue
+		}
+		r := &out.Results[at[j]]
+		if r.Status = apigen.ImportChoiceResultStatusResolved; choices[j].Skip {
+			r.Status = apigen.ImportChoiceResultStatusSkipped
+			out.Skipped++
+		} else {
+			out.Resolved++
+		}
+		r.Outcome = ptr(apigen.ImportOutcome(c.Item.Outcome))
+		if c.Item.Result != "" {
+			r.Result = ptr(apigen.ImportResult(c.Item.Result))
+		}
+	}
+	return out, nil
+}
+
+// RematchMyImport matches items of the caller's list again.
+func (s *Server) RematchMyImport(ctx context.Context, req apigen.RematchMyImportRequestObject) (apigen.RematchMyImportResponseObject, error) {
+	outcomes := []string{importer.OutcomeNotFound}
+	if req.Body != nil && req.Body.Outcomes != nil {
+		outcomes = nil
+		for _, o := range *req.Body.Outcomes {
+			outcomes = append(outcomes, string(o))
+		}
+	}
+	imp, err := s.deps.Importer.Rematch(ctx, callerID(ctx), req.Id, outcomes)
+	if err != nil {
+		return nil, importError(ctx, err)
+	}
+	out, err := s.toImport(ctx, imp)
+	if err != nil {
+		return nil, err
+	}
+	return apigen.RematchMyImport202JSONResponse(out), nil
+}
+
 // ResolveMyImportItem chooses the work of one of an import's series, or
 // skips it.
 func (s *Server) ResolveMyImportItem(ctx context.Context, req apigen.ResolveMyImportItemRequestObject) (apigen.ResolveMyImportItemResponseObject, error) {
 	if req.Body == nil {
 		return nil, fieldProblem("entry_id", "give entry_id or skip")
 	}
-	var r importer.Resolution
-	switch {
-	case req.Body.Skip != nil && *req.Body.Skip && req.Body.EntryId != nil:
-		return nil, fieldProblem("skip", "give entry_id or skip, not both")
-	case req.Body.Skip != nil && *req.Body.Skip:
-		r.Skip = true
-	case req.Body.EntryId != nil && strings.TrimSpace(*req.Body.EntryId) != "":
-		r.EntryID = *req.Body.EntryId
-	default:
-		return nil, fieldProblem("entry_id", "give entry_id or skip")
+	r, err := toResolution(req.Body.EntryId, req.Body.Skip)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := s.deps.Importer.Resolve(ctx, callerID(ctx), req.Id, req.Idx, r); err != nil {
 		return nil, importError(ctx, err)
@@ -247,7 +328,7 @@ func (s *Server) ResolveMyImportItem(ctx context.Context, req apigen.ResolveMyIm
 	if len(page.Items) == 0 || page.Items[0].Idx != req.Idx {
 		return nil, importError(ctx, importer.ErrNoSuchItem) // deleted meanwhile
 	}
-	item, err := toImportItem(page.Items[0])
+	item, err := toImportItem(page.Items[0], page.InLibrary)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +530,7 @@ func (s *Server) ListMyImportItems(ctx context.Context, req apigen.ListMyImportI
 	}
 	out := apigen.ListMyImportItems200JSONResponse{Items: make([]apigen.ImportItem, len(page.Items))}
 	for i, it := range page.Items {
-		if out.Items[i], err = toImportItem(it); err != nil {
+		if out.Items[i], err = toImportItem(it, page.InLibrary); err != nil {
 			return nil, err
 		}
 	}
@@ -459,7 +540,7 @@ func (s *Server) ListMyImportItems(ctx context.Context, req apigen.ListMyImportI
 	return out, nil
 }
 
-func toImportItem(it db.ListImportItemsRow) (apigen.ImportItem, error) {
+func toImportItem(it db.ListImportItemsRow, inLibrary map[string]bool) (apigen.ImportItem, error) {
 	item := apigen.ImportItem{
 		Idx: int(it.Idx), Title: it.Title, Author: it.Author, Artist: it.Artist, SourceName: it.SourceName,
 		SourceCompatId: it.SourceCompatID, SeriesKey: it.SeriesKey, AddedAt: it.AddedAt, Categories: nonNil(it.Categories),
@@ -500,7 +581,8 @@ func toImportItem(it db.ListImportItemsRow) (apigen.ImportItem, error) {
 		return apigen.ImportItem{}, err
 	}
 	for _, c := range cands {
-		ic := apigen.ImportCandidate{EntryId: c.EntryID, Title: c.Title, Score: float32(c.Score), MatchedTitle: nonEmpty(c.MatchedTitle), AuthorsMatch: c.AuthorsMatch}
+		ic := apigen.ImportCandidate{EntryId: c.EntryID, Title: c.Title, Score: float32(c.Score), MatchedTitle: nonEmpty(c.MatchedTitle), AuthorsMatch: c.AuthorsMatch,
+			Type: nonEmpty(c.Type), InLibrary: ptr(inLibrary[c.EntryID])}
 		if c.Year > 0 {
 			ic.Year = ptr(int(c.Year))
 		}

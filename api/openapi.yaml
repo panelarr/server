@@ -3832,12 +3832,15 @@ paths:
       operationId: refreshWork
       tags: [chapters]
       summary: Check the work's sources for new chapters now
+      description: >-
+        Also brings forward matching and first chapter checks the work still
+        waits for, e.g. after an import.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/WorkId"
       responses:
         "202":
-          description: Checks queued, one per attached series.
+          description: Checks queued, one per attached series, and whether matching is still under way.
           content:
             application/json:
               schema:
@@ -4721,8 +4724,9 @@ paths:
         already in Panelarr. Applying a backup again adds
         nothing twice (result `already_imported`). Chapters Panelarr doesn't
         know yet (a newly attached series is checked first) are placed
-        when they appear (`pending`): a backup's for up to 24 hours, a
-        list's without a limit, as long as the import isn't deleted.
+        when they appear (`pending`): a backup's for up to 24 hours after
+        the work's matching and first check are done, a list's without a
+        limit, as long as the import isn't deleted.
 
         `read_through` of a list's item marks every numbered chapter up to
         it read, also those a source adds later. Each chapter is marked
@@ -5841,6 +5845,12 @@ components:
       properties:
         queued:
           type: integer
+          description: Chapter checks queued, one per attached series.
+        matching:
+          type: boolean
+          description: >-
+            Only for one work: it is still being matched with sources, and
+            what that attaches is checked next.
 
     WorkSummary:
       type: object
@@ -6595,7 +6605,7 @@ components:
           description: Chapters that couldn't be placed (no number, or, for a backup, no such chapter in Panelarr after 24 hours).
         pending:
           type: integer
-          description: Listed chapters waiting for the work's chapters to be known; placed when they appear, a backup's for up to 24 hours.
+          description: Listed chapters waiting for the work's chapters to be known; placed when they appear, a backup's for up to 24 hours after its matching and first check.
     ImportResolve:
       type: object
       description: Either a catalogue entry or skip.

@@ -143,7 +143,7 @@ type importFixture struct {
 // newImportFixture sets up a catalogue and, with sources, the fake plugin
 // whose sources are known by Mihon-style compat IDs ("mihon:<id>"). All
 // names are made up.
-func newImportFixture(t *testing.T, sources bool) importFixture {
+func newImportFixture(t *testing.T, sources bool, wrap ...func(*plugintest.Fake) plugin.Plugin) importFixture {
 	t.Helper()
 	h := newHarness(t)
 	admin, _ := h.setupAdmin()
@@ -166,10 +166,18 @@ func newImportFixture(t *testing.T, sources bool) importFixture {
 		for _, s := range plug.Sources {
 			s.Source.CompatIds = []string{plugin.CompatID("mihon", s.Source.GetId())}
 		}
-		call[apigen.Plugin](admin, http.MethodPost, "/api/v1/plugins", map[string]string{"url": pluginstest.Serve(t, plug, "k"), "api_key": "k"}, 201)
+		call[apigen.Plugin](admin, http.MethodPost, "/api/v1/plugins", map[string]string{"url": pluginstest.Serve(t, served(plug, wrap), "k"), "api_key": "k"}, 201)
 	}
 	user, u := h.createUser(admin, "reader", nil)
 	return importFixture{h: h, meta: fake, admin: admin, user: user, userID: u.Id}
+}
+
+func served(f *plugintest.Fake, wrap []func(*plugintest.Fake) plugin.Plugin) plugin.Plugin {
+	var p plugin.Plugin = f
+	for _, w := range wrap {
+		p = w(f)
+	}
+	return p
 }
 
 // importBackup holds one series per outcome (see the comments), with

@@ -189,8 +189,9 @@ func NewService(st *store.Store, lib *library.Service, m *meta.Service, host *pl
 	q.Register(KindApply, queue.Kind{Handler: s.handleApply, Concurrency: 2, MaxAttempts: 5})
 	q.Register(KindPlace, queue.Kind{Handler: s.handlePlace, Concurrency: 2, MaxAttempts: 3})
 	// Retried with its own backoff until the chapters are placed or
-	// PendingFor is over.
-	q.Register(KindPending, queue.Kind{Handler: s.handlePending, Concurrency: 2, MaxAttempts: 40})
+	// PendingFor is over. That starts only after the works' first checks,
+	// which may take any time, so the attempts don't limit the wait.
+	q.Register(KindPending, queue.Kind{Handler: s.handlePending, Concurrency: 2, MaxAttempts: 1 << 30})
 	return s
 }
 

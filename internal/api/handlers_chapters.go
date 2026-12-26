@@ -208,17 +208,18 @@ func (s *Server) ListSeriesChapters(ctx context.Context, req apigen.ListSeriesCh
 	return out, nil
 }
 
-// RefreshWork queues chapter checks of a work's series now.
+// RefreshWork queues chapter checks of a work's series now, and brings
+// forward what the work still waits for.
 func (s *Server) RefreshWork(ctx context.Context, req apigen.RefreshWorkRequestObject) (apigen.RefreshWorkResponseObject, error) {
 	v := s.libraryViewer(ctx)
 	if _, err := s.deps.Library.Get(ctx, v, req.WorkId); err != nil {
 		return nil, chaptersError(ctx, err)
 	}
-	n, err := s.deps.Chapters.Refresh(ctx, req.WorkId, v.UserID)
+	asked, err := s.deps.Chapters.Refresh(ctx, req.WorkId, v.UserID)
 	if err != nil {
 		return nil, err
 	}
-	return apigen.RefreshWork202JSONResponse{Queued: n}, nil
+	return apigen.RefreshWork202JSONResponse{Queued: asked.Queued, Matching: &asked.Matching}, nil
 }
 
 // MarkWorkSeen clears the caller's "new" badges of a work.

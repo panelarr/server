@@ -173,8 +173,17 @@ type Querier interface {
 	// its title. Reading without a date ('epoch', from a list) isn't listed.
 	History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error)
 	// Asking again for queued work brings it forward (e.g. a refresh while a
-	// retry waits out its back-off).
+	// retry waits out its back-off). Asking at the normal priority (0), as
+	// the schedule does, leaves a background task's negative priority.
 	HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error)
+	// A person asked for this work: raises what still has to happen before it
+	// has chapters (matching it, and the first check of a series) to the
+	// priority of a person's own request, 10 and 15. It only raises, queues
+	// nothing and returns the kinds of the live tasks. A running match passes
+	// the new priority on to what it queues. A check is a first one when the
+	// attach that queued it said so: a later, scheduled check of a series that
+	// was never listed isn't.
+	HurryWorkStart(ctx context.Context, workID uuid.UUID) ([]string, error)
 	// A source's own setting and its package's.
 	ImageRetrySettingsFor(ctx context.Context, arg ImageRetrySettingsForParams) ([]ImageRetrySetting, error)
 	ImportApplyProgress(ctx context.Context, importID uuid.UUID) (ImportApplyProgressRow, error)
@@ -415,6 +424,10 @@ type Querier interface {
 	// Which of the given users have a linked login.
 	UsersWithIdentities(ctx context.Context, userIds []uuid.UUID) ([]uuid.UUID, error)
 	WorkProgress(ctx context.Context, arg WorkProgressParams) ([]Progress, error)
+	// Whether a work's matching or a first check of it is queued or running
+	// (the same tasks as HurryWorkStart): until then it may have no chapters
+	// only because its turn hasn't come.
+	WorkStartLive(ctx context.Context, workID uuid.UUID) (bool, error)
 	// Present chapters of a work's attached series, with what decides the
 	// preferred variant.
 	WorkVariants(ctx context.Context, workID uuid.UUID) ([]WorkVariantsRow, error)

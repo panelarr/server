@@ -277,7 +277,9 @@ func (q *Queries) GetTask(ctx context.Context, id uuid.UUID) (Task, error) {
 }
 
 const hurryTask = `-- name: HurryTask :one
-UPDATE tasks SET run_after = least(run_after, $1), priority = greatest(priority, $2), updated_at = now()
+UPDATE tasks SET run_after = least(run_after, $1),
+    priority = CASE WHEN $2::integer = 0 THEN priority ELSE greatest(priority, $2::integer) END,
+    updated_at = now()
 WHERE dedupe_key = $3 AND state = 'queued'
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
@@ -289,7 +291,8 @@ type HurryTaskParams struct {
 }
 
 // Asking again for queued work brings it forward (e.g. a refresh while a
-// retry waits out its back-off).
+// retry waits out its back-off). Asking at the normal priority (0), as
+// the schedule does, leaves a background task's negative priority.
 func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, hurryTask, arg.RunAfter, arg.Priority, arg.DedupeKey)
 	var i Task
@@ -315,6 +318,45 @@ func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, err
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const hurryWorkStart = `-- name: HurryWorkStart :many
+UPDATE tasks SET priority = greatest(priority, CASE WHEN kind = 'update.series' THEN 15 ELSE 10 END), updated_at = now()
+WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+        SELECT 'match:' || $1::uuid
+        UNION ALL
+        SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = $1::uuid
+        UNION ALL
+        SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = $1::uuid))
+    AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+RETURNING kind
+`
+
+// A person asked for this work: raises what still has to happen before it
+// has chapters (matching it, and the first check of a series) to the
+// priority of a person's own request, 10 and 15. It only raises, queues
+// nothing and returns the kinds of the live tasks. A running match passes
+// the new priority on to what it queues. A check is a first one when the
+// attach that queued it said so: a later, scheduled check of a series that
+// was never listed isn't.
+func (q *Queries) HurryWorkStart(ctx context.Context, workID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, hurryWorkStart, workID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			return nil, err
+		}
+		items = append(items, kind)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const insertTask = `-- name: InsertTask :one
@@ -655,4 +697,27 @@ func (q *Queries) UnclaimTask(ctx context.Context, id uuid.UUID) (Task, error) {
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const workStartLive = `-- name: WorkStartLive :one
+SELECT EXISTS (
+    SELECT 1 FROM tasks
+    WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+            SELECT 'match:' || $1::uuid
+            UNION ALL
+            SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = $1::uuid
+            UNION ALL
+            SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = $1::uuid))
+        AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+)
+`
+
+// Whether a work's matching or a first check of it is queued or running
+// (the same tasks as HurryWorkStart): until then it may have no chapters
+// only because its turn hasn't come.
+func (q *Queries) WorkStartLive(ctx context.Context, workID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, workStartLive, workID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

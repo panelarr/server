@@ -215,8 +215,12 @@ func parseImportCursor(raw string) (importer.ImportCursor, bool) {
 // ApplyMyImport starts applying one of the caller's imports.
 func (s *Server) ApplyMyImport(ctx context.Context, req apigen.ApplyMyImportRequestObject) (apigen.ApplyMyImportResponseObject, error) {
 	var revision string
-	if req.Body != nil {
-		revision = deref(req.Body.Revision)
+	if req.Body != nil && req.Body.Revision != nil {
+		// The importer takes "" for none, which would apply unseen what a
+		// client that lost its value meant to compare.
+		if revision = *req.Body.Revision; revision == "" {
+			return nil, fieldProblem("revision", "the revision is empty: leave it out to apply without a comparison")
+		}
 	}
 	imp, err := s.deps.Importer.Apply(ctx, callerID(ctx), req.Id, revision)
 	if err != nil {

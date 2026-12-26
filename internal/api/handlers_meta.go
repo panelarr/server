@@ -26,7 +26,7 @@ func metaError(ctx context.Context, err error) error {
 	case errors.As(err, &bad):
 		return fieldProblem(bad.Field, "unknown value "+bad.Value)
 	case errors.Is(err, meta.ErrNotFound):
-		return NewProblem(http.StatusNotFound, CodeNotFound, "no such entry")
+		return theirs(NewProblem(http.StatusNotFound, CodeNotFound, "no such entry"))
 	case errors.Is(err, meta.ErrNotConfigured):
 		return NewProblem(http.StatusServiceUnavailable, "meta_unavailable", "the metadata service isn't connected yet; an admin connects it in the setup")
 	case errors.Is(err, meta.ErrManagedByEnv):
@@ -52,7 +52,7 @@ func metaError(ctx context.Context, err error) error {
 		}
 		switch ce.Code() {
 		case connect.CodeNotFound:
-			return NewProblem(http.StatusNotFound, CodeNotFound, said("the metadata service doesn't have it"))
+			return theirs(NewProblem(http.StatusNotFound, CodeNotFound, said("the metadata service doesn't have it")))
 		case connect.CodeAlreadyExists, connect.CodeFailedPrecondition:
 			return NewProblem(http.StatusConflict, "meta_conflict", said("the metadata service refused the request"))
 		case connect.CodeInvalidArgument:

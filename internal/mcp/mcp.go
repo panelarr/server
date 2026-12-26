@@ -113,7 +113,13 @@ func (s *Server) RefuseCall(w http.ResponseWriter, r *http.Request, wait int) bo
 	}
 	var result sdk.CallToolResult
 	result.SetError(rateLimited(wait))
-	raw, err := json.Marshal(&result)
+	var params struct {
+		Name string         `json:"name"`
+		Meta map[string]any `json:"_meta"`
+	}
+	// Params that can't be read name no tool and no protocol version.
+	_ = json.Unmarshal(req.Params, &params)
+	raw, err := marshalRefusal(&result, params.Meta)
 	if err != nil {
 		return false
 	}
@@ -121,11 +127,8 @@ func (s *Server) RefuseCall(w http.ResponseWriter, r *http.Request, wait int) bo
 	if err != nil {
 		return false
 	}
-	var params struct {
-		Name string `json:"name"`
-	}
 	tool := "unknown"
-	if json.Unmarshal(req.Params, &params) == nil && s.names[params.Name] {
+	if s.names[params.Name] {
 		tool = params.Name
 	}
 	s.auditCall(r, tool, false, "")
@@ -133,6 +136,30 @@ func (s *Server) RefuseCall(w http.ResponseWriter, r *http.Request, wait int) bo
 	w.Header().Set("Retry-After", strconv.Itoa(wait))
 	_, _ = w.Write(answer)
 	return true
+}
+
+// protocolResultType is the first protocol version that requires resultType on
+// every result. A request of it names its version in _meta.
+const protocolResultType = "2026-07-28"
+
+// marshalRefusal encodes a result that doesn't go through the SDK, which
+// would add resultType itself. Clients that follow the protocol strictly
+// can't read one without it.
+func marshalRefusal(result *sdk.CallToolResult, meta map[string]any) (json.RawMessage, error) {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	// Versions are dates, so they sort as text.
+	if version, _ := meta[sdk.MetaKeyProtocolVersion].(string); version < protocolResultType {
+		return raw, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	fields["resultType"] = json.RawMessage(`"complete"`)
+	return json.Marshal(fields)
 }
 
 // ServeHTTP serves one request of an authenticated caller.

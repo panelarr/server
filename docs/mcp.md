@@ -66,7 +66,7 @@ Any client that speaks Streamable HTTP and can send a fixed header works: protoc
 | `import_status` | read | `import_id`, or nothing for all your imports | state, progress, counts per outcome (without skipped items) and result, the import's `revision`, reading still waiting, and while it runs `check_again_in_seconds` (5 to 60, by what is left) |
 | `import_items` | read | `import_id`, `outcome` or `result`, `page_size` (25, at most 50), `page_token` | items with why they are unclear, up to 3 candidates (title, year, type, authors, in your library), and whether the import added the work |
 | `import_resolve` | write | `import_id`, up to 100 `choices`: `idx` with `entry_id` or `skip` | the result of each choice |
-| `import_apply` | write | `import_id`, the `revision` and `counts` from `import_status` | starts applying; refused, with the numbers as they are now, when a choice, a skip or a match changed the import since |
+| `import_apply` | write | `import_id`, the `revision` and `counts` from `import_status` | starts applying; refused, with the numbers as they are now, when a choice, a skip or a match changed the import since. Sent again, it says that the import is being applied or was applied |
 
 The import tools are the [imports API](api.md#imports), with its rules, limits and errors. No tool deletes anything; cancelling and deleting an import stay in the web app.
 

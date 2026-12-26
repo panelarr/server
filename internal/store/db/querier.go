@@ -562,6 +562,10 @@ type Querier interface {
 	UpdateLibraryView(ctx context.Context, arg UpdateLibraryViewParams) (LibraryView, error)
 	UpdatePlugin(ctx context.Context, arg UpdatePluginParams) (Plugin, error)
 	UpdateProfile(ctx context.Context, arg UpdateProfileParams) (NetworkProfile, error)
+	// UpsertProgress for a chapter the user has progress in already: it writes
+	// the row alone, so it doesn't wait while the work's chapters are rebuilt. No
+	// row: there is none under this work, or a join just moved it.
+	UpdateProgress(ctx context.Context, arg UpdateProgressParams) (Progress, error)
 	UpdateProxy(ctx context.Context, arg UpdateProxyParams) (NetworkProxy, error)
 	UpdateSolver(ctx context.Context, arg UpdateSolverParams) (NetworkSolver, error)
 	UpdateStorage(ctx context.Context, arg UpdateStorageParams) (Storage, error)

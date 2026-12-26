@@ -683,6 +683,11 @@ var importApplyTool = Tool[importApplyInput, importInfo]{
 		if err != nil {
 			return importInfo{}, err
 		}
+		// A call sent again after a lost answer finds the import started: it
+		// didn't change, and there is nothing to ask the person about.
+		if now.State == string(apigen.ImportStateApplying) || now.State == string(apigen.ImportStateDone) {
+			return importInfo{}, startedError(now)
+		}
 		if now.Counts.Pending != 0 || now.Counts != in.Counts || now.Revision != in.Revision {
 			return importInfo{}, changedError(now)
 		}
@@ -703,6 +708,25 @@ func changedError(now importInfo) error {
 		"the import changed since it was shown. Now: revision %s, counts %s, %d skipped. "+
 			"Show the person these and what stays unclear, and apply once they agree",
 		now.Revision, counts, now.Results["skipped"])}
+}
+
+// startedError refuses an apply of an import that is being applied or was
+// applied.
+func startedError(now importInfo) error {
+	if now.State == string(apigen.ImportStateApplying) {
+		return &APIError{Status: http.StatusConflict, Code: "import_applying", Detail: "this import is already being applied, and nothing is applied twice. " +
+			"Call import_status until the state is done"}
+	}
+	counts, err := json.Marshal(now.Counts)
+	if err != nil {
+		return err
+	}
+	results, err := json.Marshal(now.Results)
+	if err != nil {
+		return err
+	}
+	return &APIError{Status: http.StatusConflict, Code: "import_applied", Detail: fmt.Sprintf(
+		"this import was already applied, and nothing is applied twice. Results %s, counts %s", results, counts)}
 }
 
 // countsSchema is the counts of import_status, all of them, so that they

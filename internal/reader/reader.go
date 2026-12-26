@@ -415,19 +415,26 @@ func (s *Service) SetProgress(ctx context.Context, v library.Viewer, chapterID u
 	if pages != nil && page >= *pages {
 		page = *pages - 1
 	}
-	// The work first, as everyone else who locks a work and its chapters: the
-	// row's foreign keys alone would take the chapter first.
-	var p db.Progress
-	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) (err error) {
-		if err := holdWork(ctx, q, ch.WorkID); err != nil {
-			return err
-		}
-		p, err = q.UpsertProgress(ctx, db.UpsertProgressParams{
-			UserID: v.UserID, ChapterID: chapterID, WorkID: ch.WorkID, Page: page, Pages: pages, Completed: done,
-			SetCompleted: completed != nil,
-		})
-		return err
+	// Every page turn but the first only writes its own row: no lock on the
+	// work, which a rebuild of its chapters holds for as long as that takes.
+	p, err := s.st.UpdateProgress(ctx, db.UpdateProgressParams{
+		UserID: v.UserID, ChapterID: chapterID, WorkID: ch.WorkID, Page: page, Pages: pages, Completed: done,
+		SetCompleted: completed != nil,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The work first, as everyone else who locks a work and its chapters:
+		// a new row's foreign keys alone would take the chapter first.
+		err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) (err error) {
+			if err := holdWork(ctx, q, ch.WorkID); err != nil {
+				return err
+			}
+			p, err = q.UpsertProgress(ctx, db.UpsertProgressParams{
+				UserID: v.UserID, ChapterID: chapterID, WorkID: ch.WorkID, Page: page, Pages: pages, Completed: done,
+				SetCompleted: completed != nil,
+			})
+			return err
+		})
+	}
 	if err != nil {
 		return db.Progress{}, err
 	}

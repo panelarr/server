@@ -531,6 +531,10 @@ func TestInterruptedPlacingDatesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.wantState(work, "1 2@2024-05-06")
+	// Nothing new: that the date was given is kept.
+	if err := place(); err != nil {
+		t.Fatal(err)
+	}
 	f.chapters(work, 3)
 	if err := place(); err != nil {
 		t.Fatal(err)

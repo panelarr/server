@@ -341,7 +341,8 @@ func TestLibraryReadingStats(t *testing.T) {
 	}
 }
 
-// last_updated_at is when a later check last found an available chapter.
+// last_updated_at is when a later check last found an available chapter, or
+// one the user finished (updates_gone_test.go).
 func TestLibraryLastUpdated(t *testing.T) {
 	t.Parallel()
 	f := newLibraryFixture(t)

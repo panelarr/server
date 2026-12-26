@@ -143,7 +143,7 @@ func (f *readingFixture) list(items ...ListItem) uuid.UUID {
 		f.t.Fatal(err)
 	}
 	waitState(f.t, f.n.imp, f.user, id, is(StatePreview))
-	if _, err := f.n.imp.Apply(ctx, f.user, id); err != nil {
+	if _, err := f.n.imp.Apply(ctx, f.user, id, ""); err != nil {
 		f.t.Fatal(err)
 	}
 	if imp := waitState(f.t, f.n.imp, f.user, id, is(StateDone, StateFailed)); imp.State != StateDone {
@@ -813,7 +813,7 @@ func TestInterruptedApplyKnowsWhatItAdded(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitState(t, f.n.imp, f.user, id, is(StatePreview))
-	if _, err := f.n.imp.Apply(ctx, f.user, id); err != nil {
+	if _, err := f.n.imp.Apply(ctx, f.user, id, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the first attempt to fail", func() bool {

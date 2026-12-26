@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -55,6 +56,9 @@ type importCounts struct {
 	NotAllowed    int `json:"not_allowed" jsonschema:"the account may not add them"`
 }
 
+// revisionPattern is what an import's revision looks like.
+const revisionPattern = "^[0-9a-f]{12}$"
+
 type importInfo struct {
 	ID           string         `json:"id"`
 	Name         string         `json:"name,omitempty"`
@@ -67,7 +71,8 @@ type importInfo struct {
 	Total        int            `json:"total" jsonschema:"out of this many"`
 	Items        int            `json:"items" jsonschema:"items the import holds"`
 	ChaptersRead int            `json:"chapters_read" jsonschema:"chapters listed as read, not counting read_through"`
-	Counts       importCounts   `json:"counts" jsonschema:"items per outcome, skipped ones included"`
+	Counts       importCounts   `json:"counts" jsonschema:"items per outcome, without the skipped ones (see results)"`
+	Revision     string         `json:"revision" jsonschema:"changes with every choice and skip; import_apply takes it back"`
 	Results      map[string]int `json:"results" jsonschema:"items per result: applied, already_imported, skipped"`
 	Waiting      *importWaiting `json:"waiting,omitempty" jsonschema:"applied reading that waits for chapters not known yet"`
 	NotUsedYet   map[string]int `json:"not_used_yet,omitempty" jsonschema:"fields kept but not used, with how many items have them"`
@@ -88,11 +93,11 @@ func (a *API) importInfo(in apigen.Import) importInfo {
 		ID: in.Id.String(), Name: clean(deref(in.Name), maxName), Format: string(in.Format), Origin: string(deref(in.Origin)),
 		State: string(in.State), Message: clean(deref(in.Message), maxMessage), CreatedAt: in.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		Done: in.Progress.Done, Total: in.Progress.Total, Items: in.Summary.Series, ChaptersRead: in.Summary.ChaptersRead,
-		Results: map[string]int{},
+		Results: map[string]int{}, Revision: deref(in.Revision),
 	}
 	for _, o := range in.Outcomes {
 		if n := out.Counts.of(o.Outcome); n != nil {
-			*n = o.Series
+			*n = o.Series - deref(o.Skipped)
 		}
 	}
 	for _, r := range in.Results {
@@ -546,6 +551,7 @@ var importResolveTool = Tool[importResolveInput, importResolveOutput]{
 
 type importApplyInput struct {
 	ImportID string       `json:"import_id"`
+	Revision string       `json:"revision"`
 	Counts   importCounts `json:"counts"`
 }
 
@@ -556,11 +562,13 @@ var importApplyTool = Tool[importApplyInput, importInfo]{
 	Title: "Apply an import",
 	Description: "Step 5: adds the clear titles to the user's library and marks what was read. There is no undo: read marks stay, and added works can only be removed by hand. " +
 		"First show the person the preview (the counts from import_status, and what stays unclear) and call this only after they agree. " +
-		"Pass those counts: it is refused when they changed since. It returns at once; call import_status until the state is done. " +
+		"Pass the revision and counts of what you showed them: it is refused when a choice, a skip or a match changed the import since. " +
+		"It returns at once; call import_status until the state is done. " +
 		"Items that need a choice or weren't found are left out and can be resolved later.",
 	Scope: auth.ScopeWrite,
-	Input: object([]string{"import_id", "counts"}, map[string]*jsonschema.Schema{
+	Input: object([]string{"import_id", "revision", "counts"}, map[string]*jsonschema.Schema{
 		"import_id": importIDSchema(),
+		"revision":  {Type: "string", Pattern: revisionPattern, Description: "revision, as import_status returned it with these counts"},
 		"counts":    countsSchema(),
 	}),
 	Run: func(ctx context.Context, api *API, in importApplyInput) (importInfo, error) {
@@ -568,14 +576,26 @@ var importApplyTool = Tool[importApplyInput, importInfo]{
 		if err != nil {
 			return importInfo{}, err
 		}
-		// Only the user's own calls change the counts of an import that
-		// isn't running, so reading and then applying is enough.
-		if now.Counts.Pending != 0 || now.Counts != in.Counts {
-			return importInfo{}, &APIError{Status: http.StatusConflict, Code: "import_counts_changed", Detail: "these aren't the import's counts: " +
-				"call import_status, show the person the preview as it is now, and apply once they agree"}
+		if now.Counts.Pending != 0 || now.Counts != in.Counts || now.Revision != in.Revision {
+			return importInfo{}, changedError(now)
 		}
-		return api.importCall(ctx, http.MethodPost, importPath(in.ImportID, "/apply"), nil)
+		// The API compares the revision again as it starts, so a choice made
+		// meanwhile isn't applied unseen either.
+		return api.importCall(ctx, http.MethodPost, importPath(in.ImportID, "/apply"), apigen.ImportApplyRequest{Revision: &in.Revision})
 	},
+}
+
+// changedError refuses an apply of something the person wasn't shown, with
+// what there is now.
+func changedError(now importInfo) error {
+	counts, err := json.Marshal(now.Counts)
+	if err != nil {
+		return err
+	}
+	return &APIError{Status: http.StatusConflict, Code: "import_changed", Detail: fmt.Sprintf(
+		"the import changed since it was shown. Now: revision %s, counts %s, %d skipped. "+
+			"Show the person these and what stays unclear, and apply once they agree",
+		now.Revision, counts, now.Results["skipped"])}
 }
 
 // countsSchema is the counts of import_status, all of them, so that they

@@ -55,6 +55,8 @@ var (
 	// ErrState: the import isn't in a state that allows this: apply needs
 	// preview, or cancelled or failed after a finished preview.
 	ErrState = errors.New("importer: the import isn't in a state for that")
+	// ErrChanged: apply of a revision that isn't the import's any more.
+	ErrChanged = errors.New("importer: the import changed since it was looked at")
 	// ErrNotRunning: cancel of an import that isn't running.
 	ErrNotRunning = errors.New("importer: the import isn't running")
 	// ErrNoSuchItem: no series at that position.
@@ -84,8 +86,8 @@ const (
 )
 
 // Apply starts applying one of the user's imports, which must be in
-// preview.
-func (s *Service) Apply(ctx context.Context, userID, id uuid.UUID) (db.Import, error) {
+// preview. With a revision, only an import that still has it.
+func (s *Service) Apply(ctx context.Context, userID, id uuid.UUID, revision string) (db.Import, error) {
 	imp, err := s.Get(ctx, userID, id)
 	if err != nil {
 		return db.Import{}, err
@@ -105,6 +107,16 @@ func (s *Service) Apply(ctx context.Context, userID, id uuid.UUID) (db.Import, e
 			return ErrRunning
 		case err != nil:
 			return err
+		}
+		if revision != "" {
+			// After the state changed: no choice can be made any more.
+			now, err := q.ImportRevision(ctx, id)
+			if err != nil {
+				return err
+			}
+			if now != revision {
+				return ErrChanged
+			}
 		}
 		t, created, err := s.queue.EnqueueWith(ctx, q, queue.NewTask{
 			Kind: KindApply, Payload: payload{ImportID: id}, DedupeKey: "import.apply." + id.String(),

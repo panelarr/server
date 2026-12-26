@@ -220,6 +220,9 @@ type Querier interface {
 	ImportProgress(ctx context.Context, arg ImportProgressParams) (int64, error)
 	// Series per result of apply (those apply went through or skipped).
 	ImportResultCounts(ctx context.Context, importID uuid.UUID) ([]ImportResultCountsRow, error)
+	// A short name for what apply would go by: it changes with every item's
+	// outcome, chosen entry and result.
+	ImportRevision(ctx context.Context, importID uuid.UUID) (string, error)
 	// Imported reading the backup has no time for (it gets the upload's): it
 	// may add a missing row, and mark an existing one read, but never moves
 	// the page or time of reading done in Panelarr.

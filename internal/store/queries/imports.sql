@@ -60,8 +60,14 @@ WHERE import_id = @import_id AND idx = @idx;
 
 -- name: ImportOutcomeCounts :many
 SELECT outcome, count(*)::int AS series, coalesce(sum(chapters_read), 0)::int AS chapters_read,
-    coalesce(sum(bookmarks), 0)::int AS bookmarks
+    coalesce(sum(bookmarks), 0)::int AS bookmarks, (count(*) FILTER (WHERE result = 'skipped'))::int AS skipped
 FROM import_items WHERE import_id = $1 GROUP BY outcome ORDER BY outcome;
+
+-- name: ImportRevision :one
+-- A short name for what apply would go by: it changes with every item's
+-- outcome, chosen entry and result.
+SELECT left(md5(coalesce(string_agg(idx::text || ' ' || outcome || ' ' || result || ' ' || entry_id, E'\n' ORDER BY idx), '')), 12)::text
+FROM import_items WHERE import_id = $1;
 
 -- name: ImportResultCounts :many
 -- Series per result of apply (those apply went through or skipped).
@@ -178,7 +184,9 @@ UPDATE import_items SET added = true WHERE import_id = @import_id AND idx = @idx
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
     source_state = @source_state, message = @message
 WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'already_imported')
-  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying'));
+  -- Locked, so that a choice and the start of an apply go one after the
+  -- other: the apply sees the choice, or the choice sees the apply.
+  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE);
 
 -- name: PlaceableImportItems :many
 -- The applied items with reading for this work's chapters. Runs after every

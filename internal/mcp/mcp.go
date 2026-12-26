@@ -20,8 +20,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/panelarr/server/internal/auth"
@@ -88,6 +91,50 @@ func New(opts Options) *Server {
 // whether it may be served, else in how many seconds to try again.
 func (s *Server) Allow(userID uuid.UUID) (bool, int) { return s.limits.take(userID, 1) }
 
+// RefuseCall answers a tool call that is over the call rate as the tool's own
+// error, which an assistant can read and wait out; of an HTTP error, clients
+// show only that there was one. Nothing of the call runs. It reports false for
+// any other request, which the caller refuses itself.
+func (s *Server) RefuseCall(w http.ResponseWriter, r *http.Request, wait int) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		return false
+	}
+	msg, err := jsonrpc.DecodeMessage(body)
+	if err != nil {
+		return false
+	}
+	req, is := msg.(*jsonrpc.Request)
+	if !is || !req.IsCall() || req.Method != "tools/call" {
+		return false
+	}
+	var result sdk.CallToolResult
+	result.SetError(rateLimited(wait))
+	raw, err := json.Marshal(&result)
+	if err != nil {
+		return false
+	}
+	answer, err := jsonrpc.EncodeMessage(&jsonrpc.Response{ID: req.ID, Result: raw})
+	if err != nil {
+		return false
+	}
+	var params struct {
+		Name string `json:"name"`
+	}
+	tool := "unknown"
+	if json.Unmarshal(req.Params, &params) == nil && s.names[params.Name] {
+		tool = params.Name
+	}
+	s.auditCall(r, tool, false, "")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", strconv.Itoa(wait))
+	_, _ = w.Write(answer)
+	return true
+}
+
 // ServeHTTP serves one request of an authenticated caller.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if auth.FromContext(r.Context()) == nil {
@@ -153,8 +200,8 @@ func (s *Server) serverFor(r *http.Request) *sdk.Server {
 		// Tools only: no logging, and no change notifications.
 		Capabilities: &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}},
 	})
-	sess := &session{server: s, request: r, caller: auth.FromContext(r.Context())}
-	srv.AddReceivingMiddleware(onlyServed, sess.audit)
+	sess := &session{server: s, request: r, caller: auth.FromContext(r.Context()), shown: map[string]*jsonschema.Schema{}}
+	srv.AddReceivingMiddleware(onlyServed, sess.audit, sess.showSchemas)
 	for _, add := range s.tools {
 		add(srv, sess)
 	}

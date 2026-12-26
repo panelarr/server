@@ -10,6 +10,7 @@ import "slices"
 const (
 	ReasonCancelled       = "cancelled"
 	ReasonInterrupted     = "interrupted"
+	ReasonGaveUp          = "the server stopped while running it, too many times"
 	ReasonChapterUnlisted = "no source lists this chapter any more"
 	ReasonCopyGone        = "the chosen copy is gone; trying again after the next update"
 	ReasonNoPages         = "the source lists no pages for this chapter"
@@ -20,7 +21,7 @@ const (
 
 var ownReasons = []string{
 	ReasonCancelled, ReasonInterrupted, ReasonChapterUnlisted, ReasonCopyGone, ReasonNoPages, ReasonSourceGone, ReasonImportStopped,
-	ReasonChaptersWaiting,
+	ReasonChaptersWaiting, ReasonGaveUp,
 }
 
 // OwnReason says whether msg is exactly one of the server's reasons.

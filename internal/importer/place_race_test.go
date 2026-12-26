@@ -104,7 +104,7 @@ func TestChaptersArriveWhileApplyRecords(t *testing.T) {
 	if _, err := lock.Exec(ctx, `SELECT pg_advisory_xact_lock(4711)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.n.imp.Apply(ctx, f.user, f.imp.ID); err != nil {
+	if _, err := f.n.imp.Apply(ctx, f.user, f.imp.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "apply to record the series", func() bool {
@@ -130,7 +130,7 @@ func TestChaptersArriveWhileApplyRecords(t *testing.T) {
 func TestChaptersArriveAfterApply(t *testing.T) {
 	t.Parallel()
 	f := newRaceFixture(t)
-	if _, err := f.n.imp.Apply(context.Background(), f.user, f.imp.ID); err != nil {
+	if _, err := f.n.imp.Apply(context.Background(), f.user, f.imp.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, f.n.imp, f.user, f.imp.ID, is(StateDone))
@@ -157,7 +157,7 @@ func TestApplySurvivesAFailedSecondLook(t *testing.T) {
 	f.exec(t, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'refused'; END $$`)
 	f.exec(t, `CREATE TRIGGER refuse BEFORE UPDATE ON import_items FOR EACH ROW
 		WHEN (OLD.applied_at IS NOT NULL) EXECUTE FUNCTION refuse()`)
-	if _, err := f.n.imp.Apply(ctx, f.user, f.imp.ID); err != nil {
+	if _, err := f.n.imp.Apply(ctx, f.user, f.imp.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	done := waitState(t, f.n.imp, f.user, f.imp.ID, is(StateDone, StateFailed))

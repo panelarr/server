@@ -3,6 +3,7 @@
 package importer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,9 +28,11 @@ const (
 	// maxIDLookups is how many of an item's IDs the metadata service is
 	// asked for: one it doesn't know may cost a request at another site.
 	maxIDLookups = 5
-	// maxLookupFailures in a row, and a preview stops asking for IDs of
-	// that site: every try may wait for a timeout.
-	maxLookupFailures = 3
+	// maxLookupTimeouts in a row, and a preview stops asking for IDs of
+	// that site: every further try may wait as long. An answer that the
+	// site can't be asked costs no time and doesn't count, as the service
+	// still knows most IDs itself.
+	maxLookupTimeouts = 3
 	// lookupTimeout bounds one ID's lookup, which may wait for a
 	// provider's rate limit.
 	lookupTimeout = 30 * time.Second
@@ -43,6 +46,7 @@ const (
 // Why an item of a list needs a choice, for the user.
 const (
 	whyIDsDisagree = "its IDs lead to different works"
+	whyIDShared    = "several works carry its ID"
 	whyIDTitle     = "its ID leads to a work with another title"
 	whyIDOther     = "the work found has another ID at a site this item gives an ID for"
 	whyIDPeople    = "its ID leads to a work with the same title, but other authors"
@@ -52,7 +56,7 @@ const (
 	whyKind        = "the work found is of another type, for example a novel instead of a comic"
 	whyIDUnknown   = "the catalogue doesn't know its IDs"
 	whyIDUnchecked = "not all of its IDs could be checked; matching again later may help"
-	whySitesOff    = "%s stopped answering, so not all of its IDs were looked up; matching again later may help"
+	whySitesDown   = "%s couldn't be asked, so not all of its IDs were looked up; matching again later may help"
 )
 
 // everyone sees the whole catalogue: entries above the user's limit are
@@ -88,16 +92,30 @@ func (m *matcher) matchList(ctx context.Context, title string, d *ListDetails, c
 		return listMatch{}, err
 	}
 	why, about := "", ids.entries
-	switch {
-	case len(ids.entries) > 1:
-		why = whyIDsDisagree
-	case len(ids.entries) == 1:
-		e := ids.entries[0]
-		if why = againstID(e, names, d); why == "" {
-			why = against(e, d, ids)
-		}
-		if why == "" && choose {
-			return listMatch{entry: e}, nil
+	if len(ids.entries) > 0 {
+		e, common := ids.decided()
+		switch {
+		case e != nil:
+			about = []*metav1.Entry{e}
+			if why = againstID(e, names, d); why == "" {
+				why = against(e, d, ids)
+			}
+			if why == "" && choose {
+				return listMatch{entry: e}, nil
+			}
+		case !common:
+			why = whyIDsDisagree
+		case len(ids.entries) > 1 || m.seesAll():
+			why = whyIDShared
+			// With one ID and two works to show, saying so tells of no
+			// other one.
+			if shown := m.visible(ids.entries); len(ids.leads) == 1 && len(shown) > 1 {
+				about = shown
+			}
+		default:
+			// Saying that others carry the ID of the one entry would tell
+			// of works this user may not see.
+			why = ids.note(d)
 		}
 	}
 
@@ -132,12 +150,26 @@ func (m *matcher) matchList(ctx context.Context, title string, d *ListDetails, c
 			}
 		}
 	}
-	for _, e := range ids.entries {
-		add(library.CandidateOf(e, names, d.Authors))
+	for _, e := range append(slices.Clone(about), ids.entries...) {
+		if ids.leadTo(e) {
+			add(library.CandidateOf(e, names, d.Authors))
+		}
 	}
 	add(em.Exact...)
 	add(em.Candidates...)
 	return out, nil
+}
+
+// seesAll reports whether the user may see every entry.
+func (m *matcher) seesAll() bool {
+	return m.v.AllowsRating("pornographic") && m.v.AllowsRating("unknown")
+}
+
+// visible are those of es the user may see.
+func (m *matcher) visible(es []*metav1.Entry) []*metav1.Entry {
+	return slices.DeleteFunc(slices.Clone(es), func(e *metav1.Entry) bool {
+		return !m.v.AllowsRating(meta.RatingName(e.GetContentRating()))
+	})
 }
 
 // readExact reads the entries that have the title but were too far down
@@ -202,19 +234,57 @@ func apart(a, b int) int { return max(a-b, b-a) }
 type listIDs struct {
 	// entries are the different entries they lead to.
 	entries []*metav1.Entry
-	// leads has the entry of each ID that leads to one.
-	leads map[ExternalID]string
+	// leads has where each ID that leads somewhere does.
+	leads map[ExternalID]idLead
 	// unchecked: some couldn't be asked for.
 	unchecked bool
-	// off are the sites the preview has given up asking.
-	off []string
+	// down are the sites that couldn't be asked.
+	down []string
+}
+
+// idLead is where one ID leads.
+type idLead struct {
+	// entries that carry it.
+	entries []string
+	// more carry it than entries.
+	more bool
+}
+
+// decided is the entry the IDs leave no choice about: every ID that leads
+// somewhere leads to it, and at least one to nothing else. Else nil, and
+// common says whether some entry is one every ID leads to, so that what is
+// left open is a shared ID rather than IDs that disagree.
+func (l listIDs) decided() (e *metav1.Entry, common bool) {
+next:
+	for _, c := range l.entries {
+		alone := false
+		for x, lead := range l.leads {
+			// A lead that names only some of the carriers: the entry says
+			// itself whether it is one.
+			if listed, _ := idAt(c, x); !slices.Contains(lead.entries, c.GetId()) && (!lead.more || !listed) {
+				continue next
+			}
+			alone = alone || len(lead.entries) == 1 && !lead.more
+		}
+		if alone {
+			return c, true
+		}
+		common = true
+	}
+	return nil, common
+}
+
+// leadTo reports whether some ID leads to e: an entry that is only about a
+// doubt, found by title, isn't a candidate for its ID.
+func (l listIDs) leadTo(e *metav1.Entry) bool {
+	return slices.ContainsFunc(l.entries, func(o *metav1.Entry) bool { return o.GetId() == e.GetId() })
 }
 
 // note says what kept an item's IDs from deciding.
 func (l listIDs) note(d *ListDetails) string {
 	switch {
-	case len(l.off) > 0:
-		return fmt.Sprintf(whySitesOff, strings.Join(l.off, ", "))
+	case len(l.down) > 0:
+		return fmt.Sprintf(whySitesDown, strings.Join(l.down, ", "))
 	case l.unchecked:
 		return whyIDUnchecked
 	case len(d.ExternalIDs) > 0:
@@ -223,26 +293,30 @@ func (l listIDs) note(d *ListDetails) string {
 	return ""
 }
 
-// lookUpIDs asks the metadata service where an item's IDs lead. An ID an
-// entry found already lists needs no call.
+// lookUpIDs asks the metadata service where an item's IDs lead, in a fixed
+// order so that the order of the list changes nothing. An ID that an entry
+// found already lists needs no call, until some ID turns out to be shared:
+// then others may be too.
 func (m *matcher) lookUpIDs(ctx context.Context, xs []ExternalID) (listIDs, error) {
-	out := listIDs{leads: map[ExternalID]string{}}
-	asked := 0
-	seen := map[ExternalID]bool{}
-next:
-	for _, x := range xs {
-		if seen[x] {
-			continue
-		}
-		seen[x] = true
-		for _, e := range out.entries {
-			if same, _ := idAt(e, x); same {
-				out.leads[x] = e.GetId()
-				continue next
+	out := listIDs{leads: map[ExternalID]idLead{}}
+	asked, shared := 0, false
+	xs = slices.Clone(xs)
+	slices.SortFunc(xs, func(a, b ExternalID) int {
+		return cmp.Or(strings.Compare(a.Provider, b.Provider), strings.Compare(a.ID, b.ID))
+	})
+	for _, x := range slices.Compact(xs) {
+		if !shared {
+			i := slices.IndexFunc(out.entries, func(e *metav1.Entry) bool {
+				same, _ := idAt(e, x)
+				return same
+			})
+			if i >= 0 {
+				out.leads[x] = idLead{entries: []string{out.entries[i].GetId()}}
+				continue
 			}
 		}
-		if m.failures[x.Provider] >= maxLookupFailures {
-			out.giveUp(x.Provider)
+		if m.timeouts[x.Provider] >= maxLookupTimeouts {
+			out.couldNotAsk(x.Provider)
 			continue
 		}
 		if asked >= maxIDLookups {
@@ -250,56 +324,65 @@ next:
 			continue
 		}
 		asked++
-		e, err := m.lookUp(ctx, x)
+		found, late, err := m.lookUp(ctx, x)
 		var down *meta.ProviderUnavailableError
 		switch {
 		case errors.Is(err, meta.ErrNotFound):
-			m.failures[x.Provider] = 0
+			m.timeouts[x.Provider] = 0
 			continue
 		case errors.As(err, &down):
-			m.failures[x.Provider]++
-			out.unchecked = true
-			if m.failures[x.Provider] >= maxLookupFailures {
-				out.giveUp(x.Provider)
+			if late {
+				m.timeouts[x.Provider]++
+			} else {
+				m.timeouts[x.Provider] = 0
 			}
+			out.couldNotAsk(x.Provider)
 			m.s.log.InfoContext(ctx, "import: an ID can't be looked up", "provider", x.Provider, "err", err)
 			continue
 		case err != nil:
 			return listIDs{}, err
 		}
-		m.failures[x.Provider] = 0
-		switch e.GetState() {
-		case metadatav1.EntryState_ENTRY_STATE_REMOVED, metadatav1.EntryState_ENTRY_STATE_MERGED:
-			continue // no work to add any more
+		m.timeouts[x.Provider] = 0
+		lead := idLead{more: found.More}
+		for _, e := range append([]*metav1.Entry{found.Entry}, found.Others...) {
+			switch e.GetState() {
+			case metadatav1.EntryState_ENTRY_STATE_REMOVED, metadatav1.EntryState_ENTRY_STATE_MERGED:
+				continue // no work to add any more
+			}
+			lead.entries = append(lead.entries, e.GetId())
+			if !out.leadTo(e) {
+				out.entries = append(out.entries, e)
+			}
 		}
-		out.leads[x] = e.GetId()
-		known := false
-		for _, o := range out.entries {
-			known = known || o.GetId() == e.GetId()
-		}
-		if !known {
-			out.entries = append(out.entries, e)
+		if len(lead.entries) > 0 {
+			out.leads[x] = lead
+			shared = shared || len(lead.entries) > 1 || lead.more
 		}
 	}
 	return out, nil
 }
 
-// giveUp notes a site that isn't asked any more.
-func (l *listIDs) giveUp(site string) {
+// couldNotAsk notes a site that an ID couldn't be asked at.
+func (l *listIDs) couldNotAsk(site string) {
 	l.unchecked = true
-	if !slices.Contains(l.off, site) {
-		l.off = append(l.off, site)
+	if !slices.Contains(l.down, site) {
+		l.down = append(l.down, site)
 	}
 }
 
-func (m *matcher) lookUp(ctx context.Context, x ExternalID) (*metav1.Entry, error) {
-	tctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+// lookUp asks where an ID leads. late reports that no answer came in time.
+func (m *matcher) lookUp(ctx context.Context, x ExternalID) (found *meta.ExternalMatch, late bool, err error) {
+	limit := m.s.lookupTimeout
+	tctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	e, err := m.s.meta.LookupExternal(tctx, x.Provider, x.ID, m.everyone().Meta())
-	if err != nil && ctx.Err() == nil && errors.Is(tctx.Err(), context.DeadlineExceeded) {
-		return nil, &meta.ProviderUnavailableError{Provider: x.Provider, Message: "no answer in time"}
+	start := time.Now()
+	found, err = m.s.meta.LookupExternal(tctx, x.Provider, x.ID, m.everyone().Meta())
+	// The service is told the deadline and may give up just before it.
+	late = err != nil && !errors.Is(err, meta.ErrNotFound) && ctx.Err() == nil && time.Since(start) >= limit*9/10
+	if late {
+		err = &meta.ProviderUnavailableError{Provider: x.Provider, Message: "no answer in time"}
 	}
-	return e, err
+	return found, late, err
 }
 
 // idAt reports whether an entry has the ID x, and whether it has another
@@ -327,7 +410,7 @@ func idAt(e *metav1.Entry, x ExternalID) (same, other bool) {
 // however it was found: "" when nothing does.
 func against(e *metav1.Entry, d *ListDetails, ids listIDs) string {
 	for _, x := range d.ExternalIDs {
-		if ids.leads[x] == e.GetId() {
+		if slices.Contains(ids.leads[x].entries, e.GetId()) {
 			continue // also an ID of an entry merged into this one
 		}
 		if _, other := idAt(e, x); other {

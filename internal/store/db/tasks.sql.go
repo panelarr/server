@@ -159,16 +159,17 @@ func (q *Queries) ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams
 }
 
 const extendTaskLease = `-- name: ExtendTaskLease :exec
-UPDATE tasks SET lease_until = $1 WHERE id = $2 AND state = 'running'
+UPDATE tasks SET lease_until = now() + make_interval(secs => $1::float8)
+WHERE id = $2 AND state = 'running'
 `
 
 type ExtendTaskLeaseParams struct {
-	LeaseUntil *time.Time
-	ID         uuid.UUID
+	LeaseSeconds float64
+	ID           uuid.UUID
 }
 
 func (q *Queries) ExtendTaskLease(ctx context.Context, arg ExtendTaskLeaseParams) error {
-	_, err := q.db.Exec(ctx, extendTaskLease, arg.LeaseUntil, arg.ID)
+	_, err := q.db.Exec(ctx, extendTaskLease, arg.LeaseSeconds, arg.ID)
 	return err
 }
 
@@ -496,20 +497,64 @@ func (q *Queries) PruneFinishedTasks(ctx context.Context, before *time.Time) (in
 	return result.RowsAffected(), nil
 }
 
-const requeueExpiredTasks = `-- name: RequeueExpiredTasks :execrows
-UPDATE tasks SET state = 'queued', lease_until = NULL, progress = NULL, updated_at = now(),
-    last_error = 'interrupted'
+const requeueExpiredTasks = `-- name: RequeueExpiredTasks :many
+UPDATE tasks SET state = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
+    last_error = CASE WHEN attempts >= max_attempts THEN $1::text ELSE $2::text END,
+    finished_at = CASE WHEN attempts >= max_attempts THEN now() END,
+    lease_until = NULL, progress = NULL, updated_at = now()
 WHERE state = 'running' AND (lease_until IS NULL OR lease_until < now())
+    AND id <> ALL(coalesce($3::uuid[], '{}'))
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
 
+type RequeueExpiredTasksParams struct {
+	GaveUp      string
+	Interrupted string
+	Held        []uuid.UUID
+}
+
 // Running tasks whose lease ran out (the server stopped) go back to the
-// queue.
-func (q *Queries) RequeueExpiredTasks(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, requeueExpiredTasks)
+// queue, or fail when that was their last attempt: a task that takes the
+// server down must not come back for ever. Never those the caller holds,
+// however late its lease renewals are.
+func (q *Queries) RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error) {
+	rows, err := q.db.Query(ctx, requeueExpiredTasks, arg.GaveUp, arg.Interrupted, arg.Held)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []Task{}
+	for rows.Next() {
+		var i Task
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Payload,
+			&i.DedupeKey,
+			&i.LimitKey,
+			&i.Priority,
+			&i.State,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAfter,
+			&i.LeaseUntil,
+			&i.LastError,
+			&i.Progress,
+			&i.Result,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const requeueTask = `-- name: RequeueTask :one
@@ -602,19 +647,21 @@ func (q *Queries) SetTaskProgress(ctx context.Context, arg SetTaskProgressParams
 }
 
 const startTask = `-- name: StartTask :one
-UPDATE tasks SET state = 'running', attempts = attempts + 1, lease_until = $1,
-    started_at = now(), updated_at = now()
+UPDATE tasks SET state = 'running', attempts = attempts + 1,
+    lease_until = now() + make_interval(secs => $1::float8), started_at = now(), updated_at = now()
 WHERE id = $2
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
 
 type StartTaskParams struct {
-	LeaseUntil *time.Time
-	ID         uuid.UUID
+	LeaseSeconds float64
+	ID           uuid.UUID
 }
 
+// Leases are written and compared by the database's clock, so that of the
+// machine running the task doesn't matter.
 func (q *Queries) StartTask(ctx context.Context, arg StartTaskParams) (Task, error) {
-	row := q.db.QueryRow(ctx, startTask, arg.LeaseUntil, arg.ID)
+	row := q.db.QueryRow(ctx, startTask, arg.LeaseSeconds, arg.ID)
 	var i Task
 	err := row.Scan(
 		&i.ID,

@@ -233,13 +233,27 @@ func (s *Service) GetEntry(ctx context.Context, id, language string, v Viewer) (
 	return e, nil
 }
 
-// LookupExternal returns the entry an ID at another site leads to (provider
-// is the site's key in the catalogue, e.g. anilist), following merged
-// entries. The metadata service may ask a provider for an ID it doesn't
-// know. ErrNotFound when nothing has the ID or v may not see the entry; a
-// ProviderUnavailableError when no provider could be asked, so the ID may
-// exist.
-func (s *Service) LookupExternal(ctx context.Context, provider, id string, v Viewer) (*metav1.Entry, error) {
+// ExternalMatch is where an ID at another site leads.
+type ExternalMatch struct {
+	// Entry is the metadata service's answer. It is only one of the
+	// possibilities when Others or More say that the ID is shared.
+	Entry *metav1.Entry
+	// Others are the further entries that carry the ID.
+	Others []*metav1.Entry
+	// More: still others carry it.
+	More bool
+}
+
+// LookupExternal returns where an ID at another site leads (provider is the
+// site's key in the catalogue, e.g. anilist), following merged entries.
+// The metadata service may ask a provider for an ID it doesn't know.
+//
+// Entries v may not see are left out as if they didn't exist: when the
+// answer itself is one, the first of the others that v may see takes its
+// place, and More is only said when nothing was left out. ErrNotFound when
+// v may see none or nothing has the ID; a ProviderUnavailableError when a
+// provider that may know the ID couldn't be asked.
+func (s *Service) LookupExternal(ctx context.Context, provider, id string, v Viewer) (*ExternalMatch, error) {
 	client, err := s.Client()
 	if err != nil {
 		return nil, err
@@ -251,12 +265,20 @@ func (s *Service) LookupExternal(ctx context.Context, provider, id string, v Vie
 	if err != nil {
 		return nil, wrap("lookup", lookupError(err, provider))
 	}
-	e := res.Msg.GetEntry()
-	if !slices.Contains(s.allowedRatings(ctx, v), e.GetContentRating()) {
+	allowed := s.allowedRatings(ctx, v)
+	all := append([]*metav1.Entry{res.Msg.GetEntry()}, res.Msg.GetOtherEntries()...)
+	var seen []*metav1.Entry
+	for _, e := range all {
+		if !slices.Contains(allowed, e.GetContentRating()) {
+			continue
+		}
+		s.covers.put(e.GetId(), CoverOf(e.GetImages()), e.GetContentRating())
+		seen = append(seen, e)
+	}
+	if len(seen) == 0 {
 		return nil, ErrNotFound
 	}
-	s.covers.put(e.GetId(), CoverOf(e.GetImages()), e.GetContentRating())
-	return e, nil
+	return &ExternalMatch{Entry: seen[0], Others: seen[1:], More: res.Msg.GetMoreEntries() && len(seen) == len(all)}, nil
 }
 
 // lookupError tells a provider that can't answer from a service that

@@ -66,6 +66,8 @@ Endpoints and fields are only added within v1, with one deliberate exception:
 
 - **Admin-only sources.** `GET /sources` and the source browsing endpoints (`/sources/{source_id}/popular`, `/latest`, `/search`, `/filters`, `/series`, `/chapters`) used to be open to every user and now answer `403 forbidden` to non-admins. Sources are managed and browsed by admins only; users reach them through their works (see [Sources](#sources)).
 
+Some sets of values may grow: an import's `format` and `state` got `list` and `draft` when lists of titles came. A client should show a value it doesn't know neutrally (as it is, or as "other") instead of failing.
+
 ## Validation
 
 Requests are checked against the spec before they reach a handler: wrong types, missing fields, unknown enum values, lengths and patterns answer `400 invalid_request` with one `errors` entry per field.

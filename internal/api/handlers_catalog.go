@@ -179,7 +179,7 @@ func (s *Server) SearchCatalog(ctx context.Context, req apigen.SearchCatalogRequ
 	q.Text = p.Q
 	res, err := s.deps.Meta.Search(ctx, q, viewer(ctx))
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	out := apigen.SearchCatalog200JSONResponse{
 		Hits: make([]apigen.CatalogSearchHit, 0, len(res.GetHits())), NextPageToken: res.GetNextPageToken(), NoProviders: res.GetNoProviders(),
@@ -217,7 +217,7 @@ func (s *Server) BrowseCatalog(ctx context.Context, req apigen.BrowseCatalogRequ
 	}
 	res, err := s.deps.Meta.Browse(ctx, catalogQuery(ctx, p.Type, p.Status, p.Genre, p.YearFrom, p.YearTo, sort, p.Reverse, p.Lang, p.PageSize, p.PageToken), viewer(ctx))
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	out := apigen.BrowseCatalog200JSONResponse{
 		Entries: make([]apigen.CatalogEntrySummary, 0, len(res.GetEntries())), NextPageToken: res.GetNextPageToken(), NoProviders: res.GetNoProviders(),
@@ -247,7 +247,7 @@ func (s *Server) BrowseCatalog(ctx context.Context, req apigen.BrowseCatalogRequ
 func (s *Server) GetCatalogEntry(ctx context.Context, req apigen.GetCatalogEntryRequestObject) (apigen.GetCatalogEntryResponseObject, error) {
 	e, err := s.deps.Meta.GetEntry(ctx, req.EntryId, language(ctx, req.Params.Lang), viewer(ctx))
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	out := toEntry(e)
 	inLib, err := s.libraryWorks(ctx, []string{e.GetId()})
@@ -346,7 +346,7 @@ func orUnknown(s string) string {
 func (s *Server) GetCatalogEntryCover(ctx context.Context, req apigen.GetCatalogEntryCoverRequestObject) (apigen.GetCatalogEntryCoverResponseObject, error) {
 	u, err := s.deps.Meta.CoverURL(ctx, req.EntryId, viewer(ctx))
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	if u == "" {
 		return nil, NewProblem(http.StatusNotFound, CodeNotFound, "the entry has no cover")

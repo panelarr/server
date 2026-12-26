@@ -4,7 +4,7 @@ package queue
 
 import "slices"
 
-// Why a task or an import failed, in the server's own words. Anyone may read
+// Why a task or an import failed or has to wait, in the server's own words. Anyone may read
 // these, while other errors are for admins, so each is a whole sentence with
 // nothing added to it: whatever fails with one uses it from here.
 const (
@@ -15,10 +15,12 @@ const (
 	ReasonNoPages         = "the source lists no pages for this chapter"
 	ReasonSourceGone      = "the source is gone or turned off"
 	ReasonImportStopped   = "the import stopped before it finished"
+	ReasonChaptersWaiting = "waiting for chapters to be placed; trying again later"
 )
 
 var ownReasons = []string{
 	ReasonCancelled, ReasonInterrupted, ReasonChapterUnlisted, ReasonCopyGone, ReasonNoPages, ReasonSourceGone, ReasonImportStopped,
+	ReasonChaptersWaiting,
 }
 
 // OwnReason says whether msg is exactly one of the server's reasons.

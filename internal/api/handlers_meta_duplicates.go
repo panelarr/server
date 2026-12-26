@@ -16,7 +16,7 @@ import (
 
 // The metadata service's duplicate entries review, and its decision model.
 
-func metaReviewError(err error) error {
+func metaReviewError(ctx context.Context, err error) error {
 	var bad *meta.BadRequestError
 	switch {
 	case errors.Is(err, meta.ErrPairNotFound):
@@ -26,7 +26,7 @@ func metaReviewError(err error) error {
 	case errors.As(err, &bad):
 		return NewProblem(http.StatusBadRequest, CodeInvalidRequest, bad.Reason)
 	}
-	return metaError(err)
+	return metaError(ctx, err)
 }
 
 func toDuplicateVerdict(v *metav1.DuplicateVerdict) *apigen.DuplicateVerdict {
@@ -101,7 +101,7 @@ func (s *Server) ListMetaDuplicates(ctx context.Context, req apigen.ListMetaDupl
 	}
 	res, err := s.deps.Meta.Duplicates(ctx, q)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	out := apigen.ListMetaDuplicates200JSONResponse{
 		Pairs: make([]apigen.DuplicatePair, len(res.GetPairs())), NextPageToken: res.GetNextPageToken(), TotalSize: res.GetTotalSize(),
@@ -116,7 +116,7 @@ func (s *Server) ListMetaDuplicates(ctx context.Context, req apigen.ListMetaDupl
 func (s *Server) GetMetaDuplicate(ctx context.Context, req apigen.GetMetaDuplicateRequestObject) (apigen.GetMetaDuplicateResponseObject, error) {
 	p, err := s.deps.Meta.Duplicate(ctx, req.PairId)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	return apigen.GetMetaDuplicate200JSONResponse(toDuplicatePair(p)), nil
 }
@@ -132,7 +132,7 @@ func (s *Server) ConfirmMetaDuplicate(ctx context.Context, req apigen.ConfirmMet
 	}
 	p, entry, err := s.deps.Meta.ConfirmDuplicate(ctx, req.PairId, keep, note)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "duplicate entries merged", "component", "audit", "pair", req.PairId, "entry", entry)
 	return apigen.ConfirmMetaDuplicate200JSONResponse{Pair: toDuplicatePair(p), EntryId: entry}, nil
@@ -146,7 +146,7 @@ func (s *Server) DismissMetaDuplicate(ctx context.Context, req apigen.DismissMet
 	}
 	p, err := s.deps.Meta.DismissDuplicate(ctx, req.PairId, note)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "duplicate pair dismissed", "component", "audit", "pair", req.PairId)
 	return apigen.DismissMetaDuplicate200JSONResponse(toDuplicatePair(p)), nil
@@ -156,7 +156,7 @@ func (s *Server) DismissMetaDuplicate(ctx context.Context, req apigen.DismissMet
 func (s *Server) ReopenMetaDuplicate(ctx context.Context, req apigen.ReopenMetaDuplicateRequestObject) (apigen.ReopenMetaDuplicateResponseObject, error) {
 	p, err := s.deps.Meta.ReopenDuplicate(ctx, req.PairId)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "duplicate pair reopened", "component", "audit", "pair", req.PairId)
 	return apigen.ReopenMetaDuplicate200JSONResponse(toDuplicatePair(p)), nil
@@ -179,7 +179,7 @@ func judgeSettings(b apigen.DuplicateJudgeSettings) *metav1.DecisionJudgeSetting
 func (s *Server) GetMetaDuplicateJudge(ctx context.Context, _ apigen.GetMetaDuplicateJudgeRequestObject) (apigen.GetMetaDuplicateJudgeResponseObject, error) {
 	st, err := s.deps.Meta.Judge(ctx)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	return apigen.GetMetaDuplicateJudge200JSONResponse(toJudge(st)), nil
 }
@@ -188,7 +188,7 @@ func (s *Server) GetMetaDuplicateJudge(ctx context.Context, _ apigen.GetMetaDupl
 func (s *Server) PutMetaDuplicateJudge(ctx context.Context, req apigen.PutMetaDuplicateJudgeRequestObject) (apigen.PutMetaDuplicateJudgeResponseObject, error) {
 	st, err := s.deps.Meta.PutJudge(ctx, judgeSettings(*req.Body))
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "duplicate judge changed", "component", "audit", "enabled", st.GetEnabled(), "kind", st.GetKind())
 	return apigen.PutMetaDuplicateJudge200JSONResponse(toJudge(st)), nil
@@ -198,7 +198,7 @@ func (s *Server) PutMetaDuplicateJudge(ctx context.Context, req apigen.PutMetaDu
 func (s *Server) TestMetaDuplicateJudge(ctx context.Context, req apigen.TestMetaDuplicateJudgeRequestObject) (apigen.TestMetaDuplicateJudgeResponseObject, error) {
 	res, err := s.deps.Meta.TestJudge(ctx, judgeSettings(*req.Body))
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	return apigen.TestMetaDuplicateJudge200JSONResponse{Ok: res.GetOk(), Error: nonEmpty(res.GetError()), Verdict: toDuplicateVerdict(res.GetVerdict())}, nil
 }
@@ -207,7 +207,7 @@ func (s *Server) TestMetaDuplicateJudge(ctx context.Context, req apigen.TestMeta
 func (s *Server) ResetMetaDuplicateJudge(ctx context.Context, _ apigen.ResetMetaDuplicateJudgeRequestObject) (apigen.ResetMetaDuplicateJudgeResponseObject, error) {
 	st, err := s.deps.Meta.ResetJudge(ctx)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "duplicate judge reset", "component", "audit")
 	return apigen.ResetMetaDuplicateJudge200JSONResponse(toJudge(st)), nil

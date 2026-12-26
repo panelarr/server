@@ -50,12 +50,12 @@ func libraryError(ctx context.Context, err error) error {
 	case errors.Is(err, library.ErrNotInLibrary):
 		return NewProblem(http.StatusNotFound, "not_in_library", "the work isn't in your library")
 	case errors.Is(err, meta.ErrNotFound), errors.Is(err, meta.ErrNotConfigured), errors.As(err, &bad), errors.As(err, &metaErr):
-		return metaError(err)
+		return metaError(ctx, err)
 	}
 	if p := pluginError(ctx, err); p != err { //nolint:errorlint // identity: was it mapped
 		return p
 	}
-	return metaError(err)
+	return metaError(ctx, err)
 }
 
 func workCover(w db.Work) *string {

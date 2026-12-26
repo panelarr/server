@@ -16,6 +16,7 @@ import (
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/importer"
+	"github.com/panelarr/server/internal/meta"
 	"github.com/panelarr/server/internal/store/db"
 )
 
@@ -28,6 +29,7 @@ const importBusyRetry = 10
 func importError(ctx context.Context, err error) error {
 	var bad *importer.BadBackupError
 	var na *importer.NotAllowedError
+	var metaErr *meta.Error
 	switch {
 	case errors.As(err, &na):
 		return NewProblem(http.StatusUnprocessableEntity, "not_allowed", na.Reason)
@@ -58,6 +60,8 @@ func importError(ctx context.Context, err error) error {
 			w.Header().Set("Retry-After", strconv.Itoa(importBusyRetry))
 		}
 		return NewProblem(http.StatusTooManyRequests, "busy", "the server is reading another backup; try again in a few seconds")
+	case errors.Is(err, meta.ErrNotConfigured), errors.As(err, &metaErr):
+		return metaError(ctx, err)
 	}
 	return err
 }

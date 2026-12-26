@@ -612,7 +612,7 @@ func (s *Server) GetSourceNetwork(ctx context.Context, req apigen.GetSourceNetwo
 func (s *Server) GetMetaNetwork(ctx context.Context, _ apigen.GetMetaNetworkRequestObject) (apigen.GetMetaNetworkResponseObject, error) {
 	list, err := s.deps.Meta.Assignments(ctx)
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	res, err := s.deps.Network.Resolver(ctx)
 	if err != nil {

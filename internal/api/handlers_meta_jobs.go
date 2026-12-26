@@ -19,7 +19,7 @@ import (
 // meta's jobs, in the server's own jobs shape (the shared jobs contract).
 
 // metaJobError maps meta's job errors onto the server's job problems.
-func metaJobError(err error) error {
+func metaJobError(ctx context.Context, err error) error {
 	var busy *meta.JobRunningError
 	var bad *meta.BadJobParamsError
 	var off *meta.JobDisabledError
@@ -41,7 +41,7 @@ func metaJobError(err error) error {
 	case errors.Is(err, meta.ErrJobNotCancelable):
 		return NewProblem(http.StatusConflict, "not_cancellable", "this job can't be cancelled")
 	}
-	return metaError(err)
+	return metaError(ctx, err)
 }
 
 func enumName(s, prefix string) string { return strings.ToLower(strings.TrimPrefix(s, prefix)) }
@@ -116,7 +116,7 @@ func fromMetaJob(j *metav1.Job) apigen.Job {
 func (s *Server) ListMetaJobs(ctx context.Context, _ apigen.ListMetaJobsRequestObject) (apigen.ListMetaJobsResponseObject, error) {
 	list, err := s.deps.Meta.Jobs(ctx)
 	if err != nil {
-		return nil, metaJobError(err)
+		return nil, metaJobError(ctx, err)
 	}
 	out := apigen.ListMetaJobs200JSONResponse{Jobs: make([]apigen.Job, len(list))}
 	for i, j := range list {
@@ -129,7 +129,7 @@ func (s *Server) ListMetaJobs(ctx context.Context, _ apigen.ListMetaJobsRequestO
 func (s *Server) GetMetaJob(ctx context.Context, req apigen.GetMetaJobRequestObject) (apigen.GetMetaJobResponseObject, error) {
 	j, err := s.deps.Meta.Job(ctx, req.JobId)
 	if err != nil {
-		return nil, metaJobError(err)
+		return nil, metaJobError(ctx, err)
 	}
 	return apigen.GetMetaJob200JSONResponse(fromMetaJob(j)), nil
 }
@@ -142,7 +142,7 @@ func (s *Server) ListMetaJobRuns(ctx context.Context, req apigen.ListMetaJobRuns
 	}
 	runs, next, err := s.deps.Meta.JobRuns(ctx, req.JobId, status, int32(pageSize(req.Params.PageSize)), deref(req.Params.PageToken)) //nolint:gosec // bounded by the spec
 	if err != nil {
-		return nil, metaJobError(err)
+		return nil, metaJobError(ctx, err)
 	}
 	out := apigen.ListMetaJobRuns200JSONResponse{Runs: make([]apigen.JobRunSummary, len(runs)), NextPageToken: next}
 	for i, r := range runs {
@@ -159,7 +159,7 @@ func (s *Server) RunMetaJob(ctx context.Context, req apigen.RunMetaJobRequestObj
 	}
 	r, err := s.deps.Meta.RunJob(ctx, req.JobId, params)
 	if err != nil {
-		return nil, metaJobError(err)
+		return nil, metaJobError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "meta job started", "component", "audit", "job", req.JobId)
 	return apigen.RunMetaJob202JSONResponse(fromMetaRunSummary(r)), nil
@@ -169,7 +169,7 @@ func (s *Server) RunMetaJob(ctx context.Context, req apigen.RunMetaJobRequestObj
 func (s *Server) GetMetaJobRun(ctx context.Context, req apigen.GetMetaJobRunRequestObject) (apigen.GetMetaJobRunResponseObject, error) {
 	r, err := s.deps.Meta.JobRun(ctx, req.RunId.String())
 	if err != nil {
-		return nil, metaJobError(err)
+		return nil, metaJobError(ctx, err)
 	}
 	out := apigen.GetMetaJobRun200JSONResponse{Summary: fromMetaRunSummary(r.GetSummary()), Params: r.GetParams(), Notes: []apigen.JobRunNote{}}
 	if out.Params == nil {
@@ -191,7 +191,7 @@ func (s *Server) GetMetaJobRun(ctx context.Context, req apigen.GetMetaJobRunRequ
 func (s *Server) CancelMetaJobRun(ctx context.Context, req apigen.CancelMetaJobRunRequestObject) (apigen.CancelMetaJobRunResponseObject, error) {
 	r, err := s.deps.Meta.CancelJobRun(ctx, req.RunId.String())
 	if err != nil {
-		return nil, metaJobError(err)
+		return nil, metaJobError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "meta job run cancelled", "component", "audit", "run", req.RunId)
 	return apigen.CancelMetaJobRun202JSONResponse(fromMetaRunSummary(r)), nil

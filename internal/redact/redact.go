@@ -14,51 +14,229 @@ import (
 // A secret here runs to the next space: a password may hold quotes, "<" or
 // any other punctuation.
 var (
+	// cookiePattern is a cookie header. All that follows it may be cookies.
+	cookiePattern = regexp.MustCompile(`(?i)\b(?:set-)?cookie\s*:\s*`)
+	// quotedKeyPattern is a quoted name of a secret and its colon, as in
+	// JSON, also JSON quoted inside a string.
+	quotedKeyPattern = regexp.MustCompile(`(?i)\\*["']([a-z0-9_.-]*(?:` + secretWords + `)[a-z0-9_.-]*)\\*["']\s*:\s*`)
+	// quotedValue is the value after a quoted key. An unclosed string runs to
+	// the end.
+	quotedValue = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|\\+"|[^\s,}\]]+)`)
 	// credentialPattern is user:password@host written without a scheme, also
-	// percent-encoded. The user may be empty, and the password may itself
-	// hold "@" or "/".
-	credentialPattern = regexp.MustCompile(`(?i)([^\s:@/"'<>()\[\]{}=,;]*)(?::|%3a)(\S*)(?:@|%40)[\p{L}\p{N}_%:\[-][^\s"'<>(),;]*`)
+	// percent-encoded (more than once too). The user may be empty, and the
+	// password may itself hold "@" or "/".
+	credentialPattern = regexp.MustCompile(`(?i)([^\s:@/"'<>()\[\]{}=,;]*)(?::|%(?:25)*3a)(\S*)(?:@|%(?:25)*40)([\p{L}\p{N}_%:/\[-][^\s"'<>(),;]*)`)
 	// urlPattern is a URL, plain or percent-encoded (more than once too),
 	// with the quote before it, if any.
 	urlPattern = regexp.MustCompile(`(?i)"?[a-z][a-z0-9+.-]*(?::|%(?:25)*3a)(?:/|%(?:25)*2f){2}\S*`)
-	// authPattern is the value of a Bearer or Basic authorization.
-	authPattern = regexp.MustCompile(`(?i)\b((?:(?:bearer|basic)(?:\s|%20)+)+)(\S+)`)
+	// authPattern is what precedes the value of a Bearer or Basic
+	// authorization.
+	authPattern = regexp.MustCompile(`(?i)\b(?:(?:bearer|basic)(?:\s*:\s*|(?:\s|%(?:25)*20)+))+`)
 	// keyPattern is a parameter that names a secret, such as "token=" or
-	// "api_key=", with its value and whatever follows it up to a space.
-	keyPattern = regexp.MustCompile(`(?i)((?:token|key|secret|pass|pwd|auth|sig|session|cookie|credential)[a-z0-9_.\[\]-]*(?:=|%(?:25)*3d))` +
-		`(?:(?:"[^"]*"|'[^']*')\S*|\S+)`)
+	// "api_key =".
+	keyPattern = regexp.MustCompile(`(?i)([a-z0-9_.\[\]-]*(?:` + secretWords + `)[a-z0-9_.\[\]-]*)(?:\s*=\s*|%(?:25)*3d)`)
+	// headerPattern is a header or a setting that names a secret, with its
+	// colon. Fewer words than for parameters: "auth: " or "key: " usually
+	// lead to the cause of an error.
+	headerPattern = regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|authorization)[a-z0-9_.-]*)\s*:\s*`)
+
+	// firstWord is the next run without spaces, and wordValue a value that
+	// may be quoted.
+	firstWord = regexp.MustCompile(`^\S+`)
+	wordValue = regexp.MustCompile(`^(?:(?:"[^"]*"|'[^']*')\S*|\S+)`)
+	// nextWord is the word after "bearer token".
+	nextWord = regexp.MustCompile(`^((?:\s|%(?:25)*20)+)(\S+)`)
 
 	schemePattern = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*$`)
 	// slashes is what follows the scheme of a URL.
 	slashes = regexp.MustCompile(`(?i)^(?:/|%(?:25)*2f){2}`)
 	// timeOfDay is what precedes the "@" in text such as "10:30@".
 	timeOfDay = regexp.MustCompile(`^\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?$`)
+	// imageTag and imageDigest are the parts of an image reference around its
+	// "@", the tag perhaps after a registry's port and a path.
+	imageTag    = regexp.MustCompile(`^(?:\d+/[\w./-]+:)?\w[\w.-]*$`)
+	imageDigest = regexp.MustCompile(`^sha(?:256|384|512):(?:[0-9a-f]{32,}|…|\.\.\.)`)
+	// mailName and mailHost are the parts of an email address.
+	mailName = regexp.MustCompile(`^[\p{L}\p{N}._+-]+$`)
+	mailHost = regexp.MustCompile(`^[\p{L}\p{N}.-]+\.\p{L}{2,}[.:]*$`)
 )
 
-// authWords follow "bearer" or "basic" in ordinary text.
-var authWords = []string{"auth", "authentication", "authorization", "challenge", "credential", "credentials", "realm", "scheme", "token", "tokens"}
+// secretWords are what the name of a parameter or a quoted key holds when its
+// value is a secret.
+const secretWords = `token|key|secret|pass|pwd|auth|sig|session|cookie|credential`
+
+var (
+	// harmlessNames hold one of secretWords and name no secret.
+	harmlessNames = []string{"author", "authors", "keyword", "keywords", "monkey", "monkeys"}
+	secretName    = regexp.MustCompile(`(?i)` + secretWords)
+	// mailLabels stand before an email address as a user does before a
+	// password.
+	mailLabels = []string{"author", "cc", "contact", "email", "err", "error", "from", "maintainer", "mailto", "owner", "to"}
+	// authWords follow "bearer" or "basic" in ordinary text.
+	authWords = []string{"auth", "authentication", "authorization", "challenge", "credential", "credentials", "realm", "scheme", "token", "tokens"}
+	// afterToken follow "bearer token" in ordinary text. Anything else there
+	// is taken for the token.
+	afterToken = []string{
+		"a", "an", "and", "are", "authentication", "authorization", "can", "could", "did", "does", "expired", "failed", "for",
+		"format", "from", "had", "has", "have", "in", "invalid", "is", "may", "missing", "must", "no", "not", "of", "on", "or",
+		"rejected", "required", "revoked", "scheme", "should", "the", "to", "type", "was", "will", "would",
+	}
+	// otherSchemes may follow "Authorization:", with the secret after them.
+	otherSchemes = []string{"apikey", "api-key", "aws4-hmac-sha256", "digest", "hmac", "key", "negotiate", "ntlm", "oauth", "token"}
+)
 
 const hidden = "(hidden)"
 
-// Clean is msg on one line, without URLs, credentials, authorization values
-// or parameters that name a secret.
+// Clean is msg on one line, without URLs, credentials, authorization values,
+// cookies or the values of parameters, headers and keys that name a secret.
 func Clean(msg string) string {
-	// Credentials go first: a password may look like the start of a URL.
+	if loc := cookiePattern.FindStringIndex(msg); loc != nil && loc[1] < len(msg) {
+		msg = msg[:loc[1]] + hidden
+	}
+	msg = hideAfter(msg, quotedKeyPattern, quotedKeyValue)
+	// Credentials go before URLs: a password may look like the start of one.
 	msg = credentialPattern.ReplaceAllStringFunc(msg, hideCredential)
 	msg = urlPattern.ReplaceAllStringFunc(msg, hideURL)
 	// Before keys: in "auth=Bearer x" the value is "x".
-	msg = authPattern.ReplaceAllStringFunc(msg, hideAuth)
-	msg = keyPattern.ReplaceAllString(msg, "${1}"+hidden)
+	msg = hideAfter(msg, authPattern, authValue)
+	msg = hideAfter(msg, keyPattern, keyValue)
+	msg = hideAfter(msg, headerPattern, headerValue)
 	return strings.Join(strings.Fields(msg), " ")
+}
+
+// hideAfter hides a part of what follows each match of pattern. value is
+// given the name the pattern's group found, if it has one, and what stands
+// before and after the match; it returns where in the latter the secret
+// starts and ends, an empty span for none. A match inside what is already
+// hidden is passed over, so this reads msg once.
+func hideAfter(msg string, pattern *regexp.Regexp, value func(name, before, rest string) (int, int)) string {
+	var out strings.Builder
+	done := 0
+	for _, m := range pattern.FindAllStringSubmatchIndex(msg, -1) {
+		if m[0] < done {
+			continue
+		}
+		var name string
+		if len(m) > 2 {
+			name = msg[m[2]:m[3]]
+		}
+		from, to := value(name, msg[:m[0]], msg[m[1]:])
+		if from == to {
+			continue
+		}
+		out.WriteString(msg[done : m[1]+from])
+		out.WriteString(hidden)
+		done = m[1] + to
+	}
+	out.WriteString(msg[done:])
+	return out.String()
+}
+
+// harmless says whether a name holds one of secretWords only as part of an
+// ordinary word, as "keyword" does.
+func harmless(name string) bool {
+	for _, part := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return strings.ContainsRune("_.-[]", r) }) {
+		if secretName.MatchString(part) && !slices.Contains(harmlessNames, part) {
+			return false
+		}
+	}
+	return true
+}
+
+// quotedKeyValue keeps the quotes around a string.
+func quotedKeyValue(name, _, rest string) (int, int) {
+	if harmless(name) || rest == "" {
+		return 0, 0
+	}
+	// An object or a list may hold the secret under any name.
+	if rest[0] == '{' || rest[0] == '[' {
+		return 0, len(rest)
+	}
+	v := quotedValue.FindString(rest)
+	switch {
+	case strings.HasPrefix(v, `\`):
+		return len(v), escapedEnd(rest, len(v))
+	case strings.HasPrefix(v, `"`), strings.HasPrefix(v, "'"):
+		if len(v) > 1 && v[len(v)-1] == v[0] {
+			return 1, len(v) - 1
+		}
+		return 1, len(v)
+	}
+	return 0, len(v)
+}
+
+// escapedEnd is where a string ends whose quotes are escaped, as in JSON
+// quoted inside a string: at the next quote escaped like the opening one (a
+// quote inside the string is escaped more), or else at the end. opening is
+// the length of the opening quote with its backslashes.
+func escapedEnd(s string, opening int) int {
+	slashes := 0
+	for i := opening; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			slashes++
+			continue
+		case '"':
+			if slashes == opening-1 {
+				return i - slashes
+			}
+		}
+		slashes = 0
+	}
+	return len(s)
+}
+
+func authValue(_, _, rest string) (int, int) {
+	v := firstWord.FindString(rest)
+	word := plainWord(v)
+	if strings.EqualFold(strings.TrimRight(v, ":"), "token") {
+		if m := nextWord.FindStringSubmatch(rest[len(v):]); m != nil && !slices.Contains(afterToken, plainWord(m[2])) {
+			return len(v) + len(m[1]), len(v) + len(m[0])
+		}
+	}
+	if slices.Contains(authWords, word) {
+		return 0, 0
+	}
+	return 0, len(v)
+}
+
+func plainWord(s string) string { return strings.ToLower(strings.TrimRight(s, ".,:;")) }
+
+func keyValue(name, _, rest string) (int, int) {
+	if harmless(name) {
+		return 0, 0
+	}
+	return 0, len(wordValue.FindString(rest))
+}
+
+func headerValue(name, before, rest string) (int, int) {
+	// A file's path, as in "open /run/secrets/db_password: …".
+	if strings.HasSuffix(before, "/") {
+		return 0, 0
+	}
+	v := wordValue.FindString(rest)
+	// authPattern has seen to these.
+	if word := plainWord(v); word == "bearer" || word == "basic" {
+		return 0, 0
+	}
+	if strings.HasSuffix(strings.ToLower(name), "authorization") && slices.Contains(otherSchemes, strings.ToLower(v)) {
+		// Some schemes take several words.
+		after := rest[len(v):]
+		from := len(v) + len(after) - len(strings.TrimLeft(after, " \t\r\n"))
+		return from, len(rest)
+	}
+	return 0, len(v)
 }
 
 func hideCredential(match string) string {
 	m := credentialPattern.FindStringSubmatch(match)
-	user, password := m[1], m[2]
+	user, password, host := m[1], m[2], m[3]
 	switch {
 	// A URL, which urlPattern hides.
 	case slashes.MatchString(password) && schemePattern.MatchString(user),
 		strings.EqualFold(user, "mailto") && !strings.ContainsAny(password, ":@"),
+		slices.Contains(mailLabels, strings.ToLower(user)) && mailName.MatchString(password) && mailHost.MatchString(host),
+		imageTag.MatchString(password) && imageDigest.MatchString(host),
 		timeOfDay.MatchString(user + ":" + password):
 		return match
 	}
@@ -76,14 +254,6 @@ func hideURL(match string) string {
 		}
 	}
 	return `"(URL)`
-}
-
-func hideAuth(match string) string {
-	m := authPattern.FindStringSubmatch(match)
-	if slices.Contains(authWords, strings.ToLower(strings.TrimRight(m[2], ".,:;"))) {
-		return match
-	}
-	return m[1] + hidden
 }
 
 // Shorten keeps the first head and the last tail runes of a long msg, as the

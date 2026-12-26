@@ -2,11 +2,15 @@
 
 package redact
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestClean(t *testing.T) {
 	t.Parallel()
-	for in, want := range map[string]string{
+	check(t, map[string]string{
 		// Credentials without a scheme.
 		"user:pass@example.com:8080/path failed": "(credentials) failed",
 		":hunter2@example.com refused":           "(credentials) refused",
@@ -31,7 +35,7 @@ func TestClean(t *testing.T) {
 		`password="two words" refused`:               "password=(hidden) refused",
 		`client_secret=ab"c<d refused`:               "client_secret=(hidden) refused",
 		"next=%2Fx%3Fapikey%3Dabc123 ended":          "next=%2Fx%3Fapikey%3D(hidden) ended",
-		"Cookie: session=abc123; expired":            "Cookie: session=(hidden) expired",
+		"Cookie: session=abc123; expired":            "Cookie: (hidden)",
 		"user:abkey=hunter2@example.com":             "(credentials)",
 		"auth=Bearer abc123":                         "auth=(hidden) (hidden)",
 		// Authorization values.
@@ -52,9 +56,122 @@ func TestClean(t *testing.T) {
 		"status=500 page=2 keys are missing":    "status=500 page=2 keys are missing",
 		"the token is invalid; pass a password": "the token is invalid; pass a password",
 		"dial tcp 10.0.0.1:8080: refused":       "dial tcp 10.0.0.1:8080: refused",
+	})
+}
+
+// Headers, JSON and the other forms in which a secret follows its name.
+func TestCleanNamedSecrets(t *testing.T) {
+	t.Parallel()
+	check(t, map[string]string{
+		// Header names, and the settings named like them.
+		"X-Api-Key: abc123 rejected":                            "X-Api-Key: (hidden) rejected",
+		"x-api-key:abc123":                                      "x-api-key:(hidden)",
+		"X-Auth-Token: abc123":                                  "X-Auth-Token: (hidden)",
+		"password: hunter2 refused":                             "password: (hidden) refused",
+		"DB_PASSWORD: 'two words' refused":                      "DB_PASSWORD: (hidden) refused",
+		"{User:alice Password:hunter2}":                         "{User:alice Password:(hidden)",
+		"client_secret:\n  abc123":                              "client_secret: (hidden)",
+		"map[X-Api-Key:[abc123]] sent":                          "map[X-Api-Key:(hidden) sent",
+		"Authorization: abc123 rejected":                        "Authorization: (hidden) rejected",
+		"Authorization: Token abc123":                           "Authorization: Token (hidden)",
+		`Authorization: Digest username="a", response="abc123"`: "Authorization: Digest (hidden)",
+		"Proxy-Authorization: Bearer abc123 rejected":           "Proxy-Authorization: Bearer (hidden) rejected",
+		// Quoted keys, as in JSON.
+		`{"password":"hunter2","user":"alice"}`:  `{"password":"(hidden)","user":"alice"}`,
+		`{"api_key": "two words", "page": 2}`:    `{"api_key": "(hidden)", "page": 2}`,
+		`{"password":"pa\"ss word"} refused`:     `{"password":"(hidden)"} refused`,
+		`{"token":12345}`:                        `{"token":(hidden)}`,
+		`{'secret': 'abc123'}`:                   `{'secret': '(hidden)'}`,
+		`body "{\"password\":\"hunter2\"}": 401`: `body "{\"password\":\"(hidden)\"}": 401`,
+		`{\"password\":\"ab\\\"cd\",\"page\":2}`: `{\"password\":\"(hidden)\",\"page\":2}`,
+		`{"Authorization":"Bearer abc123"}`:      `{"Authorization":"(hidden)"}`,
+		`{"auth":{"user":"a","value":"abc123"}}`: `{"auth":(hidden)`,
+		`{"tokens":["abc123","def456"]}`:         `{"tokens":(hidden)`,
+		`{"password":"hunter2 cut off`:           `{"password":"(hidden)`,
+		// Everything after a cookie header.
+		"Cookie: a=abc123; b=def456":            "Cookie: (hidden)",
+		"Set-Cookie: id=abc123; Path=/; Secure": "Set-Cookie: (hidden)",
+		"request had Cookie:\n a=abc123":        "request had Cookie: (hidden)",
+		// Authorization words with something between.
+		"Bearer token abc123 rejected": "Bearer token (hidden) rejected",
+		"Bearer token x":               "Bearer token (hidden)",
+		"Bearer: x":                    "Bearer: (hidden)",
+		"Bearer token: x":              "Bearer token: (hidden)",
+		"Bearer%2520abc123 rejected":   "Bearer%2520(hidden) rejected",
+		// Spaces around "=".
+		"token = x rejected":    "token = (hidden) rejected",
+		"api_key ='two words'":  "api_key =(hidden)",
+		"author_token=abc123":   "author_token=(hidden)",
+		"keyword=token=abc123":  "keyword=token=(hidden)",
+		"monkey_key=abc123 end": "monkey_key=(hidden) end",
+		// Credentials with no host, or encoded twice.
+		"open user:pass@/db: refused":                        "open (credentials) refused",
+		":hunter2@/db":                                       "(credentials)",
+		"user%253Ahunter2%2540example.com refused":           "(credentials) refused",
+		"GET https%253A%252F%252Fuser%253Ahunter2%2540x.com": "GET (credentials)",
+		// Ordinary shapes don't shelter a secret next to them.
+		"x:hunter2@example.com,app:1.4@sha256:…": "(credentials)",
+		"to:x,user:hunter2@example.com":          "(credentials)",
+		"user:hunter2@sha256":                    "(credentials)",
+	})
+}
+
+// Text that only looks like one of the forms above stays.
+func TestCleanKeeps(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{
+		"pull foo:1.4.2@sha256:… failed",
+		"pull registry.example.com:5000/foo:1.4.2@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		"error:bob@example.com",
+		"from:alice@example.com to:bob@example.com",
+		"keyword=salt page=2",
+		"author=alice&monkey=1",
+		"search_keyword=salt authors=2",
+		`{"author":"alice","keyword":"salt"}`,
+		"open /run/secrets/db_password: no such file or directory",
+		"the bearer token is invalid",
+		"the bearer token expired",
+		"no bearer token, sign in",
+		"invalid bearer token",
+		"dial tcp: lookup example.com: no such host",
+		"tls: failed to verify certificate: x509: certificate has expired",
+		"oidc auth: session closed",
+		"duplicate key value violates unique constraint",
+		"the cookie expired",
 	} {
-		if got := Clean(in); got != want {
+		if got := Clean(s); got != s {
+			t.Errorf("Clean(%q) = %q, want it unchanged", s, got)
+		}
+	}
+}
+
+func check(t *testing.T, cases map[string]string) {
+	t.Helper()
+	for in, want := range cases {
+		got := Clean(in)
+		if got != want {
 			t.Errorf("Clean(%q) = %q, want %q", in, got, want)
+		}
+		// The queue cleans a long error before storing it, and it is cleaned
+		// again when shown.
+		if again := Clean(got); again != got {
+			t.Errorf("Clean(%q) = %q, cleaned twice", got, again)
+		}
+	}
+}
+
+// Messages come from plugins and may be long: cleaning one takes linear time.
+func TestCleanLong(t *testing.T) {
+	t.Parallel()
+	for _, part := range []string{
+		"a", "key", ":", "@", "a:", "a@", "key=", "key= ", "keyword=", `key="`, "token: ", "password:", `"token":`, `"token":"`,
+		"cookie ", "bearer ", "bearer token ", "bearer: ", "x.", "%25", `\`,
+	} {
+		long := strings.Repeat(part, 100_000/len(part))
+		start := time.Now()
+		Clean(long)
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("Clean of repeated %q took %v", part, d)
 		}
 	}
 }

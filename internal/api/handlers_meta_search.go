@@ -52,7 +52,7 @@ func searchSettings(b apigen.SearchEngineSettings) *metav1.SearchEngineSettings 
 func (s *Server) GetMetaSearchEngine(ctx context.Context, _ apigen.GetMetaSearchEngineRequestObject) (apigen.GetMetaSearchEngineResponseObject, error) {
 	st, ss, err := s.deps.Meta.SearchEngine(ctx)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	return apigen.GetMetaSearchEngine200JSONResponse(toMetaSearchEngine(st, ss)), nil
 }
@@ -61,7 +61,7 @@ func (s *Server) GetMetaSearchEngine(ctx context.Context, _ apigen.GetMetaSearch
 func (s *Server) PutMetaSearchEngine(ctx context.Context, req apigen.PutMetaSearchEngineRequestObject) (apigen.PutMetaSearchEngineResponseObject, error) {
 	st, ss, err := s.deps.Meta.PutSearchEngine(ctx, searchSettings(*req.Body))
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "meta search engine changed", "component", "audit", "backend", st.GetBackend())
 	return apigen.PutMetaSearchEngine200JSONResponse(toMetaSearchEngine(st, ss)), nil
@@ -71,7 +71,7 @@ func (s *Server) PutMetaSearchEngine(ctx context.Context, req apigen.PutMetaSear
 func (s *Server) TestMetaSearchEngine(ctx context.Context, req apigen.TestMetaSearchEngineRequestObject) (apigen.TestMetaSearchEngineResponseObject, error) {
 	ok, msg, err := s.deps.Meta.TestSearchEngine(ctx, searchSettings(*req.Body))
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	return apigen.TestMetaSearchEngine200JSONResponse{Ok: ok, Error: nonEmpty(msg)}, nil
 }
@@ -80,7 +80,7 @@ func (s *Server) TestMetaSearchEngine(ctx context.Context, req apigen.TestMetaSe
 func (s *Server) ResetMetaSearchEngine(ctx context.Context, _ apigen.ResetMetaSearchEngineRequestObject) (apigen.ResetMetaSearchEngineResponseObject, error) {
 	st, ss, err := s.deps.Meta.ResetSearchEngine(ctx)
 	if err != nil {
-		return nil, metaReviewError(err)
+		return nil, metaReviewError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "meta search engine reset", "component", "audit")
 	return apigen.ResetMetaSearchEngine200JSONResponse(toMetaSearchEngine(st, ss)), nil

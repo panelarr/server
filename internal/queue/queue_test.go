@@ -281,7 +281,9 @@ func TestCancelPauseAndShutdown(t *testing.T) {
 	if _, err := f.q.Cancel(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
-	waitState(t, f.st, run.ID, queue.StateCancelled)
+	if got := waitState(t, f.st, run.ID, queue.StateCancelled); got.LastError != queue.ReasonCancelled {
+		t.Errorf("cancelled with %q", got.LastError)
+	}
 
 	// The owner hears about their task.
 	seen := map[string]bool{}
@@ -299,7 +301,7 @@ func TestCancelPauseAndShutdown(t *testing.T) {
 	<-started
 	f.stop()
 	got, _ := f.st.GetTask(ctx, inflight.ID)
-	if got.State != queue.StateQueued || got.Attempts != 0 || got.LastError != "interrupted" {
+	if got.State != queue.StateQueued || got.Attempts != 0 || got.LastError != queue.ReasonInterrupted {
 		t.Fatalf("after shutdown: %+v", got)
 	}
 }
@@ -347,6 +349,27 @@ func TestEnqueueAgainHurries(t *testing.T) {
 	}
 	f.start(t)
 	waitState(t, f.st, later.ID, queue.StateSucceeded)
+}
+
+// A task whose server stopped goes back to the queue with the shared reason.
+func TestExpiredTaskReason(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.q.Register("demo.lost", queue.Kind{Handler: func(context.Context, *queue.Task) (any, error) { return nil, nil }})
+	task, _, err := f.q.Enqueue(ctx, queue.NewTask{Kind: "demo.lost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Pool.Exec(ctx, "UPDATE tasks SET state = 'running', lease_until = now() - interval '1 minute' WHERE id = $1", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.RequeueExpiredTasks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.st.GetTask(ctx, task.ID); err != nil || got.LastError != queue.ReasonInterrupted {
+		t.Errorf("last error %q (%v)", got.LastError, err)
+	}
 }
 
 // lockedBuffer collects log lines written from the queue's goroutines.

@@ -91,6 +91,7 @@ func TestTaskReasonsByRole(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{
 		queue.ReasonChapterUnlisted, queue.ReasonCopyGone, queue.ReasonNoPages, queue.ReasonSourceGone, queue.ReasonImportStopped,
+		queue.ReasonCancelled, queue.ReasonInterrupted, queue.ReasonChaptersWaiting,
 	} {
 		if got := taskError(false, reason); got != reason {
 			t.Errorf("taskError(%q) = %q", reason, got)

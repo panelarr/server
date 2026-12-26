@@ -18,6 +18,7 @@ refreshed first takes the entry and stays. Three works are joined one after the 
 | `chapters` | work | The same number becomes one chapter, the rest move and keep their ID |
 | `progress`, `bookmarks` | work, chapter | Combined per user and chapter, see below |
 | `history_hidden` | work | Kept; the later moment when both have one |
+| `join_known_chapters` | chapter | Marks of an earlier join: which chapters are no news to a user. Worked out again |
 | `import_items` | work, entry | Pointed at the staying work, with all reading that waits |
 | `source_chapters` | series, chapter | Moved; the same copy on both becomes one |
 | `chapter_files` | chapter, copy | Moved; a second file of one chapter is kept as a spare |
@@ -33,7 +34,7 @@ work. A test lists the foreign keys of the database and fails when one is added 
 
 | What | Rule |
 |---|---|
-| Library | In the library if either was. The earlier added date, the later "last looked", "download new chapters" on if it was on either. Someone who followed neither gets no entry |
+| Library | In the library if either was. The earlier added date, "download new chapters" on if it was on either. Someone who followed neither gets no entry |
 | Read marks | A chapter read on either side is read. Nothing read becomes unread |
 | Date of a chapter | The later one. Undated reading loses against any date |
 | Page | Of the newer reading once the chapter is read; if it is unfinished on both sides, the further page |
@@ -42,7 +43,7 @@ work. A test lists the foreign keys of the database and fails when one is added 
 | Hidden history | Hidden on either side stays hidden, so up to that moment the other side's reading leaves the History view as well (read marks stay) |
 | Reading nobody follows | Moves like any other, so adding the entry again finds it |
 | Imported reading that waits | Goes along: what lists mark ("read up to N"), what they marked already and a backup's deadline. It is looked at again after the join |
-| New chapters | A chapter either side had is never announced as new: no update, no notification, no "new" badge for someone who didn't have it before, and no download. An update somebody already had stays in their feed. "Download new chapters" counts for chapters found after the join |
+| New chapters | Nothing old is announced as new: a chapter the user's own work didn't have as a "new" one or as an update becomes neither, and none is downloaded or notified about. An update that was in their feed stays in it, and a "new" badge stays when the chapter was new on every side they had it. Somebody who followed both keeps the earlier "last looked", with what they saw since marked as seen. "Download new chapters" counts for chapters found after the join |
 
 **Sources.** Attached series, their priority and their chapters move. The same series on both sides is one series: a choice by
 hand or a priority on either side is kept, the staying work's when both have one. A series rejected by hand stays rejected.
@@ -54,8 +55,9 @@ file is read and the other stays as a spare: it is still known, so nothing takes
 it takes over when the first is deleted. The IDs written inside files keep resolving.
 
 **What can be lost:** a chapter marked unread on one side is read when the other side has it read; the earlier of two dates
-of one chapter; the "new" badge of a chapter the other work had already, or that was found before the user last looked at either (it can also take updates older than that out of the feed); a bookmark's later date. The record
-below keeps the old values.
+of one chapter; a bookmark's later date. Of a chapter both works had: the "new" badge in the chapter list when the user had
+seen it on the other side, or the other work had found it before they last looked; and an update of it moves in the feed to
+when it was first found, leaving the feed when that was before they added either. The record below keeps the old values.
 
 ## When a pair needs a closer look
 
@@ -73,6 +75,8 @@ other stays as a candidate) or keep it apart.
 
 ## How it runs
 
+- A request that meets a join waits for it and then applies to the staying work: page turns, bookmarks, marks, hiding from
+  the history and reader settings sent at that moment are saved there.
 - One pair at a time, each in **one transaction**: after an interruption it is either not joined or fully joined. What
   follows (rebuilding the chapters, placing waiting reading) is recorded as open and done again after a restart.
 - A join is refused while a download, chapter check, matching, import or move of files of either work runs, and when

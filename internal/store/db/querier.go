@@ -21,6 +21,7 @@ type Querier interface {
 	AddImportClampedTimes(ctx context.Context, arg AddImportClampedTimesParams) error
 	// Counts a list's exact dates that were left out, for the report.
 	AddImportDroppedDates(ctx context.Context, arg AddImportDroppedDatesParams) error
+	AddJoinKnownChapters(ctx context.Context, arg AddJoinKnownChaptersParams) error
 	// added_at defaults to now (an import passes the date from its backup).
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
 	AddWorkAlias(ctx context.Context, arg AddWorkAliasParams) error
@@ -35,6 +36,8 @@ type Querier interface {
 	AttachedSourceIDsByWork(ctx context.Context, workIds []uuid.UUID) ([]AttachedSourceIDsByWorkRow, error)
 	AttachedSourceSeries(ctx context.Context, workID uuid.UUID) ([]SourceSeries, error)
 	AutoDownloadUsers(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error)
+	// Makes a chapter one that every follower has seen.
+	BackdateChapter(ctx context.Context, id uuid.UUID) error
 	CancelImport(ctx context.Context, arg CancelImportParams) (Import, error)
 	CancelQueuedTask(ctx context.Context, id uuid.UUID) (Task, error)
 	ChapterFileByKey(ctx context.Context, arg ChapterFileByKeyParams) (ChapterFile, error)
@@ -137,6 +140,7 @@ type Querier interface {
 	DropCombinedProgress(ctx context.Context, arg DropCombinedProgressParams) error
 	DropContinuePoint(ctx context.Context, arg DropContinuePointParams) error
 	DropJoin(ctx context.Context, id uuid.UUID) error
+	DropJoinKnownChapters(ctx context.Context, workID uuid.UUID) error
 	DropJoinedContinuePoints(ctx context.Context, joined uuid.UUID) error
 	DropJoinedEntries(ctx context.Context, joined uuid.UUID) error
 	DropJoinedHidden(ctx context.Context, joined uuid.UUID) error
@@ -283,11 +287,15 @@ type Querier interface {
 	// The copies both have of the same series, by their key at the source.
 	JoinCopies(ctx context.Context, arg JoinCopiesParams) ([]JoinCopiesRow, error)
 	JoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEntry, error)
+	// What earlier joins marked as no news on these works.
+	JoinKnownChapters(ctx context.Context, ids []uuid.UUID) ([]JoinKnownChapter, error)
 	// What still points at the joined work: it isn't deleted then, as the rows
 	// would go with it.
 	JoinLeftovers(ctx context.Context, joined uuid.UUID) (int32, error)
 	// Everyone with something of their own on either work.
 	JoinReaders(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
+	// The chapters of a work a join marked as no "new" ones for a user.
+	KnownChapters(ctx context.Context, arg KnownChaptersParams) ([]uuid.UUID, error)
 	LastJobRuns(ctx context.Context) ([]JobRun, error)
 	// The chapters of some works, with when their chosen copy was uploaded
 	// and when a later check found them.
@@ -356,6 +364,8 @@ type Querier interface {
 	// foreign key, and the caller looks the chapter up again.
 	LockJoinChapters(ctx context.Context, ids []uuid.UUID) ([]Chapter, error)
 	LockJoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEntry, error)
+	// Hiding a series again waits, then fails on the foreign key and is retried.
+	LockJoinHidden(ctx context.Context, ids []uuid.UUID) ([]HistoryHidden, error)
 	LockJoinItems(ctx context.Context, ids []uuid.UUID) ([]LockJoinItemsRow, error)
 	LockJoinProgress(ctx context.Context, ids []uuid.UUID) ([]Progress, error)
 	LockJoinSeries(ctx context.Context, ids []uuid.UUID) ([]SourceSeries, error)

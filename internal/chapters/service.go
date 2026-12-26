@@ -462,6 +462,11 @@ func (s *Service) unify(ctx context.Context, workID uuid.UUID, quiet bool) (int,
 					return err
 				}
 				added = append(added, cur.ID)
+				if quiet {
+					if err := q.BackdateChapter(ctx, cur.ID); err != nil {
+						return err
+					}
+				}
 			} else if err := q.UpdateChapter(ctx, db.UpdateChapterParams{
 				ID: cur.ID, Volume: g.Volume(), Title: choice.Variant.Name, PreferredVariantID: preferred,
 				Reason: choice.Reason, Available: true,

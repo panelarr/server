@@ -42,6 +42,28 @@ func (q *Queries) AddCopyAliases(ctx context.Context, arg AddCopyAliasesParams) 
 	return err
 }
 
+const addJoinKnownChapters = `-- name: AddJoinKnownChapters :exec
+INSERT INTO join_known_chapters (user_id, chapter_id, not_new, not_update)
+SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::boolean[]), unnest($4::boolean[])
+`
+
+type AddJoinKnownChaptersParams struct {
+	UserIds    []uuid.UUID
+	ChapterIds []uuid.UUID
+	NotNew     []bool
+	NotUpdate  []bool
+}
+
+func (q *Queries) AddJoinKnownChapters(ctx context.Context, arg AddJoinKnownChaptersParams) error {
+	_, err := q.db.Exec(ctx, addJoinKnownChapters,
+		arg.UserIds,
+		arg.ChapterIds,
+		arg.NotNew,
+		arg.NotUpdate,
+	)
+	return err
+}
+
 const addWorkAlias = `-- name: AddWorkAlias :exec
 INSERT INTO work_aliases (old_id, work_id) VALUES ($1, $2)
 `
@@ -349,6 +371,15 @@ func (q *Queries) DropJoin(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const dropJoinKnownChapters = `-- name: DropJoinKnownChapters :exec
+DELETE FROM join_known_chapters k USING chapters c WHERE c.id = k.chapter_id AND c.work_id = $1
+`
+
+func (q *Queries) DropJoinKnownChapters(ctx context.Context, workID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, dropJoinKnownChapters, workID)
+	return err
+}
+
 const dropJoinedContinuePoints = `-- name: DropJoinedContinuePoints :exec
 DELETE FROM continue_points WHERE work_id = $1
 `
@@ -624,7 +655,7 @@ func (q *Queries) JoinCopies(ctx context.Context, arg JoinCopiesParams) ([]JoinC
 }
 
 const joinEntries = `-- name: JoinEntries :many
-SELECT user_id, work_id, added_at, seen_at, auto_download, updates_after FROM library_entries WHERE work_id = ANY($1::uuid[]) ORDER BY user_id, work_id
+SELECT user_id, work_id, added_at, seen_at, auto_download FROM library_entries WHERE work_id = ANY($1::uuid[]) ORDER BY user_id, work_id
 `
 
 func (q *Queries) JoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEntry, error) {
@@ -642,7 +673,36 @@ func (q *Queries) JoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEn
 			&i.AddedAt,
 			&i.SeenAt,
 			&i.AutoDownload,
-			&i.UpdatesAfter,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const joinKnownChapters = `-- name: JoinKnownChapters :many
+SELECT k.user_id, k.chapter_id, k.not_new, k.not_update FROM join_known_chapters k JOIN chapters c ON c.id = k.chapter_id WHERE c.work_id = ANY($1::uuid[])
+`
+
+// What earlier joins marked as no news on these works.
+func (q *Queries) JoinKnownChapters(ctx context.Context, ids []uuid.UUID) ([]JoinKnownChapter, error) {
+	rows, err := q.db.Query(ctx, joinKnownChapters, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []JoinKnownChapter{}
+	for rows.Next() {
+		var i JoinKnownChapter
+		if err := rows.Scan(
+			&i.UserID,
+			&i.ChapterID,
+			&i.NotNew,
+			&i.NotUpdate,
 		); err != nil {
 			return nil, err
 		}
@@ -801,7 +861,7 @@ func (q *Queries) LockJoinChapters(ctx context.Context, ids []uuid.UUID) ([]Chap
 }
 
 const lockJoinEntries = `-- name: LockJoinEntries :many
-SELECT user_id, work_id, added_at, seen_at, auto_download, updates_after FROM library_entries WHERE work_id = ANY($1::uuid[]) ORDER BY user_id, work_id FOR UPDATE
+SELECT user_id, work_id, added_at, seen_at, auto_download FROM library_entries WHERE work_id = ANY($1::uuid[]) ORDER BY user_id, work_id FOR UPDATE
 `
 
 func (q *Queries) LockJoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEntry, error) {
@@ -819,8 +879,32 @@ func (q *Queries) LockJoinEntries(ctx context.Context, ids []uuid.UUID) ([]Libra
 			&i.AddedAt,
 			&i.SeenAt,
 			&i.AutoDownload,
-			&i.UpdatesAfter,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockJoinHidden = `-- name: LockJoinHidden :many
+SELECT user_id, work_id, before FROM history_hidden WHERE work_id = ANY($1::uuid[]) ORDER BY user_id, work_id FOR UPDATE
+`
+
+// Hiding a series again waits, then fails on the foreign key and is retried.
+func (q *Queries) LockJoinHidden(ctx context.Context, ids []uuid.UUID) ([]HistoryHidden, error) {
+	rows, err := q.db.Query(ctx, lockJoinHidden, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []HistoryHidden{}
+	for rows.Next() {
+		var i HistoryHidden
+		if err := rows.Scan(&i.UserID, &i.WorkID, &i.Before); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1128,10 +1212,10 @@ func (q *Queries) MoveSeries(ctx context.Context, arg MoveSeriesParams) error {
 }
 
 const putJoinedEntry = `-- name: PutJoinedEntry :exec
-INSERT INTO library_entries (user_id, work_id, added_at, seen_at, auto_download, updates_after)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO library_entries (user_id, work_id, added_at, seen_at, auto_download)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (user_id, work_id) DO UPDATE SET added_at = EXCLUDED.added_at, seen_at = EXCLUDED.seen_at,
-    auto_download = EXCLUDED.auto_download, updates_after = EXCLUDED.updates_after
+    auto_download = EXCLUDED.auto_download
 `
 
 type PutJoinedEntryParams struct {
@@ -1140,7 +1224,6 @@ type PutJoinedEntryParams struct {
 	AddedAt      time.Time
 	SeenAt       time.Time
 	AutoDownload bool
-	UpdatesAfter *time.Time
 }
 
 func (q *Queries) PutJoinedEntry(ctx context.Context, arg PutJoinedEntryParams) error {
@@ -1150,7 +1233,6 @@ func (q *Queries) PutJoinedEntry(ctx context.Context, arg PutJoinedEntryParams) 
 		arg.AddedAt,
 		arg.SeenAt,
 		arg.AutoDownload,
-		arg.UpdatesAfter,
 	)
 	return err
 }
@@ -1210,6 +1292,9 @@ SELECT $1::uuid, x.user_id, x.table_name, x.side, x.data FROM (
     UNION ALL
     SELECT h.user_id, 'history_hidden', CASE WHEN h.work_id = $2 THEN 'kept' ELSE 'joined' END, to_jsonb(h)
     FROM history_hidden h WHERE h.work_id = ANY(ARRAY[$2::uuid, $3::uuid])
+    UNION ALL
+    SELECT k.user_id, 'join_known_chapters', CASE WHEN ch.work_id = $2 THEN 'kept' ELSE 'joined' END, to_jsonb(k)
+    FROM join_known_chapters k JOIN chapters ch ON ch.id = k.chapter_id WHERE ch.work_id = ANY(ARRAY[$2::uuid, $3::uuid])
     UNION ALL
     SELECT c.user_id, 'continue_points', CASE WHEN c.work_id = $2 THEN 'kept' ELSE 'joined' END, to_jsonb(c)
     FROM continue_points c WHERE c.work_id = ANY(ARRAY[$2::uuid, $3::uuid])

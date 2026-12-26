@@ -55,6 +55,11 @@ VALUES (@work_id, @number, @extra_key, @volume, @title, @preferred_variant_id, @
         CASE WHEN @announce::boolean THEN now() END)
 RETURNING *;
 
+-- name: BackdateChapter :exec
+-- Makes a chapter one that every follower has seen.
+UPDATE chapters SET created_at = LEAST(created_at, (SELECT min(seen_at) FROM library_entries WHERE library_entries.work_id = chapters.work_id))
+WHERE chapters.id = $1;
+
 -- name: UpdateChapter :exec
 UPDATE chapters SET volume = @volume, title = @title, preferred_variant_id = @preferred_variant_id,
     reason = @reason, available = @available, updated_at = now()
@@ -138,7 +143,14 @@ SELECT library_entries.work_id, count(chapters.id) AS new
 FROM library_entries JOIN chapters ON chapters.work_id = library_entries.work_id
 WHERE library_entries.user_id = @user_id AND library_entries.work_id = ANY(@work_ids::uuid[])
   AND chapters.available AND chapters.created_at > library_entries.seen_at
+  AND NOT EXISTS (SELECT 1 FROM join_known_chapters k
+                  WHERE k.user_id = @user_id AND k.chapter_id = chapters.id AND k.not_new)
 GROUP BY library_entries.work_id;
+
+-- name: KnownChapters :many
+-- The chapters of a work a join marked as no "new" ones for a user.
+SELECT k.chapter_id FROM join_known_chapters k JOIN chapters c ON c.id = k.chapter_id
+WHERE k.user_id = @user_id AND c.work_id = @work_id AND k.not_new;
 
 -- name: MarkLibrarySeen :execrows
 UPDATE library_entries SET seen_at = now() WHERE user_id = @user_id AND work_id = @work_id;

@@ -83,6 +83,21 @@ SELECT * FROM progress WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, chapt
 -- name: LockJoinBookmarks :many
 SELECT * FROM bookmarks WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, chapter_id FOR UPDATE;
 
+-- name: LockJoinHidden :many
+-- Hiding a series again waits, then fails on the foreign key and is retried.
+SELECT * FROM history_hidden WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, work_id FOR UPDATE;
+
+-- name: JoinKnownChapters :many
+-- What earlier joins marked as no news on these works.
+SELECT k.* FROM join_known_chapters k JOIN chapters c ON c.id = k.chapter_id WHERE c.work_id = ANY(@ids::uuid[]);
+
+-- name: DropJoinKnownChapters :exec
+DELETE FROM join_known_chapters k USING chapters c WHERE c.id = k.chapter_id AND c.work_id = @work_id;
+
+-- name: AddJoinKnownChapters :exec
+INSERT INTO join_known_chapters (user_id, chapter_id, not_new, not_update)
+SELECT unnest(@user_ids::uuid[]), unnest(@chapter_ids::uuid[]), unnest(@not_new::boolean[]), unnest(@not_update::boolean[]);
+
 -- name: JoinEntries :many
 SELECT * FROM library_entries WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, work_id;
 
@@ -120,6 +135,9 @@ SELECT @join_id::uuid, x.user_id, x.table_name, x.side, x.data FROM (
     UNION ALL
     SELECT h.user_id, 'history_hidden', CASE WHEN h.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(h)
     FROM history_hidden h WHERE h.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
+    UNION ALL
+    SELECT k.user_id, 'join_known_chapters', CASE WHEN ch.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(k)
+    FROM join_known_chapters k JOIN chapters ch ON ch.id = k.chapter_id WHERE ch.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
     UNION ALL
     SELECT c.user_id, 'continue_points', CASE WHEN c.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(c)
     FROM continue_points c WHERE c.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
@@ -291,10 +309,10 @@ UPDATE progress SET work_id = @kept WHERE work_id = @joined;
 UPDATE bookmarks SET work_id = @kept WHERE work_id = @joined;
 
 -- name: PutJoinedEntry :exec
-INSERT INTO library_entries (user_id, work_id, added_at, seen_at, auto_download, updates_after)
-VALUES (@user_id, @work_id, @added_at, @seen_at, @auto_download, @updates_after)
+INSERT INTO library_entries (user_id, work_id, added_at, seen_at, auto_download)
+VALUES (@user_id, @work_id, @added_at, @seen_at, @auto_download)
 ON CONFLICT (user_id, work_id) DO UPDATE SET added_at = EXCLUDED.added_at, seen_at = EXCLUDED.seen_at,
-    auto_download = EXCLUDED.auto_download, updates_after = EXCLUDED.updates_after;
+    auto_download = EXCLUDED.auto_download;
 
 -- name: DropJoinedEntries :exec
 DELETE FROM library_entries WHERE work_id = @joined;

@@ -108,8 +108,43 @@ func (s *Service) PutSettings(ctx context.Context, userID uuid.UUID, scope strin
 	if len(raw) > MaxSettingsBytes {
 		return ErrTooLarge
 	}
-	_, err = s.st.PutReaderSettings(ctx, db.PutReaderSettingsParams{UserID: userID, Scope: scope, Settings: raw})
-	return err
+	return s.inScope(ctx, scope, func(q *db.Queries, scope string) error {
+		_, err := q.PutReaderSettings(ctx, db.PutReaderSettingsParams{UserID: userID, Scope: scope, Settings: raw})
+		return err
+	})
+}
+
+// inScope runs write on a level of settings. A work's level is named by its ID
+// without a foreign key, so writing it under the ID of a work that is being
+// joined into another would succeed and never be read: the work is held still
+// meanwhile, and when it was joined, write gets the level of the one it is
+// part of now.
+func (s *Service) inScope(ctx context.Context, scope string, write func(q *db.Queries, scope string) error) error {
+	return s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		id, ok := strings.CutPrefix(scope, "work:")
+		workID, err := uuid.Parse(id)
+		if !ok || err != nil {
+			return write(q, scope)
+		}
+		for {
+			_, err := q.ShareWork(ctx, workID)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			into, err := q.ResolveWork(ctx, workID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return write(q, scope) // never was a work, or was deleted
+			}
+			if err != nil {
+				return err
+			}
+			workID, scope = into, "work:"+into.String()
+		}
+		return write(q, scope)
+	})
 }
 
 // DeleteSettings removes one level (back to the less specific ones).
@@ -117,7 +152,11 @@ func (s *Service) DeleteSettings(ctx context.Context, userID uuid.UUID, scope st
 	if err := ValidScope(scope); err != nil {
 		return err
 	}
-	n, err := s.st.DeleteReaderSettings(ctx, db.DeleteReaderSettingsParams{UserID: userID, Scope: scope})
+	var n int64
+	err := s.inScope(ctx, scope, func(q *db.Queries, scope string) (err error) {
+		n, err = q.DeleteReaderSettings(ctx, db.DeleteReaderSettingsParams{UserID: userID, Scope: scope})
+		return err
+	})
 	if err != nil {
 		return err
 	}

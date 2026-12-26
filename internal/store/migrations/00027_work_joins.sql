@@ -2,9 +2,9 @@
 -- Joining two works that became one (docs/joining.md). This only adds: no
 -- existing row changes its meaning.
 --
--- Locks: ACCESS EXCLUSIVE on library_entries and chapter_files, SHARE on
--- import_items, until the migration commits. The columns are added without
--- rewriting the tables; what takes time is the index on import_items.
+-- Locks: ACCESS EXCLUSIVE on chapter_files, SHARE on import_items, chapters,
+-- progress and bookmarks, until the migration commits. The column is added
+-- without rewriting the table; what takes time is building the indexes.
 
 -- What was found to be one, what an admin decided and what was joined. The
 -- work IDs have no foreign key: the joined work is deleted, and its row here
@@ -83,9 +83,17 @@ CREATE TABLE continue_points (
 CREATE INDEX continue_points_work_idx ON continue_points (work_id);
 CREATE INDEX continue_points_chapter_idx ON continue_points (chapter_id);
 
--- The updates feed leaves out what appeared up to then: chapters a join
--- brought that the user's own work had not announced to them.
-ALTER TABLE library_entries ADD COLUMN updates_after timestamptz;
+-- Chapters that are no news to a follower, whatever their dates say: a join
+-- brought them, and the user's own work had not announced them. not_new: no
+-- "new" badge; not_update: not in the updates feed.
+CREATE TABLE join_known_chapters (
+    user_id    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    chapter_id uuid NOT NULL REFERENCES chapters (id) ON DELETE CASCADE,
+    not_new    boolean NOT NULL,
+    not_update boolean NOT NULL,
+    PRIMARY KEY (user_id, chapter_id)
+);
+CREATE INDEX join_known_chapters_chapter_idx ON join_known_chapters (chapter_id);
 
 -- A chapter downloaded on both sides of a join keeps both files: one is
 -- read, the other is a spare, so its name stays taken and it still moves
@@ -128,7 +136,7 @@ DROP INDEX chapter_files_chapter_idx;
 DROP INDEX chapter_files_chapter_key;
 ALTER TABLE chapter_files ADD CONSTRAINT chapter_files_chapter_id_key UNIQUE (chapter_id);
 ALTER TABLE chapter_files DROP COLUMN spare;
-ALTER TABLE library_entries DROP COLUMN updates_after;
+DROP TABLE join_known_chapters;
 DROP TABLE continue_points;
 DROP TABLE copy_aliases;
 DROP TABLE chapter_aliases;

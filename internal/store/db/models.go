@@ -173,13 +173,19 @@ type JobRun struct {
 	FinishedAt  *time.Time
 }
 
+type JoinKnownChapter struct {
+	UserID    uuid.UUID
+	ChapterID uuid.UUID
+	NotNew    bool
+	NotUpdate bool
+}
+
 type LibraryEntry struct {
 	UserID       uuid.UUID
 	WorkID       uuid.UUID
 	AddedAt      time.Time
 	SeenAt       time.Time
 	AutoDownload bool
-	UpdatesAfter *time.Time
 }
 
 type LibraryView struct {

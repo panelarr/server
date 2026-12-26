@@ -4,11 +4,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/panelarr/server/internal/api/apigen"
 )
@@ -19,8 +21,9 @@ import (
 // That costs a request nothing as long as it succeeds: an old ID names nothing
 // any more, so its request fails, and only then is it looked up and tried
 // again with the new one. The same covers a join that commits while a request
-// runs. Requests that answer with nothing instead of failing are looked up
-// first.
+// runs, which may find a chapter on another work than it read a moment before
+// (see movedUnder). Requests that answer with nothing instead of failing are
+// looked up first.
 var lookUpFirst = map[string]bool{
 	"GetMyHistory": true, "GetReaderSettings": true, "PutReaderSettings": true, "DeleteReaderSettings": true,
 }
@@ -40,11 +43,41 @@ func (s *Server) followJoins(next apigen.StrictHandlerFunc, operation string) ap
 			return res, err
 		}
 		now, changed, lerr := s.currentIDs(ctx, request)
-		if lerr != nil || !changed {
+		if lerr != nil || !changed && (!namesWorkOrChapter(request) || !movedUnder(err)) {
 			return res, err
 		}
 		return next(ctx, w, r, now)
 	}
+}
+
+// movedUnder reports whether err may come from a join that committed between
+// two statements of a request. A chapter that only the joined work had moves
+// and keeps its ID, so nothing is looked up for it: what is asked of the work
+// it was read with is not found (also by a write that holds its work first),
+// and what is written under that work fails on the foreign key. Such a request
+// wrote nothing, so it can simply run again.
+func movedUnder(err error) bool {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return pg.Code == foreignKeyViolation
+	}
+	var p *Problem
+	return errors.As(err, &p) && p.Status == http.StatusNotFound
+}
+
+const foreignKeyViolation = "23503"
+
+func namesWorkOrChapter(request any) bool {
+	v := reflect.ValueOf(request)
+	if v.Kind() != reflect.Struct {
+		return false
+	}
+	// A copy, as collecting the IDs replaces pointers in what it looks at.
+	out := reflect.New(v.Type()).Elem()
+	out.Set(v)
+	var f idFields
+	f.collect(out)
+	return len(f.works)+len(f.chapters) > 0
 }
 
 const workScope = "work:"

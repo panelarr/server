@@ -3,7 +3,7 @@
 -- added each, newest first, with the user's progress and the chapter's
 -- download.
 SELECT sqlc.embed(chapters), works.title AS work_title, works.cover_url AS work_cover_url,
-       (chapters.appeared_at > library_entries.seen_at)::boolean AS new,
+       (chapters.appeared_at > library_entries.seen_at AND NOT coalesce(known.not_new, false))::boolean AS new,
        progress.page AS progress_page, progress.pages AS progress_pages,
        coalesce(progress.completed, false)::boolean AS completed,
        (chapter_files.id IS NOT NULL)::boolean AS downloaded,
@@ -11,11 +11,12 @@ SELECT sqlc.embed(chapters), works.title AS work_title, works.cover_url AS work_
 FROM chapters
 JOIN library_entries ON library_entries.work_id = chapters.work_id AND library_entries.user_id = @user_id
 JOIN works ON works.id = chapters.work_id
+LEFT JOIN join_known_chapters AS known ON known.user_id = @user_id AND known.chapter_id = chapters.id
 LEFT JOIN progress ON progress.user_id = @user_id AND progress.chapter_id = chapters.id
 LEFT JOIN chapter_files ON chapter_files.chapter_id = chapters.id AND NOT chapter_files.spare
 LEFT JOIN tasks AS downloads ON downloads.dedupe_key = 'download:' || chapters.id::text AND downloads.state IN ('queued', 'running')
 WHERE chapters.work_id = ANY(@work_ids::uuid[]) AND chapters.available
-  AND chapters.appeared_at > GREATEST(library_entries.added_at, library_entries.updates_after)
+  AND chapters.appeared_at > library_entries.added_at AND NOT coalesce(known.not_update, false)
   AND (sqlc.narg(before)::timestamptz IS NULL
        OR (chapters.appeared_at, chapters.id) < (sqlc.narg(before)::timestamptz, sqlc.narg(before_id)::uuid))
 ORDER BY chapters.appeared_at DESC, chapters.id DESC

@@ -38,7 +38,7 @@ func TestEveryReferenceIsHandled(t *testing.T) {
 		"chapters.pinned_variant_id > source_chapters", "chapters.preferred_variant_id > source_chapters", "chapters.work_id > works",
 		"continue_points.chapter_id > chapters", "continue_points.work_id > works",
 		"copy_aliases.copy_id > source_chapters",
-		"history_hidden.work_id > works", "import_items.work_id > works", "library_entries.work_id > works",
+		"history_hidden.work_id > works", "import_items.work_id > works", "join_known_chapters.chapter_id > chapters", "library_entries.work_id > works",
 		"progress.chapter_id > chapters", "progress.work_id > works",
 		"source_chapters.chapter_id > chapters", "source_chapters.source_series_id > source_series",
 		"source_series.work_id > works", "work_aliases.work_id > works", "work_source_matches.work_id > works",
@@ -182,7 +182,7 @@ func TestLibraryRules(t *testing.T) {
 	}
 	d := func(col string) string { return `to_char(` + col + ` AT TIME ZONE 'UTC', 'DD')` }
 	f.want("entries", list(`SELECT username || ' ' || `+d("added_at")+` || ' ' || `+d("seen_at")+` || ' ' || auto_download FROM library_entries JOIN users ON users.id = user_id`),
-		"alice 03 10 true, robert 04 04 false")
+		"alice 03 07 true, robert 04 04 false")
 	f.want("hidden", list(`SELECT username || ' ' || `+d("before")+` FROM history_hidden JOIN users ON users.id = user_id`), "alice 08, robert 02")
 	f.want("bookmarks", list(`SELECT username || ' ' || number || ' ' || `+d("b.created_at")+` FROM bookmarks b JOIN users ON users.id = user_id JOIN chapters c ON c.id = chapter_id AND c.work_id = b.work_id`),
 		"alice 1 02, alice 2 03, robert 2 09, robert 3 09")
@@ -213,8 +213,24 @@ func TestNothingIsNews(t *testing.T) {
 	f.follow(f.B, f.J, day(1), day(10))
 	f.exec(`UPDATE library_entries SET auto_download = true`)
 	news := func(u, w uuid.UUID) string {
-		return one[string](f, `SELECT coalesce(string_agg(c.number::text, ',' ORDER BY c.number), '') FROM chapters c JOIN library_entries l ON l.work_id = c.work_id
-			WHERE l.user_id = $1 AND l.work_id = $2 AND c.created_at > l.seen_at`, u, w)
+		counts, err := f.st.NewChaptersForUser(context.Background(), db.NewChaptersForUserParams{UserID: u, WorkIds: []uuid.UUID{w}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := f.chs.List(context.Background(), w, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range list {
+			if c.New {
+				out = append(out, fmt.Sprint(*c.Number))
+			}
+		}
+		if len(counts) > 0 && int(counts[0].New) != len(out) || len(counts) == 0 && len(out) > 0 {
+			t.Errorf("%v counted, %v marked", counts, out)
+		}
+		return strings.Join(out, ",")
 	}
 	feed := func(u, w uuid.UUID) string {
 		rows, err := f.st.Updates(context.Background(), db.UpdatesParams{UserID: u, WorkIds: []uuid.UUID{w}, Lim: 50})
@@ -242,6 +258,54 @@ func TestNothingIsNews(t *testing.T) {
 	}
 	if f.downloads != 0 {
 		t.Errorf("the join asked for %d downloads", f.downloads)
+	}
+}
+
+// TestNewsStays: what a follower had as new, or in their feed, stays so when
+// the other work has newer chapters they never had; a chapter the rebuild
+// after the join makes is no news either.
+func TestNewsStays(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.series(f.K, "s1", "k", "attached", "auto", 1, 2, 5)
+	js := f.series(f.J, "s2", "j", "attached", "auto", 1, 2, 3)
+	f.exec(`UPDATE chapters SET created_at = $1`, day(0))
+	for _, c := range []struct {
+		id  uuid.UUID
+		day int
+	}{{f.chapter(f.K, 5), 8}, {f.chapter(f.J, 3), 30}} {
+		f.exec(`UPDATE chapters SET created_at = $2, appeared_at = $2 WHERE id = $1`, c.id, day(c.day))
+	}
+	// A copy no chapter was made of yet.
+	f.exec(`INSERT INTO source_chapters (source_series_id, key, name, number, position) VALUES ($1, '4', 'Chapter 4', 4, 3)`, js)
+	f.follow(f.A, f.K, day(1), day(5))
+	f.join(false)
+
+	list, err := f.chs.List(context.Background(), f.K, f.A)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var badges []string
+	for _, c := range list {
+		if c.New {
+			badges = append(badges, fmt.Sprint(*c.Number))
+		}
+	}
+	f.want("badges", strings.Join(badges, ","), "5")
+	f.want("counted", one[string](f, `SELECT count(*)::text FROM chapters c JOIN library_entries l ON l.work_id = c.work_id
+		WHERE l.user_id = $1 AND c.created_at > l.seen_at AND NOT EXISTS (SELECT 1 FROM join_known_chapters k
+		WHERE k.user_id = l.user_id AND k.chapter_id = c.id AND k.not_new)`, f.A), "1")
+	rows, err := f.st.Updates(context.Background(), db.UpdatesParams{UserID: f.A, WorkIds: []uuid.UUID{f.K}, Lim: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var feed []string
+	for _, r := range rows {
+		feed = append(feed, fmt.Sprintf("%v new=%v", *r.Chapter.Number, r.New))
+	}
+	f.want("feed", strings.Join(feed, ","), "5 new=true")
+	if n := one[int](f, `SELECT count(*) FROM chapters WHERE work_id = $1`, f.K); n != 5 {
+		t.Errorf("%d chapters", n)
 	}
 }
 
@@ -570,7 +634,7 @@ func TestInterrupted(t *testing.T) {
 	}
 	// The record has every kind of row the joined work had, and goes with
 	// its user.
-	f.want("recorded", one[string](f, `SELECT string_agg(DISTINCT table_name, ' ' ORDER BY table_name) FROM work_join_rows WHERE side = 'joined'`),
+	f.want("recorded", one[string](f, `SELECT string_agg(DISTINCT table_name COLLATE "C", ' ' ORDER BY table_name COLLATE "C") FROM work_join_rows WHERE side = 'joined'`),
 		"bookmarks chapter_files chapters chapters_moved continue_points history_hidden import_items library_entries progress reader_settings source_chapters source_series work_source_matches works")
 	f.exec(`DELETE FROM users WHERE id = $1`, f.B)
 	if n := one[int](f, `SELECT count(*) FROM work_join_rows WHERE data::text LIKE '%' || $1::uuid || '%'`, f.B); n != 0 {

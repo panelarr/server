@@ -29,6 +29,7 @@ type plan struct {
 	chapters     []db.Chapter
 	progress     []db.Progress
 	points       []db.ContinuePoint
+	known        []db.JoinKnownChapter
 	tasks        []db.Task
 
 	// The joined work's chapters that become one of the kept work's, and
@@ -152,6 +153,12 @@ func load(ctx context.Context, q *db.Queries, pair db.WorkJoin, lock bool) (*pla
 	if _, err := q.LockJoinBookmarks(ctx, ids); err != nil {
 		return nil, err
 	}
+	if _, err := q.LockJoinHidden(ctx, ids); err != nil {
+		return nil, err
+	}
+	if p.known, err = q.JoinKnownChapters(ctx, ids); err != nil {
+		return nil, err
+	}
 	p.points, err = q.JoinContinuePoints(ctx, ids)
 	return p, err
 }
@@ -237,7 +244,7 @@ func (p *plan) join(ctx context.Context, q *db.Queries) error {
 		return err
 	}
 	p.pairChapters(copies)
-	entries := p.combinedEntries()
+	entries, known := p.combinedEntries()
 	steps := []struct {
 		name string
 		run  func(context.Context, *db.Queries) error
@@ -245,7 +252,7 @@ func (p *plan) join(ctx context.Context, q *db.Queries) error {
 		{"record", p.record},
 		{"series", p.joinSeries},
 		{"chapters", p.joinChapters},
-		{"library", func(ctx context.Context, q *db.Queries) error { return p.joinLibrary(ctx, q, entries) }},
+		{"library", func(ctx context.Context, q *db.Queries) error { return p.joinLibrary(ctx, q, entries, known) }},
 		{"settings", p.joinSettings},
 		{"tasks", p.joinTasks},
 		{"continue", p.keepContinue},
@@ -534,20 +541,30 @@ func (p *plan) joinChapters(ctx context.Context, q *db.Queries) error {
 
 // side is a chapter as one of the works has it.
 type side struct {
-	work      uuid.UUID
+	id, work  uuid.UUID
 	created   time.Time
 	appeared  *time.Time
 	available bool
 }
 
-// combinedEntries works out every follower's entry. A chapter one side had is
-// neither "new" nor an update to somebody for whom it wasn't before: their
-// "last looked" and the start of their updates move past it.
-func (p *plan) combinedEntries() []db.PutJoinedEntryParams {
+// combinedEntries works out every follower's entry, and the chapters that are
+// no news to them. Somebody who followed both may have looked at one after the
+// other; the earlier "last looked" counts, and whatever was seen since is
+// marked, so that what was still new or an update stays one.
+func (p *plan) combinedEntries() ([]db.PutJoinedEntryParams, db.AddJoinKnownChaptersParams) {
 	merged := map[uuid.UUID][]side{}
+	var chapterIDs []uuid.UUID // of merged, in a fixed order
 	for _, c := range p.chapters {
 		id := p.chapterMap.of(c.ID)
-		merged[id] = append(merged[id], side{work: c.WorkID, created: c.CreatedAt, appeared: c.AppearedAt, available: c.Available})
+		if merged[id] == nil {
+			chapterIDs = append(chapterIDs, id)
+		}
+		merged[id] = append(merged[id], side{id: c.ID, work: c.WorkID, created: c.CreatedAt, appeared: c.AppearedAt, available: c.Available})
+	}
+	type mark struct{ user, chapter uuid.UUID }
+	old := map[mark]db.JoinKnownChapter{}
+	for _, k := range p.known {
+		old[mark{k.UserID, k.ChapterID}] = k
 	}
 	mine := map[uuid.UUID]map[uuid.UUID]db.LibraryEntry{}
 	var order []uuid.UUID
@@ -559,25 +576,26 @@ func (p *plan) combinedEntries() []db.PutJoinedEntryParams {
 		mine[e.UserID][e.WorkID] = e
 	}
 	out := make([]db.PutJoinedEntryParams, 0, len(order))
+	known := db.AddJoinKnownChaptersParams{UserIds: []uuid.UUID{}, ChapterIds: []uuid.UUID{}, NotNew: []bool{}, NotUpdate: []bool{}}
 	for _, user := range order {
 		var e *db.PutJoinedEntryParams
-		for _, old := range mine[user] {
+		for _, entry := range mine[user] {
 			if e == nil {
-				e = &db.PutJoinedEntryParams{UserID: user, WorkID: p.kept.ID, AddedAt: old.AddedAt, SeenAt: old.SeenAt, AutoDownload: old.AutoDownload}
+				e = &db.PutJoinedEntryParams{UserID: user, WorkID: p.kept.ID, AddedAt: entry.AddedAt, SeenAt: entry.SeenAt, AutoDownload: entry.AutoDownload}
 				continue
 			}
-			if old.AddedAt.Before(e.AddedAt) {
-				e.AddedAt = old.AddedAt
+			if entry.AddedAt.Before(e.AddedAt) {
+				e.AddedAt = entry.AddedAt
 			}
-			if old.SeenAt.After(e.SeenAt) {
-				e.SeenAt = old.SeenAt
+			if entry.SeenAt.Before(e.SeenAt) {
+				e.SeenAt = entry.SeenAt
 			}
-			e.AutoDownload = e.AutoDownload || old.AutoDownload
+			e.AutoDownload = e.AutoDownload || entry.AutoDownload
 		}
-		seen := e.SeenAt
-		for _, sides := range merged {
-			created, appeared, available := sides[0].created, sides[0].appeared, false
-			wasNew, wasUpdate := false, false
+		for _, id := range chapterIDs {
+			sides := merged[id]
+			created, appeared := sides[0].created, sides[0].appeared
+			var followed, listed []side
 			for _, c := range sides {
 				if c.created.Before(created) {
 					created = c.created
@@ -585,35 +603,52 @@ func (p *plan) combinedEntries() []db.PutJoinedEntryParams {
 				if appeared == nil || (c.appeared != nil && c.appeared.Before(*appeared)) {
 					appeared = c.appeared
 				}
-				available = available || c.available
-				old, follows := mine[user][c.work]
-				if !follows || !c.available {
-					continue
+				if _, ok := mine[user][c.work]; ok {
+					followed = append(followed, c)
+					if c.available {
+						listed = append(listed, c)
+					}
 				}
-				wasNew = wasNew || c.created.After(old.SeenAt)
-				wasUpdate = wasUpdate || c.appeared != nil && c.appeared.After(old.AddedAt) &&
-					(old.UpdatesAfter == nil || c.appeared.After(*old.UpdatesAfter))
 			}
-			if !wasNew && created.After(seen) {
-				seen = created
+			// What the user could see counts, where there is any.
+			if len(listed) > 0 {
+				followed = listed
 			}
-			if !wasUpdate && appeared != nil && appeared.After(e.AddedAt) && (e.UpdatesAfter == nil || appeared.After(*e.UpdatesAfter)) {
-				e.UpdatesAfter = appeared
+			// New only when it was new on every side they had it; an update
+			// when it was one on any, as it is in their feed then.
+			isNew, isUpdate := len(followed) > 0, false
+			for _, c := range followed {
+				entry, was := mine[user][c.work], old[mark{user, c.id}]
+				isNew = isNew && c.created.After(entry.SeenAt) && !was.NotNew
+				isUpdate = isUpdate || c.appeared != nil && c.appeared.After(entry.AddedAt) && !was.NotUpdate
+			}
+			after := func(at time.Time) bool { return created.After(at) || appeared != nil && appeared.After(at) }
+			notNew := !isNew && after(e.SeenAt)
+			notUpdate := !isUpdate && appeared != nil && appeared.After(e.AddedAt)
+			if notNew || notUpdate {
+				known.UserIds, known.ChapterIds = append(known.UserIds, user), append(known.ChapterIds, id)
+				known.NotNew, known.NotUpdate = append(known.NotNew, notNew), append(known.NotUpdate, notUpdate)
 			}
 		}
-		e.SeenAt = seen
 		out = append(out, *e)
 	}
-	return out
+	return out, known
 }
 
-func (p *plan) joinLibrary(ctx context.Context, q *db.Queries, entries []db.PutJoinedEntryParams) error {
+func (p *plan) joinLibrary(ctx context.Context, q *db.Queries, entries []db.PutJoinedEntryParams, known db.AddJoinKnownChaptersParams) error {
 	for _, e := range entries {
 		if err := q.PutJoinedEntry(ctx, e); err != nil {
 			return err
 		}
 	}
 	if err := q.DropJoinedEntries(ctx, p.joined.ID); err != nil {
+		return err
+	}
+	// The chapters are all the kept work's by now.
+	if err := q.DropJoinKnownChapters(ctx, p.kept.ID); err != nil {
+		return err
+	}
+	if err := q.AddJoinKnownChapters(ctx, known); err != nil {
 		return err
 	}
 	if err := q.CombineHidden(ctx, db.CombineHiddenParams{Kept: p.kept.ID, Joined: p.joined.ID}); err != nil {

@@ -72,6 +72,17 @@ func (q *Queries) AttachedSeriesOfFollowedWorks(ctx context.Context) ([]SourceSe
 	return items, nil
 }
 
+const backdateChapter = `-- name: BackdateChapter :exec
+UPDATE chapters SET created_at = LEAST(created_at, (SELECT min(seen_at) FROM library_entries WHERE library_entries.work_id = chapters.work_id))
+WHERE chapters.id = $1
+`
+
+// Makes a chapter one that every follower has seen.
+func (q *Queries) BackdateChapter(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, backdateChapter, id)
+	return err
+}
+
 const chapterVariants = `-- name: ChapterVariants :many
 SELECT source_chapters.id, source_chapters.source_series_id, source_chapters.key, source_chapters.name, source_chapters.number, source_chapters.volume, source_chapters.scanlator, source_chapters.lang, source_chapters.url, source_chapters.uploaded_at, source_chapters.position, source_chapters.present, source_chapters.chapter_id, source_chapters.first_seen_at, source_chapters.last_seen_at, source_chapters.announce, source_series.source_id, source_series.priority AS series_priority,
        sources.health AS source_health, sources.name AS source_name, sources.lang AS source_lang,
@@ -351,6 +362,37 @@ func (q *Queries) InsertChapter(ctx context.Context, arg InsertChapterParams) (C
 	return i, err
 }
 
+const knownChapters = `-- name: KnownChapters :many
+SELECT k.chapter_id FROM join_known_chapters k JOIN chapters c ON c.id = k.chapter_id
+WHERE k.user_id = $1 AND c.work_id = $2 AND k.not_new
+`
+
+type KnownChaptersParams struct {
+	UserID uuid.UUID
+	WorkID uuid.UUID
+}
+
+// The chapters of a work a join marked as no "new" ones for a user.
+func (q *Queries) KnownChapters(ctx context.Context, arg KnownChaptersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, knownChapters, arg.UserID, arg.WorkID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var chapter_id uuid.UUID
+		if err := rows.Scan(&chapter_id); err != nil {
+			return nil, err
+		}
+		items = append(items, chapter_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChapters = `-- name: ListChapters :many
 SELECT id, work_id, number, extra_key, volume, title, preferred_variant_id, pinned_variant_id, reason, available, created_at, updated_at, appeared_at FROM chapters WHERE work_id = $1
 `
@@ -515,6 +557,8 @@ SELECT library_entries.work_id, count(chapters.id) AS new
 FROM library_entries JOIN chapters ON chapters.work_id = library_entries.work_id
 WHERE library_entries.user_id = $1 AND library_entries.work_id = ANY($2::uuid[])
   AND chapters.available AND chapters.created_at > library_entries.seen_at
+  AND NOT EXISTS (SELECT 1 FROM join_known_chapters k
+                  WHERE k.user_id = $1 AND k.chapter_id = chapters.id AND k.not_new)
 GROUP BY library_entries.work_id
 `
 

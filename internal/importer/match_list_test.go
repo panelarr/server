@@ -78,6 +78,8 @@ func listCatalogue(t *testing.T) *metatest.Fake {
 		adult(entry("adult", "Velvet Room", "G. Red", manga, 2015, "anilist:8")),
 		entry("open1", "Quiet Street", "H. Clear", manga, 2016),
 		adult(entry("open2", "Quiet Street", "I. Dark", manga, 2016)),
+		entry("undated", "Paper Lantern", "J. Wick", manga, 0, "anilist:20"),
+		entry("whistle2", "Copper Bell", "", manga, 2018, "anilist:21"),
 		entry("bare", "Tin Whistle", "", manga, 2018),
 		removed,
 	} {
@@ -193,7 +195,17 @@ func TestMatchList(t *testing.T) {
 		{"two duplicates by ID", ListItem{Title: "Twin Moons", ExternalIDs: ids("anilist:5", "mal:15")}, OutcomeNeedsChoice, "", "twinA twinB", whyIDsDisagree},
 		{"one ID right, one unknown and not the entry's", ListItem{Title: "Night Garden", ExternalIDs: ids("anilist:1", "mal:999")}, OutcomeNeedsChoice, "", "night night2", whyIDOther},
 		{"ID of the novel for a comic", ListItem{Title: "Paper Crown", Type: typ("manga"), ExternalIDs: ids("anilist:3")}, OutcomeNeedsChoice, "", "novel", whyKind},
-		{"authors and year differ", ListItem{Title: "Monsoon", Authors: []string{"E. One"}, Year: year(1994), ExternalIDs: ids("anilist:7")}, OutcomeNeedsChoice, "", "same2 same1", whyIDPeople},
+		{"authors and year differ", ListItem{Title: "Monsoon", Authors: []string{"E. One"}, Year: year(1994), ExternalIDs: ids("anilist:7")}, OutcomeNeedsChoice, "", "same2 same1", whyIDBoth},
+		{"author differs", ListItem{Title: "Monsoon", Authors: []string{"E. One"}, ExternalIDs: ids("anilist:7")}, OutcomeNeedsChoice, "", "same2 same1", whyIDPeople},
+		{"year differs", ListItem{Title: "Monsoon", Year: year(1994), Type: typ("manga"), ExternalIDs: ids("anilist:7")}, OutcomeNeedsChoice, "", "same2 same1", whyIDYear},
+		{"author differs, entry has no year", ListItem{Title: "Paper Lantern", Authors: []string{"Z. Else"}, Year: year(2000), ExternalIDs: ids("anilist:20")}, OutcomeNeedsChoice, "", "undated", whyIDPeople},
+		{"year differs, author shared", ListItem{Title: "River Song", Authors: []string{"C. Pen"}, Year: year(1990), ExternalIDs: ids("anilist:4")}, OutcomeReady, "river", "", ""},
+		{"year differs, entry has no author", ListItem{Title: "Copper Bell", Authors: []string{"Z. Else"}, Year: year(1990), ExternalIDs: ids("anilist:21")}, OutcomeNeedsChoice, "", "whistle2", whyIDYear},
+		{"a placeholder author is missing", ListItem{Title: "River Song", Authors: []string{"Unknown"}, ExternalIDs: ids("anilist:4")}, OutcomeReady, "river", "", ""},
+		// Without a type, never a novel.
+		{"ID of a novel, no type", ListItem{Title: "Paper Crown", ExternalIDs: ids("anilist:3")}, OutcomeNeedsChoice, "", "novel", whyNoType},
+		{"title and author of a novel, no type", ListItem{Title: "Paper Crown", Authors: []string{"B. Writer"}}, OutcomeNeedsChoice, "", "novel", whyNoType},
+		{"novel with its type", ListItem{Title: "Paper Crown", Type: typ("light_novel"), ExternalIDs: ids("anilist:3")}, OutcomeReady, "novel", "", ""},
 		// IDs that say nothing.
 		{"unknown ID, then title, year and type", ListItem{Title: "Tin Whistle", Year: year(2018), Type: typ("manga"), ExternalIDs: ids("anilist:999")}, OutcomeReady, "bare", "", ""},
 		{"unknown ID against the entry's own", ListItem{Title: "Night Garden", Authors: []string{"A. Author"}, ExternalIDs: ids("anilist:999")}, OutcomeNeedsChoice, "", "night night2", whyIDOther},
@@ -222,7 +234,7 @@ func TestMatchList(t *testing.T) {
 		// Above the user's limit.
 		{"above the limit by ID", ListItem{Title: "Velvet Room", ExternalIDs: ids("anilist:8")}, OutcomeNotAllowed, "", "", "content rating"},
 		{"above the limit by title", ListItem{Title: "Velvet Room", Authors: []string{"G. Red"}}, OutcomeNotAllowed, "", "", "content rating"},
-		{"above the limit, ID in doubt", ListItem{Title: "Something Else", ExternalIDs: ids("anilist:8")}, OutcomeNotFound, "", "", ""},
+		{"above the limit, ID in doubt", ListItem{Title: "Something Else", ExternalIDs: ids("anilist:8")}, OutcomeNotFound, "", "", whyIDUnknown},
 		{"a second one above the limit", ListItem{Title: "Quiet Street", Year: year(2016), Type: typ("manga")}, OutcomeNeedsChoice, "", "open1", ""},
 	}
 	items := make([]ListItem, len(cases))
@@ -336,6 +348,48 @@ func TestMatchListWhenTheServiceFails(t *testing.T) {
 	}
 	if c := clearByTitle(x, &ListDetails{Year: 2000, Type: "manga"}, listIDs{}); c != nil {
 		t.Fatal("took one of two")
+	}
+}
+
+// TestMatchListUnreadEntry: an entry whose details can't be read may be a
+// second one with the title, so nothing is decided.
+func TestMatchListUnreadEntry(t *testing.T) {
+	t.Parallel()
+	mf := listCatalogue(t)
+	// Only its details tell that "Twin-Moons" is one of its titles.
+	mf.AddEntry(titled(entry("twinC", "Twin Moons Gaiden", "D. Ink", manga, 2000), "Twin-Moons"))
+	mf.AddEntry(entry("lone", "Lone Pine", "K. Fir", manga, 2003))
+	mf.AddEntry(titled(entry("lone2", "Lone Pine Gaiden", "K. Fir", manga, 2003), "Lone-Pine"))
+	mf.FailEntry("lone2", connect.CodeInternal)
+	f := newListFixture(t, mf)
+	m := f.n.imp.newMatcher(viewerFor(t, f.st, f.user))
+	lm, err := m.matchList(context.Background(), "Lone Pine", &ListDetails{Authors: []string{"K. Fir"}}, true)
+	if err == nil {
+		t.Fatalf("matched %+v", lm)
+	}
+}
+
+// TestMatchListSiteOff: items left unclear because a site isn't asked any
+// more name it, from the lookup that gave up on it.
+func TestMatchListSiteOff(t *testing.T) {
+	t.Parallel()
+	f := newListFixture(t, listCatalogue(t))
+	f.meta.SetProviderDown("downsite", true)
+	var items []ListItem
+	for i := range maxLookupFailures + 1 {
+		items = append(items, ListItem{Title: "Nothing", ExternalIDs: ids(fmt.Sprintf("downsite:%d", i))})
+	}
+	id := f.draft(items...)
+	waitState(t, f.n.imp, f.user, id, is(StatePreview))
+	off := fmt.Sprintf(whySitesOff, "downsite")
+	for i, it := range f.items(id) {
+		want := off
+		if i < maxLookupFailures-1 {
+			want = whyIDUnchecked
+		}
+		if it.Message != want {
+			t.Errorf("item %d: %q, want %q", i, it.Message, want)
+		}
 	}
 }
 

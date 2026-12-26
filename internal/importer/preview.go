@@ -329,7 +329,13 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			hidden := slices.ContainsFunc(lm.about, func(e *metav1.Entry) bool {
 				return !m.v.AllowsRating(meta.RatingName(e.GetContentRating()))
 			})
-			if !chosen && !hidden {
+			// An ID of one says what an unknown ID says: silence would
+			// tell the two apart.
+			switch {
+			case chosen:
+			case hidden:
+				res.message = lm.plain
+			default:
 				res.message = lm.why
 			}
 		}

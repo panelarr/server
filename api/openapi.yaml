@@ -6264,10 +6264,10 @@ components:
           description: The year it started, 1800 to 2200, for matching.
         type:
           type: string
-          description: As the catalogue names it, e.g. manga, manhwa, manhua, webtoon, comic, light_novel; lower case letters and `_`, at most 40. Used for matching; a novel is never taken for a comic, nor the reverse.
+          description: As the catalogue names it, e.g. manga, manhwa, manhua, webtoon, comic, light_novel; lower case letters and `_`, at most 40. Used for matching; a novel is never taken for a comic, nor the reverse. Without it, a novel is never matched by itself, except by `entry_id`.
         external_ids:
           type: array
-          description: Its IDs at other sites, at most 20, for matching. An ID counts only when the title fits the entry it leads to. Give only IDs you looked up, not guesses.
+          description: Its IDs at other sites, at most 20, for matching. An ID counts only when the title fits the entry it leads to and nothing else about the item contradicts it. Give only IDs you looked up, not guesses.
           items:
             $ref: "#/components/schemas/ImportExternalId"
         entry_id:

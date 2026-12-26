@@ -520,7 +520,7 @@ as [described above](#the-preview-internalimporter); these rules are for lists o
 |---|---|
 | 1. The chosen `entry_id` | The entry exists and the user may see it. Nothing else is compared |
 | 2. `external_ids` | Every ID that leads somewhere leads to the same entry, that entry's title fits, and nothing [speaks against it](#what-speaks-against-an-entry) |
-| 3. Title and author | Exactly one entry has one of the item's titles and shares an author, as for backups, and nothing speaks against it |
+| 3. Title and author | Exactly one entry has one of the item's titles and shares an author, as for backups, and nothing speaks against it. The year isn't compared here |
 | 4. Title, year and type | Exactly one entry has one of the item's titles at all, its year is the same or one off, its type is the same, and nothing speaks against it |
 
 Without any of these, the item is `needs_choice` with up to five candidates, or `not_found` without one. Step 4 counts every
@@ -533,14 +533,14 @@ therefore needs a choice, with the ID's entry as the first candidate. In steps 3
 backups.
 
 **When an ID is trusted.** Never by itself: assistants mix up IDs, and an ID of an animated series often is a valid ID of some
-other manga. It needs a title that fits. The metadata service answers for an ID: it follows entries that were merged, and asks
+other manga. It needs a title that fits, and nothing else the item says about itself may contradict it. The metadata service answers for an ID: it follows entries that were merged, and asks
 a provider that can look up other sites' IDs when it doesn't know one.
 
 | The ID | What happens |
 |---|---|
 | Leads to an entry | See step 2 |
 | Is unknown to the catalogue | Counts neither for nor against: steps 3 and 4 go on. The message says so when they find nothing |
-| Can't be checked: the provider doesn't answer, or the item has more than five IDs to ask for | As unknown, but step 4 isn't enough then. The message says that matching again later may help |
+| Can't be checked: the provider doesn't answer, or the item has more than five IDs to ask for | As unknown, but step 4 isn't enough then. The message says that matching again later may help, and names a site the preview has [stopped asking](#what-a-preview-asks-of-the-metadata-service) |
 | Leads to an entry the catalogue has marked as removed | As unknown |
 
 #### What speaks against an entry
@@ -551,15 +551,25 @@ a provider that can look up other sites' IDs when it doesn't know one.
 | The ID's entry has a title that doesn't fit | 2 |
 | The entry has another ID at a site the item gives an ID for. This also catches a wrong ID that the catalogue doesn't know | 2, 3, 4 |
 | The item's `type` and the entry's are different kinds of work: a novel and a comic, for example. They often share the title and the author. *Manga* against *manhwa* or *webtoon* is no doubt here, as lists use these loosely, but isn't "the same type" in step 4 | 2, 3, 4 |
-| No author is shared **and** the years are more than one apart, where both are known. One alone is no doubt: names are romanized in several ways, and sites count years differently | 2 |
+| The item gives no `type` and the entry is a novel. Many titles exist as a novel and as a comic | 2, 3 |
+| No author is shared, and the years aren't known to be at most one apart | 2 |
+| The years are more than one apart, and no author is known to be shared | 2 |
 | No author is shared, where both are known | 4 |
+
+A fact counts only when both sides have it: a missing author, year or type contradicts nothing, and a placeholder
+author such as *Unknown* or *Various* is a missing one. In step 2 one contradiction is enough, unless the other fact
+confirms the entry: names are romanized in several ways, so another author passes when the year is at most one off;
+sites count years differently, so another year passes when an author is shared. An ID that leads to a comic is not
+asked about because a novel has the same name: the ID says which of the two is meant, and so many comics have such a
+novel that nearly every item without a type would need a choice.
 
 **What happens on each kind of doubt.** The item is `needs_choice`, its `message` names the doubt, and the candidates are the
 entries of the IDs first, then those found by title. Candidates say their year, their type and whether the work is in the
 user's library already.
 
 - **Above the user's content rating limit.** A clear work is `not_allowed`, as for backups. In a doubt, such an entry is left
-  out of the candidates and isn't mentioned; when no other is left, the item is `not_found`. It still counts as an entry with the
+  out of the candidates and isn't mentioned: the message is the one an unknown ID would get. When no other candidate is
+  left, the item is `not_found`. It still counts as an entry with the
   title: leaving it out would make the other one look like the only one.
 - **Duplicate entries.** Two identical entries make steps 3 and 4 unclear, so a catalogue with many duplicates means many
   needless choices: merge them first. An ID leads to one of the two, which is enough for step 2.
@@ -591,7 +601,8 @@ on a server. There is no pause between items: the next call waits for the last o
 
 So an item costs 16 calls at the very most, and one with a good ID costs one. An ID the catalogue doesn't know may cost the
 metadata service a request to a provider, at that provider's own rate limit: thousands of unknown IDs can take hours,
-one at a time. After three failures in a row for one site, the rest of that preview doesn't ask for its IDs any more.
+one at a time. After three failures in a row for one site, the rest of that preview doesn't ask for its IDs any more; the
+items this leaves unclear name the site, and matching them again asks it anew.
 
 **Measured** with the real metadata service and PostgreSQL on one busy 10-core machine, a made-up catalogue of 150,000 works
 with 600,000 titles, and somebody else searching four times a second all the while:

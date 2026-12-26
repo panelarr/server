@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,13 @@ func TestTasksAPI(t *testing.T) {
 // readEvents opens the event stream and returns the next n event types.
 func readEvents(t *testing.T, c *client, n int, trigger func()) []string {
 	t.Helper()
+	return readEventsUntil(t, c, func(types []string) bool { return len(types) >= n }, trigger)
+}
+
+// readEventsUntil reads event types until done says so, running trigger once
+// the stream is ready.
+func readEventsUntil(t *testing.T, c *client, done func([]string) bool, trigger func()) []string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.h.srv.URL+"/api/v1/events", nil)
@@ -193,7 +201,7 @@ func readEvents(t *testing.T, c *client, n int, trigger func()) []string {
 				triggered = true
 				go trigger()
 			}
-			if len(types) >= n {
+			if done(types) {
 				return types
 			}
 		}
@@ -218,10 +226,12 @@ func TestEventStream(t *testing.T) {
 
 	// Admins see job events; a user doesn't see others' tasks.
 	adminKey := h.keyClient(admin.newAPIKey("read"))
-	got = readEvents(t, adminKey, 2, func() {
+	// An admin sees every task, so late events of the one above may come
+	// before the job's.
+	got = readEventsUntil(t, adminKey, func(types []string) bool { return slices.Contains(types, "job.started") }, func() {
 		call[apigen.JobRunSummary](admin, http.MethodPost, "/api/v1/jobs/demo.job/run", nil, 202)
 	})
-	if len(got) < 2 || got[1] != "job.started" {
+	if !slices.Contains(got, "job.started") {
 		t.Fatalf("admin events %v", got)
 	}
 	sub := h.hub.Subscribe(eventsViewer(u.Id, false))

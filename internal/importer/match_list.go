@@ -5,6 +5,8 @@ package importer
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,10 +45,14 @@ const (
 	whyIDsDisagree = "its IDs lead to different works"
 	whyIDTitle     = "its ID leads to a work with another title"
 	whyIDOther     = "the work found has another ID at a site this item gives an ID for"
-	whyIDPeople    = "its ID leads to a work with the same title, but other authors and another year"
+	whyIDPeople    = "its ID leads to a work with the same title, but other authors"
+	whyIDYear      = "its ID leads to a work with the same title, but another year"
+	whyIDBoth      = "its ID leads to a work with the same title, but other authors and another year"
+	whyNoType      = "the work found is a novel, and the item gives no type"
 	whyKind        = "the work found is of another type, for example a novel instead of a comic"
 	whyIDUnknown   = "the catalogue doesn't know its IDs"
 	whyIDUnchecked = "not all of its IDs could be checked; matching again later may help"
+	whySitesOff    = "%s stopped answering, so not all of its IDs were looked up; matching again later may help"
 )
 
 // everyone sees the whole catalogue: entries above the user's limit are
@@ -67,6 +73,9 @@ type listMatch struct {
 	// entries that is about, if any.
 	why   string
 	about []*metav1.Entry
+	// plain is what there is to say about IDs that lead nowhere: said
+	// instead of why when that is about an entry the user may not see.
+	plain string
 }
 
 // matchList finds an item's entry by its IDs, then by title and author,
@@ -109,17 +118,11 @@ func (m *matcher) matchList(ctx context.Context, title string, d *ListDetails, c
 			}
 		}
 		if why == "" {
-			about = nil
-			switch {
-			case ids.unchecked:
-				why = whyIDUnchecked
-			case len(d.ExternalIDs) > 0:
-				why = whyIDUnknown
-			}
+			why, about = ids.note(d), nil
 		}
 	}
 
-	out := listMatch{why: why, about: about}
+	out := listMatch{why: why, about: about, plain: ids.note(d)}
 	have := map[string]bool{}
 	add := func(cs ...library.EntryCandidate) {
 		for _, c := range cs {
@@ -203,6 +206,21 @@ type listIDs struct {
 	leads map[ExternalID]string
 	// unchecked: some couldn't be asked for.
 	unchecked bool
+	// off are the sites the preview has given up asking.
+	off []string
+}
+
+// note says what kept an item's IDs from deciding.
+func (l listIDs) note(d *ListDetails) string {
+	switch {
+	case len(l.off) > 0:
+		return fmt.Sprintf(whySitesOff, strings.Join(l.off, ", "))
+	case l.unchecked:
+		return whyIDUnchecked
+	case len(d.ExternalIDs) > 0:
+		return whyIDUnknown
+	}
+	return ""
 }
 
 // lookUpIDs asks the metadata service where an item's IDs lead. An ID an
@@ -223,7 +241,11 @@ next:
 				continue next
 			}
 		}
-		if asked >= maxIDLookups || m.failures[x.Provider] >= maxLookupFailures {
+		if m.failures[x.Provider] >= maxLookupFailures {
+			out.giveUp(x.Provider)
+			continue
+		}
+		if asked >= maxIDLookups {
 			out.unchecked = true
 			continue
 		}
@@ -237,6 +259,9 @@ next:
 		case errors.As(err, &down):
 			m.failures[x.Provider]++
 			out.unchecked = true
+			if m.failures[x.Provider] >= maxLookupFailures {
+				out.giveUp(x.Provider)
+			}
 			m.s.log.InfoContext(ctx, "import: an ID can't be looked up", "provider", x.Provider, "err", err)
 			continue
 		case err != nil:
@@ -257,6 +282,14 @@ next:
 		}
 	}
 	return out, nil
+}
+
+// giveUp notes a site that isn't asked any more.
+func (l *listIDs) giveUp(site string) {
+	l.unchecked = true
+	if !slices.Contains(l.off, site) {
+		l.off = append(l.off, site)
+	}
 }
 
 func (m *matcher) lookUp(ctx context.Context, x ExternalID) (*metav1.Entry, error) {
@@ -305,20 +338,35 @@ func against(e *metav1.Entry, d *ListDetails, ids listIDs) string {
 	if a != "" && b != "" && a != b {
 		return whyKind
 	}
+	// Many titles exist as a novel and as a comic: without a type, the
+	// list doesn't say it means the novel.
+	if d.Type == "" && b == "prose" {
+		return whyNoType
+	}
 	return ""
 }
 
 // againstID says what speaks against the entry an ID leads to: an
-// assistant can get an ID wrong.
+// assistant can get an ID wrong. Another author or another year is enough,
+// unless the other of the two confirms the entry.
 func againstID(e *metav1.Entry, names []string, d *ListDetails) string {
 	if !titleFits(names, library.EntryTitles(e)) {
 		return whyIDTitle
 	}
 	people, listed := textmatch.RealNames(library.EntryPeople(e)), textmatch.RealNames(d.Authors)
 	year := yearOf(e)
-	if len(people) > 0 && len(listed) > 0 && !textmatch.PeopleOverlap(people, listed) &&
-		d.Year != 0 && year != 0 && apart(d.Year, year) > 1 {
+	others := len(people) > 0 && len(listed) > 0 && !textmatch.PeopleOverlap(people, listed)
+	shared := len(people) > 0 && len(listed) > 0 && !others
+	dated := d.Year != 0 && year != 0
+	near := dated && apart(d.Year, year) <= 1
+	far := dated && !near
+	switch {
+	case others && far:
+		return whyIDBoth
+	case others && !near:
 		return whyIDPeople
+	case far && !shared:
+		return whyIDYear
 	}
 	return ""
 }

@@ -278,7 +278,7 @@ func TestCancelMidway(t *testing.T) {
 	}
 	<-reached
 	out, err := n.imp.Cancel(context.Background(), user, imp.ID)
-	if err != nil || out.State != StateCancelled || out.FinishedAt == nil {
+	if err != nil || out.State != StateCancelled || out.Message != queue.ReasonCancelled || out.FinishedAt == nil {
 		close(release)
 		t.Fatalf("cancel: %+v %v", out, err)
 	}

@@ -67,7 +67,7 @@ func toMetaSyncRun(r *metav1.SyncRun) apigen.MetaSyncRun {
 func (s *Server) ListMetaProviders(ctx context.Context, _ apigen.ListMetaProvidersRequestObject) (apigen.ListMetaProvidersResponseObject, error) {
 	list, err := s.deps.Meta.Providers(ctx)
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	out := apigen.ListMetaProviders200JSONResponse{Providers: make([]apigen.MetaProviderDetail, 0, len(list))}
 	for _, p := range list {
@@ -93,7 +93,7 @@ func (s *Server) ListMetaSyncRuns(ctx context.Context, req apigen.ListMetaSyncRu
 	size := min(pageSize(req.Params.PageSize), 100)
 	runs, next, err := s.deps.Meta.SyncRuns(ctx, deref(req.Params.Provider), int32(size), deref(req.Params.PageToken)) //nolint:gosec // at most 100
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	out := apigen.ListMetaSyncRuns200JSONResponse{Runs: make([]apigen.MetaSyncRun, len(runs)), NextPageToken: next}
 	for i, r := range runs {
@@ -109,7 +109,7 @@ func (s *Server) GetMetaSyncRun(ctx context.Context, req apigen.GetMetaSyncRunRe
 		return nil, NewProblem(http.StatusNotFound, CodeNotFound, "no such sync run")
 	}
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	return apigen.GetMetaSyncRun200JSONResponse(toMetaSyncRun(r)), nil
 }
@@ -118,7 +118,7 @@ func (s *Server) GetMetaSyncRun(ctx context.Context, req apigen.GetMetaSyncRunRe
 func (s *Server) GetMetaHealth(ctx context.Context, _ apigen.GetMetaHealthRequestObject) (apigen.GetMetaHealthResponseObject, error) {
 	h, err := s.deps.Meta.Health(ctx)
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	out := apigen.GetMetaHealth200JSONResponse{
 		Status: apigen.MetaServiceHealthStatus(metaHealthName(h.GetStatus())), Version: nonEmpty(h.GetVersion()),
@@ -148,7 +148,7 @@ func (s *Server) GetMetaHealth(ctx context.Context, _ apigen.GetMetaHealthReques
 func (s *Server) RefreshMetaEntry(ctx context.Context, req apigen.RefreshMetaEntryRequestObject) (apigen.RefreshMetaEntryResponseObject, error) {
 	res, err := s.deps.Meta.RefreshEntry(ctx, req.EntryId)
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	out := apigen.RefreshMetaEntry200JSONResponse{Refreshed: res.GetRefreshed(), Failed: res.GetFailed()}
 	if out.Refreshed == nil {

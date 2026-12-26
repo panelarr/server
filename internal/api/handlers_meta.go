@@ -13,8 +13,10 @@ import (
 	"github.com/panelarr/server/internal/meta"
 )
 
-// metaError maps metadata service errors to problems.
-func metaError(err error) error {
+// metaError maps metadata service errors to problems. What the service says
+// is for admins, as a plugin's message is; everyone else gets a general
+// sentence.
+func metaError(ctx context.Context, err error) error {
 	var bad *meta.BadFilterError
 	var provider *meta.ProviderUnavailableError
 	var ce *connect.Error
@@ -33,23 +35,36 @@ func metaError(err error) error {
 		return fieldProblem("url", "must be http(s)://host[:port]")
 	case errors.As(err, &provider):
 		// The metadata service is up; one of its provider plugins isn't.
-		return NewProblem(http.StatusBadGateway, "meta_provider_unavailable",
-			"The metadata provider '"+provider.Provider+"' isn't reachable from the metadata service. Check that its plugin is running.")
+		detail := "a metadata provider isn't reachable; try again later"
+		if isAdmin(ctx) {
+			detail = "The metadata provider '" + safeMessage(provider.Provider) + "' isn't reachable from the metadata service. Check that its plugin is running."
+		}
+		return NewProblem(http.StatusBadGateway, "meta_provider_unavailable", detail)
 	case meta.Unreachable(err):
 		return NewProblem(http.StatusServiceUnavailable, "meta_unavailable", "Can't reach the metadata service ("+connect.CodeOf(err).String()+"). Check that it is running.")
 	case errors.As(err, &ce):
 		// The metadata service answered with an error.
+		said := func(general string) string {
+			if msg := safeMessage(ce.Message()); msg != "" && isAdmin(ctx) {
+				return msg
+			}
+			return general
+		}
 		switch ce.Code() {
 		case connect.CodeNotFound:
-			return NewProblem(http.StatusNotFound, CodeNotFound, ce.Message())
+			return NewProblem(http.StatusNotFound, CodeNotFound, said("the metadata service doesn't have it"))
 		case connect.CodeAlreadyExists, connect.CodeFailedPrecondition:
-			return NewProblem(http.StatusConflict, "meta_conflict", ce.Message())
+			return NewProblem(http.StatusConflict, "meta_conflict", said("the metadata service refused the request"))
 		case connect.CodeInvalidArgument:
-			return NewProblem(http.StatusBadRequest, CodeInvalidRequest, ce.Message())
+			return NewProblem(http.StatusBadRequest, CodeInvalidRequest, said("the metadata service didn't accept the request"))
 		case connect.CodeUnauthenticated, connect.CodePermissionDenied:
 			return NewProblem(http.StatusBadGateway, "meta_key_rejected", "The metadata service refused the server's API key. Reconnect it with a key that has the admin scope.")
 		}
-		return NewProblem(http.StatusBadGateway, "meta_error", "The metadata service answered with an error: "+ce.Message())
+		detail := "the metadata request failed"
+		if isAdmin(ctx) {
+			detail = "The metadata service answered with an error: " + safeMessage(ce.Message())
+		}
+		return NewProblem(http.StatusBadGateway, "meta_error", detail)
 	}
 	return err
 }
@@ -90,7 +105,7 @@ func (s *Server) SetMetaConnection(ctx context.Context, req apigen.SetMetaConnec
 		return nil, NewProblem(http.StatusUnprocessableEntity, "meta_check_failed", check.Problem)
 	}
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	st := s.deps.Meta.Status(ctx)
 	st.Check = check
@@ -113,7 +128,7 @@ func (s *Server) RunMetaProviderSync(ctx context.Context, req apigen.RunMetaProv
 	}
 	id, err := s.deps.Meta.RunSync(ctx, req.Provider, kind)
 	if err != nil {
-		return nil, metaError(err)
+		return nil, metaError(ctx, err)
 	}
 	return apigen.RunMetaProviderSync202JSONResponse{RunId: id}, nil
 }

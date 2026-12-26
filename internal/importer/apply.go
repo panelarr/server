@@ -734,7 +734,8 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 	}
 	// Again later; once the deadline is past, the next attempt gives up.
 	wait := min(pendingBackoff(t.Attempts+1), max(next.Sub(s.now()), 0)+time.Second)
-	return nil, &queue.RetryAfterError{Err: fmt.Errorf("%d series still have chapters to place", waiting), After: wait}
+	s.log.DebugContext(ctx, "imported chapters still waiting", "import", p.ImportID, "series", waiting)
+	return nil, &queue.RetryAfterError{Err: errors.New(queue.ReasonChaptersWaiting), After: wait}
 }
 
 // placePending places a series' waiting chapters that its work has now,

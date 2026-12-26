@@ -112,6 +112,12 @@ UPDATE imports SET summary = jsonb_set(summary, '{clamped_times}',
     to_jsonb(coalesce((summary->>'clamped_times')::int, 0) + @clamped::int))
 WHERE id = @id;
 
+-- name: AddImportDroppedDates :exec
+-- Counts a list's exact dates that were left out, for the report.
+UPDATE imports SET summary = jsonb_set(summary, '{dropped_dates}',
+    to_jsonb(coalesce((summary->>'dropped_dates')::int, 0) + @dropped::int))
+WHERE id = @id;
+
 -- name: FinishImportApply :one
 -- Ends an apply, unless the import was cancelled or deleted meanwhile.
 UPDATE imports SET state = @state, message = @message, finished_at = now()
@@ -152,13 +158,13 @@ FOR UPDATE OF import_items;
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
     message = @message, placed = @placed, unplaced = @unplaced, pending = @pending,
     pending_chapters = @pending_chapters, pending_until = @pending_until, added = @added,
-    read_numbers = @read_numbers, applied_at = now()
+    read_numbers = @read_numbers, read_marked = @read_marked, applied_at = now()
 WHERE import_id = @import_id AND idx = @idx;
 
 -- name: SetImportItemPending :exec
 UPDATE import_items SET placed = @placed, unplaced = @unplaced, pending = @pending,
     pending_chapters = @pending_chapters, pending_until = @pending_until, message = @message,
-    read_numbers = @read_numbers
+    read_numbers = @read_numbers, read_marked = @read_marked
 WHERE import_id = @import_id AND idx = @idx;
 
 -- name: SetImportItemAdded :exec
@@ -258,16 +264,15 @@ WHERE (EXCLUDED.completed AND NOT progress.completed AND progress.updated_at <= 
    OR EXCLUDED.updated_at > progress.updated_at;
 
 -- name: ImportListProgressAgain :execrows
--- The same for chapters another import marked read before: those without
--- progress were marked unread since and stay so.
+-- The same for chapters an earlier list marked read. It never marks one
+-- read again: without progress, or unread, the user marked it so since.
+-- Only a newer page or time is taken.
 UPDATE progress SET
-    completed  = progress.completed OR x.completed,
-    page       = CASE WHEN x.read_at > progress.updated_at AND NOT progress.completed THEN x.page ELSE progress.page END,
-    updated_at = GREATEST(progress.updated_at, x.read_at)
+    page       = CASE WHEN NOT progress.completed THEN x.page ELSE progress.page END,
+    updated_at = x.read_at
 FROM (SELECT unnest(@chapter_ids::uuid[]) AS chapter_id, unnest(@pages::int[]) AS page,
-             unnest(@completed::boolean[]) AS completed, unnest(@read_at::timestamptz[]) AS read_at) AS x
-WHERE progress.user_id = @user_id AND progress.chapter_id = x.chapter_id
-  AND ((x.completed AND NOT progress.completed AND progress.updated_at <= @since) OR x.read_at > progress.updated_at);
+             unnest(@read_at::timestamptz[]) AS read_at) AS x
+WHERE progress.user_id = @user_id AND progress.chapter_id = x.chapter_id AND x.read_at > progress.updated_at;
 
 -- name: ChaptersBySourceKey :many
 -- A work's chapters by the keys of one attached series' chapters.

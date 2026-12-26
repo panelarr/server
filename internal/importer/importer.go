@@ -208,6 +208,9 @@ type Summary struct {
 	// ClampedTimes counts read times in the future that apply capped at
 	// the time it ran.
 	ClampedTimes int `json:"clamped_times,omitempty"`
+	// DroppedDates counts chapters whose exact date from a list was left
+	// out, as it would have moved "continue" back.
+	DroppedDates int `json:"dropped_dates,omitempty"`
 	// ReadThrough counts the items of a list that say up to which chapter
 	// they are read; ChaptersRead has only the chapters listed.
 	ReadThrough  int           `json:"read_through,omitempty"`

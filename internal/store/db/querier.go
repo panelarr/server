@@ -17,6 +17,8 @@ type Querier interface {
 	AddBookmarks(ctx context.Context, arg AddBookmarksParams) error
 	// Counts read times from the future that apply capped, for the report.
 	AddImportClampedTimes(ctx context.Context, arg AddImportClampedTimesParams) error
+	// Counts a list's exact dates that were left out, for the report.
+	AddImportDroppedDates(ctx context.Context, arg AddImportDroppedDatesParams) error
 	// added_at defaults to now (an import passes the date from its backup).
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
 	AssignVariants(ctx context.Context, arg AssignVariantsParams) error
@@ -189,8 +191,9 @@ type Querier interface {
 	// chapter stays read and a newer page or time is kept. A chapter the user
 	// opened after they made the import (since) isn't marked read.
 	ImportListProgress(ctx context.Context, arg ImportListProgressParams) (int64, error)
-	// The same for chapters another import marked read before: those without
-	// progress were marked unread since and stay so.
+	// The same for chapters an earlier list marked read. It never marks one
+	// read again: without progress, or unread, the user marked it so since.
+	// Only a newer page or time is taken.
 	ImportListProgressAgain(ctx context.Context, arg ImportListProgressAgainParams) (int64, error)
 	// The items of a list that have one of the refs.
 	ImportListRefs(ctx context.Context, arg ImportListRefsParams) ([]ImportListRefsRow, error)

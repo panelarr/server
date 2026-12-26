@@ -6190,7 +6190,7 @@ components:
         last_read_at:
           type: string
           format: date-time
-          description: When it was last read, after 1970. History shows it on the last chapter the item has as read or started, unless that chapter has a `read_at` or another one is as late. A date in the future counts as the time of the apply.
+          description: When it was last read, after 1970. History shows it on the last chapter marked read or started when the item first marks anything, unless that chapter has a `read_at` or another one is as late. Chapters marked later get no date from it. A date in the future counts as the time of the apply.
         read_through:
           type: number
           format: double
@@ -6454,6 +6454,9 @@ components:
         clamped_times:
           type: integer
           description: Last-read times in the future (a wrong clock in the other app) that apply capped at the time it ran.
+        dropped_dates:
+          type: integer
+          description: 'Chapters whose exact date from a list was left out, as it would have moved "Continue" back. They are marked without a date.'
         read_through:
           type: integer
           description: Items of a list with `read_through`. `chapters_read` counts only listed chapters.

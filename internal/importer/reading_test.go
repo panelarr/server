@@ -4,6 +4,7 @@ package importer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -426,35 +427,189 @@ func TestListDates(t *testing.T) {
 	}
 }
 
-// TestLastReadFollowsLaterChapters: a higher chapter up to N that appears
-// later gets last_read_at, one below doesn't, and reading done since stays
-// the latest, though the list's date was in the future.
-func TestLastReadFollowsLaterChapters(t *testing.T) {
+// TestLastReadAtIsGivenOnce: the first placement that marks something gets
+// last_read_at. Chapters marked later have no date, higher ones too, and
+// "continue" still follows.
+func TestLastReadAtIsGivenOnce(t *testing.T) {
 	t.Parallel()
 	f := newReadingFixture(t)
-	work := f.work(0, 1, 2)
+	numbers := func(from, to int) (out []float64) {
+		for n := from; n <= to; n++ {
+			out = append(out, float64(n))
+		}
+		return out
+	}
+	read := func(to, dated int) string {
+		var out []string
+		for n := 1; n <= to; n++ {
+			s := fmt.Sprint(n)
+			if n == dated {
+				s += "@2024-05-06"
+			}
+			out = append(out, s)
+		}
+		return strings.Join(out, " ")
+	}
 	last := day("2024-05-06")
-	id := f.list(entryItem(0, func(it *ListItem) { it.ReadThrough, it.LastReadAt = ptrTo(5.0), &last }))
-	f.wantState(work, "1 2@2024-05-06")
-	if n := f.note(id); !strings.Contains(n, "read up to 5, but the highest chapter Panelarr knows is 2") {
+	item := func(i int) ListItem {
+		return entryItem(i, func(it *ListItem) { it.ReadThrough, it.LastReadAt = ptrTo(100.0), &last })
+	}
+
+	work := f.work(0, numbers(1, 80)...)
+	id := f.list(item(0))
+	if n := f.note(id); !strings.Contains(n, "read up to 100, but the highest chapter Panelarr knows is 80") {
 		t.Fatalf("note %q", n)
 	}
-	f.arrive(work, 1.5, 4)
-	f.wantState(work, "1 1.5 2@2024-05-06 4@2024-05-06")
-	if got := f.history(true); got != "4@2024-05-06" {
-		t.Fatalf("history per series %q", got)
+	f.arrive(work, numbers(81, 90)...)
+	f.arrive(work, numbers(91, 100)...)
+	f.wantState(work, read(100, 80))
+	for _, per := range []bool{false, true} {
+		if got := f.history(per); got != "80@2024-05-06" {
+			t.Fatalf("history (per series %v) %q", per, got)
+		}
 	}
-	f.arrive(work, 3, 6)
-	f.wantState(work, "1 1.5 2@2024-05-06 3 4@2024-05-06")
-	f.wantContinue(work, 6)
+	if got := f.lastRead(work); got != "2024-05-06" {
+		t.Fatalf("last read %q", got)
+	}
+	f.wantContinue(work, -1)
+	f.arrive(work, 101)
+	f.wantContinue(work, 101)
 
-	later := f.work(1, 1)
+	// Nothing exists at first: the first chapters to arrive get the date.
+	empty := f.work(1)
+	f.list(item(1))
+	f.arrive(empty, 1, 2, 3)
+	f.wantState(empty, read(3, 3))
+	f.arrive(empty, 4, 5)
+	f.wantState(empty, read(5, 3))
+	f.wantContinue(empty, -1)
+	f.arrive(empty, 101)
+	f.wantContinue(empty, 101)
+}
+
+// TestContinueStaysOnDatedUnfinished: known behaviour. The unfinished
+// chapter got last_read_at, so a higher one that appears later, read and
+// without a date, doesn't move "continue" past it.
+func TestContinueStaysOnDatedUnfinished(t *testing.T) {
+	t.Parallel()
+	f := newReadingFixture(t)
+	work := f.work(0, 50)
+	last := day("2024-05-06")
+	f.list(entryItem(0, func(it *ListItem) {
+		it.LastReadAt = &last
+		it.Chapters = []ListChapter{{Number: ptrTo(50.0), Page: 5}, {Number: ptrTo(60.0), Read: true}}
+	}))
+	f.arrive(work, 60, 61)
+	f.wantState(work, "(50:p5)@2024-05-06 60")
+	f.wantContinue(work, 50)
+}
+
+// TestInterruptedPlacingDatesOnce: a placement that fails and is repeated
+// gives last_read_at once, and later ones don't give it again.
+func TestInterruptedPlacingDatesOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newReadingFixture(t)
+	work := f.work(0)
+	last := day("2024-05-06")
+	id := f.list(entryItem(0, func(it *ListItem) { it.ReadThrough, it.LastReadAt = ptrTo(10.0), &last }))
+	// A sequence isn't rolled back: only the first placement fails.
+	f.exec(`CREATE SEQUENCE attempts`)
+	f.exec(`CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN IF nextval('attempts') = 1 THEN RAISE 'interrupted'; END IF; RETURN NEW; END $$`)
+	f.exec(`CREATE TRIGGER fail_once BEFORE UPDATE ON import_items FOR EACH ROW EXECUTE FUNCTION fail_once()`)
+	place := func() error {
+		_, err := f.n.imp.placePending(ctx, id, 0)
+		return err
+	}
+	f.chapters(work, 1, 2)
+	if err := place(); err == nil {
+		t.Fatal("the placement wasn't interrupted")
+	}
+	f.wantState(work, "")
+	if err := place(); err != nil {
+		t.Fatal(err)
+	}
+	f.wantState(work, "1 2@2024-05-06")
+	f.chapters(work, 3)
+	if err := place(); err != nil {
+		t.Fatal(err)
+	}
+	f.wantState(work, "1 2@2024-05-06 3")
+}
+
+// TestFutureLastReadAt: a date from the future counts as the time of the
+// apply, also when the first chapters come later.
+func TestFutureLastReadAt(t *testing.T) {
+	t.Parallel()
+	f := newReadingFixture(t)
+	work := f.work(0)
 	future := time.Now().Add(48 * time.Hour)
-	f.list(entryItem(1, func(it *ListItem) { it.ReadThrough, it.LastReadAt = ptrTo(3.0), &future }))
-	f.exec(`UPDATE import_items SET applied_at = '2024-06-01', read_numbers = '{}' WHERE title = 'Work Number 1'`)
-	f.exec(`DELETE FROM progress WHERE work_id = $1`, later)
-	f.arrive(later, 2)
-	f.wantState(later, "1 2@2024-06-01")
+	f.list(entryItem(0, func(it *ListItem) { it.ReadThrough, it.LastReadAt = ptrTo(3.0), &future }))
+	f.exec(`UPDATE import_items SET applied_at = '2024-06-01'`)
+	f.arrive(work, 1, 2)
+	f.wantState(work, "1 2@2024-06-01")
+}
+
+// TestUnreadThroughProgressStays: unread set as progress, which keeps the
+// row, is kept by the next list like a chapter marked unread in bulk.
+func TestUnreadThroughProgressStays(t *testing.T) {
+	t.Parallel()
+	f := newReadingFixture(t)
+	work := f.work(0, 1, 2, 3, 4, 5)
+	f.list(entryItem(0, through(5)))
+	if _, err := f.reader.SetProgress(context.Background(), f.v, f.ids(work, 3)[0], 0, nil, ptrTo(false)); err != nil {
+		t.Fatal(err)
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	second := f.list(entryItem(0, func(it *ListItem) {
+		it.ReadThrough = ptrTo(6.0)
+		it.Chapters = []ListChapter{{Number: ptrTo(3.0), Read: true, ReadAt: ptrTo(day("2024-05-06"))}}
+	}))
+	f.wantState(work, "1 2 (3)@"+today+" 4 5")
+	if it := f.item(second); !strings.Contains(it.Message, "1 chapters stay unread") {
+		t.Fatalf("second %+v", it)
+	}
+}
+
+// TestBackupPlacingTakesReadingLock: placing a backup's reading waits for a
+// list's placing or a bulk mark of the same user and work, so they can't
+// deadlock on the progress rows.
+func TestBackupPlacingTakesReadingLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newReadingFixture(t)
+	work := f.work(0, 1)
+	other, err := f.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Rollback(ctx) }()
+	if err := db.New(other).LockReading(ctx, db.LockReadingParams{UserID: f.user, WorkID: work}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- f.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+			_, err := f.n.imp.place(ctx, q, f.user, work, "", "", []Chapter{{Number: 1, Read: true}}, time.Now())
+			return err
+		})
+	}()
+	waitFor(t, "the backup to wait for the lock", func() bool {
+		if len(done) > 0 {
+			t.Fatal("placed without waiting for the lock")
+		}
+		var n int
+		err := f.st.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event = 'advisory'`).Scan(&n)
+		return err == nil && n == 1
+	})
+	if err := other.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestListNeverGoesBack: reading in Panelarr that is further, newer or
@@ -481,7 +636,7 @@ func TestListNeverGoesBack(t *testing.T) {
 	d := f.work(3, 1, 2, 3)
 	f.progress(d, 2, 6, false, now.Add(time.Hour))
 
-	f.list(
+	first := f.list(
 		entryItem(0, func(it *ListItem) {
 			it.Chapters = []ListChapter{{Number: ptrTo(1.0), Read: true, Page: 1, ReadAt: &jan}, {Number: ptrTo(2.0), Read: true}}
 		}),
@@ -499,12 +654,27 @@ func TestListNeverGoesBack(t *testing.T) {
 	f.wantState(d, "1 (2:p6)@"+now.Add(time.Hour).UTC().Format("2006-01-02")+" 3")
 	f.wantContinue(d, 2)
 
+	f.wantDroppedDates(first, 1) // chapter 2 of b
+
 	// The list's exact dates may not move it back either.
-	f.list(entryItem(1, func(it *ListItem) {
+	second := f.list(entryItem(1, func(it *ListItem) {
 		it.Chapters = []ListChapter{{Number: ptrTo(3.0), Read: true, ReadAt: &mar}}
 	}))
 	f.wantState(b, "1@2024-01-10 2 3 (5:p4)@2024-01-10")
 	f.wantContinue(b, 5)
+	f.wantDroppedDates(second, 1)
+}
+
+func (f *readingFixture) wantDroppedDates(id uuid.UUID, want int) {
+	f.t.Helper()
+	imp, err := f.n.imp.Get(context.Background(), f.user, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var s Summary
+	if err := json.Unmarshal(imp.Summary, &s); err != nil || s.DroppedDates != want {
+		f.t.Fatalf("dropped dates %d, want %d (%v)", s.DroppedDates, want, err)
+	}
 }
 
 // TestSeveralLists: the higher N counts, and what the user marked unread
@@ -607,7 +777,9 @@ func TestListsAppliedBefore(t *testing.T) {
 
 	f.n.imp.WorkChaptersChanged(context.Background(), a)
 	f.quiet()
-	f.wantState(a, "1 3@2024-05-06")
+	// What that version placed was the first placement, so nothing is dated
+	// with last_read_at any more.
+	f.wantState(a, "1 3")
 	f.arrive(b, 1, 2)
 	f.wantState(b, "1 2")
 	if it := f.stored(id, 1); it.Pending != 1 || it.Unplaced != 0 || it.Message != "" {
@@ -720,7 +892,9 @@ func TestRebuildWaitsForPlacing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newReadingFixture(t)
-	work := f.work(0, 1)
+	// No chapters yet, so applying writes no progress: that would lock the
+	// work by itself.
+	work := f.work(0)
 	f.exec(`CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS
 		$$ BEGIN PERFORM pg_advisory_xact_lock(4711); RETURN NEW; END $$`)
 	f.exec(`CREATE TRIGGER hold BEFORE UPDATE ON import_items FOR EACH ROW
@@ -764,7 +938,7 @@ func TestRebuildWaitsForPlacing(t *testing.T) {
 	f.n.imp.WorkChaptersChanged(ctx, work)
 	<-done
 	f.quiet()
-	f.wantState(work, "1 2")
+	f.wantState(work, "2")
 }
 
 // TestManyWaitingWorks: thousands of works that wait make neither a chapter

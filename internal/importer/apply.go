@@ -427,11 +427,11 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		var res placement
 		var deadline *time.Time
 		if it.List != nil {
-			lp, err := s.placeList(ctx, q, imp.UserID, it, p.workID.UUID, chs, nil, imp.CreatedAt, s.now())
+			lp, err := s.placeList(ctx, q, imp.UserID, it, p.workID.UUID, chs, nil, false, imp.CreatedAt, s.now())
 			if err != nil {
 				return err
 			}
-			res, fin.ReadNumbers = lp.placement, lp.readNumbers
+			res, fin.ReadNumbers, fin.ReadMarked = lp.placement, lp.readNumbers, lp.marked
 			if lp.keptUnread > 0 {
 				fin.Message = joinMessage(fin.Message, fmt.Sprintf(whyKeptUnreadFmt, lp.keptUnread))
 			}
@@ -484,10 +484,19 @@ type placement struct {
 	changed int64
 	// clamped counts read times from the future, capped at now.
 	clamped int32
+	// droppedDates counts exact dates of a list left out so that
+	// "continue" doesn't move back.
+	droppedDates int32
 }
 
-// count adds the read times placing capped to the import's report.
+// count adds the read times placing capped or dropped to the import's
+// report.
 func (r placement) count(ctx context.Context, q *db.Queries, importID uuid.UUID) error {
+	if r.droppedDates > 0 {
+		if err := q.AddImportDroppedDates(ctx, db.AddImportDroppedDatesParams{ID: importID, Dropped: r.droppedDates}); err != nil {
+			return err
+		}
+	}
 	if r.clamped == 0 {
 		return nil
 	}
@@ -541,6 +550,11 @@ func (s *Service) place(ctx context.Context, q *db.Queries, userID, workID uuid.
 	var out placement
 	if len(chs) == 0 {
 		return out, nil
+	}
+	// A list's placing and bulk marking take this lock too: without it they
+	// and this lock the same progress rows in different orders.
+	if err := q.LockReading(ctx, db.LockReadingParams{UserID: userID, WorkID: workID}); err != nil {
+		return out, err
 	}
 	byKey := map[string]uuid.UUID{}
 	if sourceID != "" {

@@ -27,7 +27,7 @@ import (
 var errWorkGone = errors.New("importer: the work was deleted meanwhile")
 
 const (
-	whyKeptUnreadFmt = "%d chapters stay unread: an earlier import marked them read, and they were marked unread since"
+	whyKeptUnreadFmt = "%d chapters stay unread: an earlier list had marked them, and they aren't read now"
 	whyWorkGone      = "the work is no longer in Panelarr, so the reading that waited for its chapters can't be placed: import the title again"
 	whyNoChaptersFmt = "read up to %s: none of the work's numbered chapters are known yet, they are marked read when they appear"
 	whyAboveFmt      = "read up to %s, but the highest chapter Panelarr knows is %s: check the number; chapters up to it are marked read when they appear"
@@ -54,8 +54,8 @@ type listMark struct {
 	read bool
 	// at is when it was read; reader.Undated when nobody knows.
 	at time.Time
-	// again: another import marked the chapter read before. Without
-	// progress now, the user marked it unread since, and it stays so.
+	// again: an earlier list marked the chapter read. If it isn't read
+	// now, the user marked it unread since, and it stays so.
 	again bool
 }
 
@@ -64,16 +64,20 @@ type listPlacement struct {
 	placement
 	// readNumbers are all chapter numbers the item marked read so far.
 	readNumbers []float64
-	// keptUnread counts chapters left unread because the user had marked
-	// them unread after an earlier import.
+	// keptUnread counts chapters left unread because an earlier list had
+	// marked them and they aren't read now.
 	keptUnread int32
+	// marked: this placement marked something read or started.
+	marked bool
 }
 
 // placeList writes the reading of a list's item on its work's chapters: of
 // the listed chapters that still wait (chs), and of every chapter up to
-// read_through the item hasn't marked yet (done). The caller holds the
-// work's and the item's lock. No time counts as later than latest.
-func (s *Service) placeList(ctx context.Context, q *db.Queries, userID uuid.UUID, it db.ImportItem, workID uuid.UUID, chs []Chapter, done []float64, created, latest time.Time) (listPlacement, error) {
+// read_through the item hasn't marked yet (done). markedBefore says that an
+// earlier placement of the item marked something, so this one dates nothing
+// with last_read_at. The caller holds the work's and the item's lock. No
+// time counts as later than latest.
+func (s *Service) placeList(ctx context.Context, q *db.Queries, userID uuid.UUID, it db.ImportItem, workID uuid.UUID, chs []Chapter, done []float64, markedBefore bool, created, latest time.Time) (listPlacement, error) {
 	out := listPlacement{readNumbers: slices.Clone(done)}
 	if out.readNumbers == nil {
 		out.readNumbers = []float64{}
@@ -103,9 +107,11 @@ func (s *Service) placeList(ctx context.Context, q *db.Queries, userID uuid.UUID
 			known[*c.Number] = c.ID
 		}
 	}
-	mine, before, has := setOf(done), setOf(others), make(map[uuid.UUID]bool, len(rows))
+	mine, before := setOf(done), setOf(others)
+	// completed has the chapters with progress: true for those read.
+	completed := make(map[uuid.UUID]bool, len(rows))
 	for _, r := range rows {
-		has[r.ChapterID] = true
+		completed[r.ChapterID] = r.Completed
 	}
 
 	marks := map[float64]*listMark{}
@@ -158,7 +164,8 @@ func (s *Service) placeList(ctx context.Context, q *db.Queries, userID uuid.UUID
 		if mk.read {
 			out.readNumbers = append(out.readNumbers, n)
 		}
-		if mk.again && !has[mk.id] {
+		read, has := completed[mk.id]
+		if mk.again && !read && (mk.read || !has) {
 			out.keptUnread++
 			delete(marks, n)
 			delete(touched, n)
@@ -172,19 +179,22 @@ func (s *Service) placeList(ctx context.Context, q *db.Queries, userID uuid.UUID
 		todo = append(todo, mk)
 	}
 	slices.SortFunc(todo, func(a, b *listMark) int { return slices.Compare(a.id[:], b.id[:]) })
-	clamped, err := dateLast(det, it.Chapters, marks, done, latest)
-	if err != nil {
-		return out, err
+	if !markedBefore {
+		clamped, err := dateLast(det, it.Chapters, marks, latest)
+		if err != nil {
+			return out, err
+		}
+		out.clamped += clamped
 	}
-	out.clamped += clamped
-	keepContinue(order, rows, todo, created)
+	out.marked = len(marks) > 0
+	out.droppedDates = keepContinue(order, rows, todo, created)
 
 	pp := db.ImportListProgressParams{UserID: userID, Since: created}
-	ap := db.ImportListProgressAgainParams{UserID: userID, Since: created}
+	ap := db.ImportListProgressAgainParams{UserID: userID}
 	for _, mk := range todo {
 		if mk.again {
 			ap.ChapterIds, ap.Pages = append(ap.ChapterIds, mk.id), append(ap.Pages, mk.page)
-			ap.Completed, ap.ReadAt = append(ap.Completed, mk.read), append(ap.ReadAt, mk.at)
+			ap.ReadAt = append(ap.ReadAt, mk.at)
 			continue
 		}
 		pp.ChapterIds, pp.Pages = append(pp.ChapterIds, mk.id), append(pp.Pages, mk.page)
@@ -215,11 +225,11 @@ func (s *Service) placeList(ctx context.Context, q *db.Queries, userID uuid.UUID
 }
 
 // dateLast gives the item's last_read_at to its last chapter: the highest
-// one with reading among marks, when it is above every chapter the item
-// marked before (done) and has no date of its own. When the item dates
-// another chapter as late, that one already tells it. It returns how many
-// times it capped at latest.
-func dateLast(det *ListDetails, chapters []byte, marks map[float64]*listMark, done []float64, latest time.Time) (int32, error) {
+// one with reading among marks, unless that has a date of its own. When the
+// item dates another chapter as late, that one already tells it. Only the
+// first placement that marks something calls it, so the date is given once.
+// It returns how many times it capped at latest.
+func dateLast(det *ListDetails, chapters []byte, marks map[float64]*listMark, latest time.Time) (int32, error) {
 	if det == nil || det.LastReadAt == nil || len(marks) == 0 {
 		return 0, nil
 	}
@@ -229,7 +239,7 @@ func dateLast(det *ListDetails, chapters []byte, marks map[float64]*listMark, do
 			last = mk
 		}
 	}
-	if !last.at.Equal(reader.Undated) || (len(done) > 0 && slices.Max(done) >= last.n) {
+	if !last.at.Equal(reader.Undated) {
 		return 0, nil
 	}
 	var listed []Chapter
@@ -251,10 +261,11 @@ func dateLast(det *ListDetails, chapters []byte, marks map[float64]*listMark, do
 // keepContinue makes sure the marks don't move where the user continues
 // the work back: a date later than their last reading here may only move it
 // forward. If the dates would move it back, those later ones are dropped,
-// and the chapters are marked without a date.
-func keepContinue(order []db.ReadingOrderRow, rows []db.Progress, marks []*listMark, since time.Time) {
+// and the chapters are marked without a date. It returns how many dates it
+// dropped.
+func keepContinue(order []db.ReadingOrderRow, rows []db.Progress, marks []*listMark, since time.Time) (dropped int32) {
 	if len(rows) == 0 {
-		return // nothing read here yet
+		return 0 // nothing read here yet
 	}
 	chs := make([]reader.ReadingChapter, len(order))
 	pos := make(map[uuid.UUID]int, len(order))
@@ -268,14 +279,16 @@ func keepContinue(order []db.ReadingOrderRow, rows []db.Progress, marks []*listM
 		return len(order) // everything is read
 	}
 	if at(withMarks(rows, marks, since)) >= at(rows) {
-		return
+		return 0
 	}
 	newest := slices.MaxFunc(rows, func(a, b db.Progress) int { return a.UpdatedAt.Compare(b.UpdatedAt) }).UpdatedAt
 	for _, mk := range marks {
 		if mk.at.After(newest) {
 			mk.at = reader.Undated
+			dropped++
 		}
 	}
+	return dropped
 }
 
 // withMarks is the user's progress as ImportListProgress would leave it.
@@ -359,8 +372,11 @@ func adoptList(ctx context.Context, q *db.Queries, it db.ImportItem, workID uuid
 func (s *Service) placeWaitingList(ctx context.Context, q *db.Queries, userID uuid.UUID, it db.ImportItem, created time.Time) (int32, error) {
 	upd := db.SetImportItemPendingParams{ImportID: it.ImportID, Idx: it.Idx, Placed: it.Placed, Unplaced: it.Unplaced, Message: it.Message}
 	var waiting []Chapter
-	done := it.ReadNumbers
+	done, marked := it.ReadNumbers, it.ReadMarked
 	if done == nil {
+		// Applied before read_numbers existed: what it placed then was
+		// its first placement.
+		marked = it.Placed > 0
 		var err error
 		if waiting, done, err = adoptList(ctx, q, it, it.WorkID.UUID); err != nil {
 			return 0, err
@@ -375,16 +391,16 @@ func (s *Service) placeWaitingList(ctx context.Context, q *db.Queries, userID uu
 	}
 	latest := s.now()
 	if it.AppliedAt != nil {
-		// A time from the future was capped at the apply then, and would
-		// pass for newer than reading done since if it moved along.
+		// A time from the future counts as the time of the apply, so it
+		// can't pass for newer than reading done since.
 		latest = earliest(*it.AppliedAt, latest)
 	}
-	res, err := s.placeList(ctx, q, userID, it, it.WorkID.UUID, waiting, done, created, latest)
+	res, err := s.placeList(ctx, q, userID, it, it.WorkID.UUID, waiting, done, marked, created, latest)
 	if err != nil {
 		return 0, err
 	}
 	upd.Placed += res.placed
-	upd.ReadNumbers = res.readNumbers
+	upd.ReadNumbers, upd.ReadMarked = res.readNumbers, marked || res.marked
 	if err := res.count(ctx, q, it.ImportID); err != nil {
 		return 0, err
 	}

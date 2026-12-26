@@ -128,7 +128,7 @@ func NewHandler(deps Deps) (http.Handler, error) {
 	}
 
 	if deps.MCP {
-		s.mcp = mcp.New(mcp.Options{API: r, BasePath: BasePath, Version: buildinfo.Version, Log: deps.Log})
+		s.mcp = mcp.New(mcp.Options{API: r, BasePath: BasePath, PublicURL: deps.PublicURL, Version: buildinfo.Version, Log: deps.Log})
 		for _, add := range deps.mcpTools {
 			add(s.mcp)
 		}

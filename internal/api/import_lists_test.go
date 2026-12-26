@@ -75,6 +75,9 @@ func TestImportListThroughSmallCalls(t *testing.T) {
 	if draft.State != apigen.ImportStateDraft || draft.Format != apigen.ImportFormatList || deref(draft.Name) != "My old list" || draft.Progress.Total != 0 {
 		t.Fatalf("draft %+v", draft)
 	}
+	if deref(draft.Origin) != apigen.ImportOriginApi {
+		t.Fatalf("origin %q", deref(draft.Origin))
+	}
 	// Started again under the same name: the same draft. Another name: refused.
 	if again := c.startList("My old list", 200); again.Id != draft.Id {
 		t.Fatal("the same name opened another draft")
@@ -418,7 +421,8 @@ func TestImportListUpload(t *testing.T) {
 		t.Fatalf("upload: %d %s", res.status, res.body)
 	}
 	if imp.State != apigen.ImportStatePreviewing || imp.Format != apigen.ImportFormatList || deref(imp.Name) != "From a file" ||
-		imp.Summary.Series != 2 || imp.Summary.ChaptersRead != 1 || unused(imp) != "" || deref(imp.Summary.ReadThrough) != 1 {
+		imp.Summary.Series != 2 || imp.Summary.ChaptersRead != 1 || unused(imp) != "" || deref(imp.Summary.ReadThrough) != 1 ||
+		deref(imp.Origin) != apigen.ImportOriginFile {
 		t.Fatalf("new import %+v", imp)
 	}
 	waitImport(t, f.user, imp.Id)

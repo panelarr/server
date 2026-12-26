@@ -310,7 +310,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			}
 			res.candidates = append(res.candidates, Candidate{
 				EntryID: c.Entry.GetId(), Title: c.Entry.GetTitle(), Year: c.Entry.GetYear(), Type: meta.TypeName(c.Entry.GetType()),
-				Score: c.Score, MatchedTitle: c.MatchedTitle, AuthorsMatch: c.AuthorsMatch,
+				Score: c.Score, MatchedTitle: c.MatchedTitle, AuthorsMatch: c.AuthorsMatch, Authors: authorNames(c.Full),
 			})
 		}
 	}
@@ -408,6 +408,26 @@ func (m *matcher) notAllowed(res matchResult, why string) matchResult {
 	res.outcome, res.message = OutcomeNotAllowed, why
 	res.candidates = []Candidate{}
 	return res
+}
+
+// maxCandidateAuthors is how many authors a candidate names.
+const maxCandidateAuthors = 5
+
+// authorNames are the names a candidate shows as its authors: the entry's
+// creators, without the other names each is also known by.
+func authorNames(e *metav1.Entry) []string {
+	var out []string
+	for _, c := range e.GetCredits() {
+		switch c.GetRole() {
+		case metadatav1.PersonRole_PERSON_ROLE_AUTHOR, metadatav1.PersonRole_PERSON_ROLE_ARTIST,
+			metadatav1.PersonRole_PERSON_ROLE_WRITER, metadatav1.PersonRole_PERSON_ROLE_ILLUSTRATOR,
+			metadatav1.PersonRole_PERSON_ROLE_ORIGINAL_CREATOR:
+			if name := c.GetPerson().GetName(); name != "" && !slices.Contains(out, name) && len(out) < maxCandidateAuthors {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 // splitPeople splits a backup's author or artist field, which apps fill

@@ -390,30 +390,39 @@ func TestJoinCategoriesLinear(t *testing.T) {
 // names of 1 MiB each, referred to 499,000 times by one series and by a
 // thousand more series once each (500,000 references, the default cap). A join that hashed or compared the name per order read
 // half a terabyte here (minutes); one on integer indexes takes milliseconds.
+//
+// How long is too long depends on the machine, so the read is compared with
+// one of the same names and a single reference.
 func TestReadJoinsLongCategoryNamesFast(t *testing.T) {
 	const names, orders = 16, 499_000
-	data := msg{}
-	for i := range names {
-		name := strings.Repeat(string(rune('a'+i)), 1<<20)
-		data = data.msg(2, msg{}.str(1, name).int(2, int64(i)))
+	file := func(orders, others int) []byte {
+		data := msg{}
+		for i := range names {
+			name := strings.Repeat(string(rune('a'+i)), 1<<20)
+			data = data.msg(2, msg{}.str(1, name).int(2, int64(i)))
+		}
+		one := msg{}.int(1, 1).str(2, "/all")
+		for i := range orders {
+			one = one.int(17, int64(i%names))
+		}
+		data = data.msg(1, one)
+		for i := range others {
+			data = data.msg(1, msg{}.int(1, 1).str(2, "/s"+strconv.Itoa(i)).int(17, int64(i%names)))
+		}
+		return gz(t, data)
 	}
-	one := msg{}.int(1, 1).str(2, "/all")
-	for i := range orders {
-		one = one.int(17, int64(i%names))
+	read := func(file []byte) (*Backup, time.Duration) {
+		start := time.Now()
+		b, err := Read(bytes.NewReader(file), Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, time.Since(start)
 	}
-	data = data.msg(1, one)
-	for i := range 1000 {
-		data = data.msg(1, msg{}.int(1, 1).str(2, "/s"+strconv.Itoa(i)).int(17, int64(i%names)))
-	}
-	file := gz(t, data)
-
-	start := time.Now()
-	b, err := Read(bytes.NewReader(file), Limits{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("Read took %v", d)
+	_, few := read(file(1, 0))
+	b, d := read(file(orders, 1000))
+	if limit := 10*few + 5*time.Second; d > limit {
+		t.Errorf("Read took %v, with one reference %v: over %v", d, few, limit)
 	}
 	if got := len(b.Series[0].Categories); got != names {
 		t.Fatalf("%d categories", got)

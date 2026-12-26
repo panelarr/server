@@ -382,7 +382,8 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 	if err != nil {
 		return err
 	}
-	return s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+	waiting := false
+	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		row, err := q.LockImportItem(ctx, db.LockImportItemParams{ImportID: it.ImportID, Idx: it.Idx})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // deleted meanwhile
@@ -424,8 +425,21 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		if res.unplaced > 0 && len(res.pending) == 0 {
 			fin.Message = joinMessage(fin.Message, fmt.Sprintf(whyNotPlacedFmt, res.unplaced))
 		}
+		waiting = fin.Pending > 0
 		return q.FinishImportItem(ctx, fin)
 	})
+	if err != nil || !waiting {
+		return err
+	}
+	// The work's chapters may have been rebuilt after place looked for them
+	// and before the commit above: WorkChaptersChanged saw nothing waiting
+	// then, so nobody would place them until import.pending's next try. Now
+	// that what waits is visible, look once more. The series is applied
+	// either way: an error here is left to import.pending.
+	if _, err := s.placePending(ctx, it.ImportID, it.Idx); err != nil {
+		s.log.WarnContext(ctx, "place imported chapters after apply", "import", it.ImportID, "idx", it.Idx, "err", err)
+	}
+	return nil
 }
 
 // placement is what placing a series' chapters did.

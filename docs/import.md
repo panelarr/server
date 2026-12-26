@@ -322,6 +322,10 @@ its sources from matching. Chapters that can't be placed yet are kept with the s
 - by `import.pending`, which retries the import's waiting chapters with a backoff (5 minutes, doubling, at most 3
   hours).
 
+Chapters can also arrive while apply records the series: after it looked for them, and before what waits is committed and
+visible to the hook. So apply looks once more after the commit; whichever commits last sees the other. An error there
+doesn't fail the series, which is applied: `import.pending` tries again.
+
 After 24 hours (`importer.PendingFor`), what is left counts as `unplaced` and the series' message says so. A chapter
 without a number that has no key to go by is unplaced right away. Each chapter is placed once and never again, so a
 chapter the user marks unread later stays unread.

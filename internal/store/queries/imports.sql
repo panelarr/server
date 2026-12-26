@@ -203,7 +203,7 @@ ORDER BY import_id, idx;
 -- name: PendingImportItemsOfImport :many
 -- Series of a backup with waiting chapters. Lists have no deadline: a
 -- chapter check places what they wait for.
-SELECT idx, pending_until FROM import_items WHERE import_id = $1 AND pending > 0 AND list IS NULL ORDER BY idx;
+SELECT idx, work_id, pending_until FROM import_items WHERE import_id = $1 AND pending > 0 AND list IS NULL ORDER BY idx;
 
 -- name: ImportWaiting :one
 -- The reading of an import that still waits for chapters: listed ones, and

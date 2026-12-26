@@ -807,6 +807,20 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 	var next *time.Time
 	waiting := 0
 	for _, r := range rows {
+		// A series without a deadline whose work is still to be matched or
+		// first checked has nothing to do here: chapters that arrive are
+		// placed by import.place. Looking at each of thousands costs far
+		// more than asking this.
+		if r.PendingUntil == nil && r.WorkID.Valid {
+			live, err := s.st.WorkStartLive(ctx, r.WorkID.UUID)
+			if err != nil {
+				return nil, err
+			}
+			if live {
+				waiting++
+				continue
+			}
+		}
 		left, until, err := s.placePending(ctx, p.ImportID, r.Idx)
 		if err != nil {
 			return nil, err

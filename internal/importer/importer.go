@@ -272,6 +272,9 @@ type Candidate struct {
 	Score        float64 `json:"score"`
 	MatchedTitle string  `json:"matched_title,omitempty"`
 	AuthorsMatch *bool   `json:"authors_match,omitempty"`
+	// Authors are the names of the entry's authors and artists, where the
+	// entry was read.
+	Authors []string `json:"authors,omitempty"`
 }
 
 // Upload reads a backup for v and starts its preview. When v imported the

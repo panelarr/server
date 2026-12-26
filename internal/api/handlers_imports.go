@@ -591,6 +591,9 @@ func toImportItem(it db.ListImportItemsRow, inLibrary map[string]bool) (apigen.I
 	for _, c := range cands {
 		ic := apigen.ImportCandidate{EntryId: c.EntryID, Title: c.Title, Score: float32(c.Score), MatchedTitle: nonEmpty(c.MatchedTitle), AuthorsMatch: c.AuthorsMatch,
 			Type: nonEmpty(c.Type), InLibrary: ptr(inLibrary[c.EntryID])}
+		if len(c.Authors) > 0 {
+			ic.Authors = &c.Authors
+		}
 		if c.Year > 0 {
 			ic.Year = ptr(int(c.Year))
 		}

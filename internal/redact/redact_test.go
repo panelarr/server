@@ -186,6 +186,24 @@ func TestCleanWholeValues(t *testing.T) {
 	})
 }
 
+// A quote may have lost its closing one, or be written escaped.
+func TestCleanQuotes(t *testing.T) {
+	t.Parallel()
+	check(t, map[string]string{
+		// The cookie rule cuts off the closing quote with the rest.
+		`Authorization="Digest alice hunter2\nCookie: sid=1"`: `Authorization=(hidden)`,
+		`credentials: "alice hunter2\ncookie: sid=1"`:         `credentials: (hidden)`,
+		// Escaped single quotes after a quoted name.
+		`{\'password\': \'hunter2\'}`: `{\'password\': \'(hidden)\'}`,
+		// The quote taken in with a value of several words may have closed an
+		// earlier one.
+		`key=\" \"key= abc123`: `key=\"(hidden)`,
+		// The percent-encoded JSON rule runs last, after the credentials are
+		// found.
+		"abc123%22key%22:@host": "(credentials)",
+	})
+}
+
 // Text that only looks like one of the forms above stays.
 func TestCleanKeeps(t *testing.T) {
 	t.Parallel()

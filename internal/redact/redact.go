@@ -37,7 +37,7 @@ var (
 	quotedKeyPattern = regexp.MustCompile(`(?i)\\*["']([a-z0-9_.-]*(?:` + secretWords + `)[a-z0-9_.-]*)\\*["']\s*:\s*`)
 	// quotedValue is the value after a quoted key. An unclosed string runs to
 	// the end.
-	quotedValue = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|\\+"|[^\s,}\]]+)`)
+	quotedValue = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|\\+["']|[^\s,}\]]+)`)
 	// encodedKeyPattern is a quoted name of a secret and its colon in
 	// percent-encoded JSON (more than once too), also JSON quoted inside a
 	// string.
@@ -76,8 +76,9 @@ var (
 	// firstWord is the next run without spaces, and wordValue a value that
 	// may be quoted.
 	firstWord = regexp.MustCompile(`^\S+`)
-	// A quote inside quotes may be escaped.
-	wordValue = regexp.MustCompile(`^(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\S*|\S+)`)
+	// A quote inside quotes may be escaped. An unclosed quote runs to the end:
+	// its closing one may have been cut off with what followed a cookie name.
+	wordValue = regexp.MustCompile(`(?s)^(?:(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$))\S*|\S+)`)
 	// escapedQuote opens a value whose quotes are escaped themselves.
 	escapedQuote = regexp.MustCompile(`^\\+["']`)
 	// nextWord is the word after "bearer token".

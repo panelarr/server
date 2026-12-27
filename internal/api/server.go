@@ -149,7 +149,6 @@ func NewHandler(deps Deps) (http.Handler, error) {
 			r.Get("/metrics", s.serveMetrics)
 		}
 		r.Route(BasePath, func(r chi.Router) {
-			r.Use(s.authorize(r))
 			r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 				writeProblem(w, r, NewProblem(http.StatusNotFound, CodeNotFound, "no such endpoint"))
 			})
@@ -157,13 +156,16 @@ func NewHandler(deps Deps) (http.Handler, error) {
 				writeProblem(w, r, NewProblem(http.StatusMethodNotAllowed, CodeMethodNotAllowed, r.Method+" is not allowed here"))
 			})
 			r.Get("/openapi.json", serveSpec)
-			r.Get("/events", s.streamEvents)
+			// Every other route goes on guarded, which checks who may call
+			// the one that matched.
+			guarded := r.With(s.authorize)
+			guarded.Get("/events", s.streamEvents)
 			strict := apigen.NewStrictHandlerWithOptions(s, []apigen.StrictMiddlewareFunc{s.followJoins}, apigen.StrictHTTPServerOptions{
 				RequestErrorHandlerFunc:  writeBadRequest,
 				ResponseErrorHandlerFunc: writeError(deps.Log),
 			})
 			apigen.HandlerWithOptions(strict, apigen.ChiServerOptions{
-				BaseRouter:       r,
+				BaseRouter:       guarded,
 				ErrorHandlerFunc: writeBadRequest,
 			})
 		})

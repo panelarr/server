@@ -310,6 +310,46 @@ func searchText(s string) string {
 	return s[:end]
 }
 
+// searchFor searches the catalogue as v, and finds the works of their library
+// that the instance's limit keeps out of it too: they stay theirs, so a series
+// of one can still be added to it.
+func (s *Service) searchFor(ctx context.Context, v Viewer, q meta.Query) ([]*metav1.SearchHit, error) {
+	res, err := s.meta.Search(ctx, q, v.meta())
+	if err != nil || v.System || (v.MaxRating == "" && !v.HideUnknown) {
+		return res.GetHits(), err
+	}
+	all := v.meta()
+	all.System = true
+	past, err := s.meta.Search(ctx, q, all)
+	if err != nil {
+		return nil, err
+	}
+	hits := res.GetHits()
+	found := map[string]bool{}
+	for _, h := range hits {
+		found[h.GetEntry().GetId()] = true
+	}
+	var ids []string
+	for _, h := range past.GetHits() {
+		if !found[h.GetEntry().GetId()] && v.InOwnLibrary(nil).AllowsRating(meta.RatingName(h.GetEntry().GetContentRating())) {
+			ids = append(ids, h.GetEntry().GetId())
+		}
+	}
+	if len(ids) == 0 {
+		return hits, nil
+	}
+	have, err := s.st.LibraryEntriesOf(ctx, db.LibraryEntriesOfParams{UserID: v.UserID, EntryIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range past.GetHits() {
+		if slices.Contains(have, h.GetEntry().GetId()) && slices.Contains(ids, h.GetEntry().GetId()) {
+			hits = append(hits, h)
+		}
+	}
+	return hits, nil
+}
+
 // MatchEntry searches the catalogue, as v, for a series known by names
 // (its title first, then alternatives; the first three are searched) and
 // people (its authors and artists). Nothing is guessed: Strong is set only
@@ -333,11 +373,11 @@ func (s *Service) MatchEntry(ctx context.Context, v Viewer, names, people []stri
 		if strings.TrimSpace(q) == "" {
 			continue
 		}
-		res, err := s.meta.Search(ctx, meta.Query{Text: searchText(q), PageSize: 10}, v.meta())
+		hits, err := s.searchFor(ctx, v, meta.Query{Text: searchText(q), PageSize: 10})
 		if err != nil {
 			return EntryMatch{}, err
 		}
-		for _, h := range res.GetHits() {
+		for _, h := range hits {
 			id := h.GetEntry().GetId()
 			if h.GetMatchedField() != "person" && wanted[textmatch.Normalize(h.GetMatched())] {
 				exact[id] = h.GetMatched()

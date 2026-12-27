@@ -551,3 +551,25 @@ func TestContentLimitImportIntoAWorkWaitingToJoin(t *testing.T) {
 		t.Errorf("library %+v", l.Entries)
 	}
 }
+
+// A series of a library work above the limit is still matched to it when added
+// from its source.
+func TestContentLimitAddFromSourceToOwnWork(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixture(t)
+	user, admin := f.user, f.admin
+	f.meta.SetRating("e1", metadatav1.ContentRating_CONTENT_RATING_UNKNOWN)
+	own := call[apigen.LibraryEntry](user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+	other, _ := f.h.createUser(admin, "other", nil)
+	call[apigen.CatalogSettings](admin, http.MethodPut, "/api/v1/system/catalog/settings", map[string]any{"hide_unrated": true}, 200)
+	add := func(c *client) apigen.AddFromSourceResult {
+		return call[apigen.AddFromSourceResult](c, http.MethodPost, "/api/v1/library/from-source", map[string]string{"source_id": "fake:1001", "key": "/series/1"}, 200)
+	}
+	if res := add(user); res.Entry == nil || res.Entry.Work.Id != own.Work.Id {
+		t.Errorf("own %+v", res)
+	}
+	res := add(other)
+	if res.Added || slices.ContainsFunc(res.Candidates, func(c apigen.EntryCandidate) bool { return c.Entry.Id == "e1" }) {
+		t.Errorf("other's %+v", res)
+	}
+}

@@ -10,8 +10,9 @@ import (
 )
 
 // TestJoinRequestsMigrationDown rolls 00028 back while a work is kept apart
-// from two others and is open with a fourth: the older version knows one row
-// per joined work, so the open pair stays.
+// from two others, is open with a fourth and "joins.automatic" is on. The
+// older version knows one row per joined work: the open pair goes, one of the
+// apart rows stays, and the setting goes.
 func TestJoinRequestsMigrationDown(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -36,14 +37,21 @@ func TestJoinRequestsMigrationDown(t *testing.T) {
 				FROM (SELECT gen_random_uuid() AS j) x, unnest(ARRAY['apart', 'found', 'apart']) state`); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := s.Pool.Exec(ctx, `INSERT INTO settings (key, value) VALUES ('joins.automatic', 'true')`); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if _, err := s.MigrateDown(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var states string
-	if err := s.Pool.QueryRow(ctx, `SELECT string_agg(state, ' ') FROM work_joins`).Scan(&states); err != nil || states != "found" {
+	if err := s.Pool.QueryRow(ctx, `SELECT string_agg(state, ' ') FROM work_joins`).Scan(&states); err != nil || states != "apart" {
 		t.Fatalf("after rollback: %q %v", states, err)
+	}
+	var on int
+	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM settings WHERE key = 'joins.automatic'`).Scan(&on); err != nil || on != 0 {
+		t.Fatalf("automatic joining survived the rollback: %d %v", on, err)
 	}
 	if _, err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)

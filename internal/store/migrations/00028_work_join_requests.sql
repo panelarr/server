@@ -29,8 +29,12 @@ CREATE UNIQUE INDEX work_joins_apart_key ON work_joins (least(kept_work_id, join
     WHERE state = 'apart';
 
 -- +goose Down
--- The older version knows one row per joined work: where a work is kept apart
--- from several, or from one and joined with another, only one row stays.
+-- The older version knows one row per joined work. Where a work was kept apart
+-- from one and is also open with another, the open row goes: the pass finds
+-- that pair again and holds it, as before. Where a work is kept apart from
+-- several, or from one and joined with another, only one row stays.
+DELETE FROM work_joins o WHERE o.state IN ('found', 'asked') AND EXISTS (
+    SELECT 1 FROM work_joins a WHERE a.state = 'apart' AND a.joined_work_id = o.joined_work_id);
 DELETE FROM work_joins a WHERE a.state = 'apart' AND EXISTS (
     SELECT 1 FROM work_joins o WHERE o.joined_work_id = a.joined_work_id AND o.id <> a.id AND (o.state <> 'apart' OR o.id < a.id));
 DROP INDEX work_joins_apart_key;
@@ -44,3 +48,6 @@ ALTER TABLE work_joins
     DROP COLUMN problem,
     DROP COLUMN revision,
     DROP COLUMN changed_at;
+-- The older version doesn't know the setting. Without it, automatic joining is
+-- off after the way back up.
+DELETE FROM settings WHERE key = 'joins.automatic';

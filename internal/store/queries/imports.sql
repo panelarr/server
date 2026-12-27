@@ -60,8 +60,10 @@ WHERE import_id = @import_id AND idx = @idx;
 
 -- name: ImportOutcomeCounts :many
 SELECT outcome, count(*)::int AS series, coalesce(sum(chapters_read), 0)::int AS chapters_read,
-    coalesce(sum(bookmarks), 0)::int AS bookmarks, (count(*) FILTER (WHERE result = 'skipped'))::int AS skipped
-FROM import_items WHERE import_id = $1 GROUP BY outcome ORDER BY outcome;
+    coalesce(sum(bookmarks), 0)::int AS bookmarks, (count(*) FILTER (WHERE result = 'skipped'))::int AS skipped,
+    -- Refused by the instance's content limit: their message says so.
+    (count(*) FILTER (WHERE outcome = 'not_allowed' AND message = ANY(@limit_reasons::text[])))::int AS above_instance_limit
+FROM import_items WHERE import_id = @import_id GROUP BY outcome ORDER BY outcome;
 
 -- name: ImportRevision :one
 -- A short name for what apply would go by: it changes with every item's
@@ -356,9 +358,23 @@ UPDATE import_items SET outcome = 'pending', message = '', candidates = '[]'
 WHERE import_id = @import_id AND result = '' AND outcome = ANY(@outcomes::text[]);
 
 -- name: LibraryEntriesOf :many
--- Which of some catalogue entries have a work in the user's library.
+-- Which of some catalogue entries have a work in the user's library. A work
+-- that waits to be joined with an entry's work counts too: its own entry was
+-- merged into that one. Works an admin keeps apart don't wait.
 SELECT w.meta_entry_id FROM library_entries l JOIN works w ON w.id = l.work_id
-WHERE l.user_id = @user_id AND w.meta_entry_id = ANY(@entry_ids::text[]);
+WHERE l.user_id = @user_id AND w.meta_entry_id = ANY(@entry_ids::text[])
+UNION
+SELECT o.meta_entry_id FROM work_joins j
+JOIN works o ON o.id IN (j.kept_work_id, j.joined_work_id)
+JOIN library_entries l ON l.work_id IN (j.kept_work_id, j.joined_work_id) AND l.work_id <> o.id
+WHERE j.state IN ('found', 'asked') AND l.user_id = @user_id AND o.meta_entry_id = ANY(@entry_ids::text[]);
+
+-- name: LibraryWorkWaitingToJoin :one
+-- The work in the user's library that waits to be joined with a work.
+SELECT l.work_id FROM work_joins j
+JOIN library_entries l ON l.work_id IN (j.kept_work_id, j.joined_work_id) AND l.work_id <> @work_id::uuid
+WHERE j.state IN ('found', 'asked') AND @work_id::uuid IN (j.kept_work_id, j.joined_work_id) AND l.user_id = @user_id
+ORDER BY l.added_at, l.work_id LIMIT 1;
 
 -- name: SetImportSummary :exec
 UPDATE imports SET summary = @summary WHERE id = @id;

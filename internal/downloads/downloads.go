@@ -367,7 +367,7 @@ func (s *Service) comicInfo(ctx context.Context, w db.Work, ch db.Chapter, v *db
 	default:
 		info.Manga = "No"
 	}
-	e, err := s.meta.GetEntry(ctx, w.MetaEntryID, "en", meta.Viewer{Admin: true})
+	e, err := s.meta.GetEntry(ctx, w.MetaEntryID, "en", meta.Viewer{System: true})
 	if err != nil {
 		return info
 	}

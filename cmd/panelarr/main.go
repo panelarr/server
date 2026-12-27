@@ -165,6 +165,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 		// The server still starts: degraded, and an admin can reconnect.
 		log.Error("metadata service connection", "component", "meta", "err", err)
 	}
+	// The metadata service's duplicate jobs go by its copy of the content
+	// limit.
+	go metaSvc.KeepDuplicateFilter(ctx)
 	images := imagecache.New(filepath.Join(cfg.ConfigDir, "cache", "images"))
 	signer, err := imagecache.LoadSigner(ctx, st)
 	if err != nil {

@@ -312,14 +312,18 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 	}
 	inLibrary := false
 	if p.workID.Valid {
-		w, err := s.lib.Get(ctx, m.v, p.workID.UUID)
+		w, err := s.openWork(ctx, m.v, p.workID.UUID)
 		switch {
 		case errors.Is(err, library.ErrNotFound):
-			return refuse(whyHidden)
+			why, err := s.workRefusal(ctx, m.v, p.workID.UUID)
+			if err != nil {
+				return prepared{}, err
+			}
+			return refuse(why)
 		case err != nil:
 			return prepared{}, err
 		}
-		inLibrary, p.entryID = w.InLibrary, w.MetaEntryID
+		inLibrary, p.entryID, p.workID.UUID = w.InLibrary, w.MetaEntryID, w.ID
 	}
 	if p.entryID == "" {
 		p.outcome, p.message = OutcomeNotFound, ""
@@ -347,7 +351,14 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		added, err := s.lib.AddWith(ctx, m.v, p.entryID, nil, library.AddOptions{AddedAt: addedAt, Bulk: true})
 		switch {
 		case errors.Is(err, meta.ErrNotFound):
-			return refuse(whyEntryGone)
+			why, err := s.entryRefusal(ctx, m.v, p.entryID)
+			if err != nil {
+				return prepared{}, err
+			}
+			if why == "" {
+				why = whyEntryGone
+			}
+			return refuse(why)
 		case err != nil:
 			return prepared{}, err
 		}
@@ -1019,14 +1030,18 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	w, err := s.st.GetWorkByEntry(ctx, r.EntryID)
 	switch {
 	case err == nil:
-		lw, err := s.lib.Get(ctx, v, w.ID)
+		lw, err := s.openWork(ctx, v, w.ID)
 		if errors.Is(err, library.ErrNotFound) {
-			return db.ImportItem{}, &NotAllowedError{whyHidden}
+			why, err := s.workRefusal(ctx, v, w.ID)
+			if err != nil {
+				return db.ImportItem{}, err
+			}
+			return db.ImportItem{}, &NotAllowedError{why}
 		}
 		if err != nil {
 			return db.ImportItem{}, err
 		}
-		choice.WorkID, inLibrary = uuid.NullUUID{UUID: w.ID, Valid: true}, lw.InLibrary
+		choice.EntryID, choice.WorkID, inLibrary = lw.MetaEntryID, uuid.NullUUID{UUID: lw.ID, Valid: true}, lw.InLibrary
 	case !errors.Is(err, pgx.ErrNoRows):
 		return db.ImportItem{}, err
 	}

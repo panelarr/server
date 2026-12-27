@@ -266,6 +266,12 @@ func (s *Server) SourceImage(ctx context.Context, req apigen.SourceImageRequestO
 		return nil, NewProblem(http.StatusForbidden, "bad_signature", "not an image link from this server")
 	}
 	v := s.browseViewer(ctx)
+	// The covers and icons shown on a user's own works.
+	own, err := s.deps.Library.ForImages(ctx, s.libraryViewer(ctx))
+	if err != nil {
+		return nil, err
+	}
+	v.Attached = own.Plugins().Attached
 	// Admins list absent sources too; their icons still show.
 	v.AnyKnown = icon && v.Admin
 	if _, err := s.deps.Plugins.Source(ctx, req.SourceId, v); err != nil {
@@ -273,7 +279,6 @@ func (s *Server) SourceImage(ctx context.Context, req apigen.SourceImageRequestO
 	}
 	var (
 		img imagecache.Image
-		err error
 	)
 	if icon {
 		// Icons may change; failures aren't kept, so the next request

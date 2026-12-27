@@ -45,10 +45,89 @@ type Viewer struct {
 	Grants      users.Grants
 	Admin       bool
 	HideUnknown bool
+	// MaxRating is the instance's highest content rating, or "" for none.
+	// It holds for admins too, for everything outside v's library.
+	MaxRating string
+	// System is the server's own work, which the instance's limit doesn't
+	// narrow.
+	System bool
+	// own and attached are set by InOwnLibrary.
+	own      bool
+	attached []string
+}
+
+// InOwnLibrary is v looking at a work in their library. Hiding what has no
+// content rating doesn't take such a work away: neither an unrated one, nor
+// the sources without a rating it is read from (attached). The user's ceiling
+// and allowed sources still count.
+func (v Viewer) InOwnLibrary(attached []string) Viewer {
+	v.own, v.attached = true, attached
+	return v
+}
+
+// ForImages is v as they ask for an image of a source, by a link this server
+// signed for them: InOwnLibrary with the sources any work of their library is
+// read from.
+func (s *Service) ForImages(ctx context.Context, v Viewer) (Viewer, error) {
+	v.own, v.attached = false, nil
+	if !v.HideUnknown || v.Admin {
+		return v, nil
+	}
+	works, err := s.st.LibraryWorks(ctx, v.UserID)
+	if err != nil {
+		return v, err
+	}
+	ids := make([]uuid.UUID, len(works))
+	for i, w := range works {
+		ids[i] = w.ID
+	}
+	attached, err := s.attachedSources(ctx, ids)
+	if err != nil {
+		return v, err
+	}
+	var all []string
+	for _, sources := range attached {
+		all = append(all, sources...)
+	}
+	return v.InOwnLibrary(all), nil
+}
+
+// ForWork is v as they look at a work: InOwnLibrary when it is in their
+// library. Ask it before judging a source for a work.
+func (s *Service) ForWork(ctx context.Context, v Viewer, workID uuid.UUID) (Viewer, error) {
+	v.own, v.attached = false, nil
+	if !v.HideUnknown {
+		return v, nil
+	}
+	_, err := s.st.GetLibraryEntry(ctx, db.GetLibraryEntryParams{UserID: v.UserID, WorkID: workID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	attached, err := s.attachedSources(ctx, []uuid.UUID{workID})
+	if err != nil {
+		return v, err
+	}
+	return v.InOwnLibrary(attached[workID]), nil
 }
 
 func (v Viewer) meta() meta.Viewer {
-	return meta.Viewer{Ceiling: v.Grants.ContentRatingCeiling, Admin: v.Admin}
+	return meta.Viewer{Ceiling: v.Grants.ContentRatingCeiling, Admin: v.Admin, UserID: v.UserID, System: v.System}
+}
+
+// InstanceAllows reports whether the instance's limit lets a content rating
+// show outside v's library.
+func (v Viewer) InstanceAllows(rating string) bool {
+	if v.System {
+		return true
+	}
+	rank := ratingRank(rating)
+	if rank < 0 {
+		return !v.HideUnknown || v.own
+	}
+	return v.MaxRating == "" || rank <= ratingRank(v.MaxRating)
 }
 
 // Meta is v as the metadata service sees them.
@@ -58,11 +137,11 @@ func (v Viewer) Meta() meta.Viewer { return v.meta() }
 func (v Viewer) Plugins() plugins.Viewer { return v.plugins() }
 
 func (v Viewer) plugins() plugins.Viewer {
-	return plugins.Viewer{Grants: v.Grants, Admin: v.Admin, HideUnknown: v.HideUnknown}
+	return plugins.Viewer{Grants: v.Grants, Admin: v.Admin, HideUnknown: v.HideUnknown, Attached: v.attached}
 }
 
 // adminViewer sees everything; background work (matching) uses it.
-var adminViewer = Viewer{Admin: true, Grants: users.AdminGrants()}
+var adminViewer = Viewer{Admin: true, System: true, Grants: users.AdminGrants()}
 
 // Service manages works and libraries.
 type Service struct {
@@ -117,14 +196,14 @@ func ratingRank(r string) int { return slices.Index(users.ContentRatings, r) }
 
 // AllowsRating reports whether a content rating (a work's, or a catalogue
 // entry's by its API name) is within v's ceiling; unknown ratings are
-// allowed unless the instance hides them.
+// allowed unless the instance hides them (see InOwnLibrary).
 func (v Viewer) AllowsRating(rating string) bool {
 	if v.Admin {
 		return true
 	}
 	rank := ratingRank(rating)
 	if rank < 0 {
-		return !v.HideUnknown
+		return !v.HideUnknown || v.own
 	}
 	return rank <= ratingRank(v.Grants.ContentRatingCeiling)
 }
@@ -248,6 +327,10 @@ func (s *Service) AddWith(ctx context.Context, v Viewer, entryID string, attach 
 // bringForward raises the matching and first checks a work still waits for
 // to a person's priority, when v can see the work.
 func (s *Service) bringForward(ctx context.Context, v Viewer, w db.Work) error {
+	v, err := s.ForWork(ctx, v, w.ID)
+	if err != nil {
+		return err
+	}
 	attached, err := s.attachedSources(ctx, []uuid.UUID{w.ID})
 	if err != nil || !v.Visible(w, attached[w.ID]) {
 		return err
@@ -339,7 +422,7 @@ func (s *Service) List(ctx context.Context, v Viewer, query string, after *Curso
 		}
 		for _, r := range rows {
 			cur = &Cursor{SortTitle: r.Work.SortTitle, ID: r.Work.ID}
-			if !v.Visible(r.Work, attached[r.Work.ID]) {
+			if !v.InOwnLibrary(attached[r.Work.ID]).Visible(r.Work, attached[r.Work.ID]) {
 				continue
 			}
 			if len(out.Entries) == limit {
@@ -371,7 +454,7 @@ func (s *Service) VisibleWorks(ctx context.Context, v Viewer) ([]uuid.UUID, erro
 	}
 	out := ids[:0]
 	for _, w := range works {
-		if v.Visible(w, attached[w.ID]) {
+		if v.InOwnLibrary(attached[w.ID]).Visible(w, attached[w.ID]) {
 			out = append(out, w.ID)
 		}
 	}
@@ -411,6 +494,9 @@ func (s *Service) Get(ctx context.Context, v Viewer, id uuid.UUID) (Work, error)
 	if err != nil {
 		return Work{}, err
 	}
+	if v, err = s.ForWork(ctx, v, id); err != nil {
+		return Work{}, err
+	}
 	if !v.Visible(w, attached[id]) {
 		return Work{}, ErrNotFound
 	}
@@ -419,6 +505,8 @@ func (s *Service) Get(ctx context.Context, v Viewer, id uuid.UUID) (Work, error)
 		out.InLibrary, out.AddedAt = true, &le.AddedAt
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return Work{}, err
+	} else if !v.InstanceAllows(w.ContentRating) {
+		return Work{}, ErrNotFound
 	}
 	srcs, err := s.host.Sources(ctx, v.plugins(), false)
 	if err != nil {

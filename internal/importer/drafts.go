@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -290,8 +291,9 @@ func (s *Service) StartPreview(ctx context.Context, userID, id uuid.UUID) (db.Im
 }
 
 // Rematch matches the items of a list again that have one of the outcomes
-// (not_found, needs_choice) and weren't chosen, skipped or applied, once
-// its preview or apply is over. The import then is in preview again, and
+// (not_found, needs_choice, not_allowed) and weren't chosen, skipped or
+// applied, once its preview or apply is over. A backup takes not_allowed
+// only. The import then is in preview again, and
 // applying it goes on with what is new.
 func (s *Service) Rematch(ctx context.Context, userID, id uuid.UUID, outcomes []string) (db.Import, error) {
 	if _, err := s.Get(ctx, userID, id); err != nil { // settles dead imports, too
@@ -308,7 +310,9 @@ func (s *Service) Rematch(ctx context.Context, userID, id uuid.UUID, outcomes []
 			return err
 		}
 		switch {
-		case cur.Format != FormatList || cur.State == StateDraft:
+		// A backup is matched again only for what the content limit or the
+		// account's grants refused: they may allow it by now.
+		case cur.State == StateDraft || (cur.Format != FormatList && !slices.Equal(outcomes, []string{OutcomeNotAllowed})):
 			return ErrRematchState
 		case cur.State == StatePreviewing || cur.State == StateApplying:
 			return ErrRunning

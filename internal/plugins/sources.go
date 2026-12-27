@@ -229,20 +229,17 @@ func (h *Host) SetSourceEnabled(ctx context.Context, id string, enabled bool) (S
 	return out, nil
 }
 
-// call resolves a source v may use and the plugin client serving it.
-func (h *Host) call(ctx context.Context, v Viewer, id string, need string) (Source, client.Client, error) {
+// call resolves a source v may use, for a call that needs a capability ("" for
+// none).
+func (h *Host) call(ctx context.Context, v Viewer, id string, need string) (Source, error) {
 	s, err := h.Source(ctx, id, v)
 	if err != nil {
-		return Source{}, nil, err
+		return Source{}, err
 	}
 	if need != "" && !slices.Contains(s.Capabilities, need) {
-		return Source{}, nil, ErrUnsupported
+		return Source{}, ErrUnsupported
 	}
-	c, err := h.Client(ctx, s.PluginID)
-	if err != nil {
-		return Source{}, nil, err
-	}
-	return s, c, nil
+	return s, nil
 }
 
 // Page is one page of series from a source.
@@ -253,11 +250,11 @@ type Page struct {
 
 // Popular lists a source's popular series.
 func (h *Host) Popular(ctx context.Context, v Viewer, id string, page uint32) (Page, error) {
-	s, c, err := h.call(ctx, v, id, "")
+	s, err := h.call(ctx, v, id, "")
 	if err != nil {
 		return Page{}, err
 	}
-	res, err := c.Popular(ctx, &sourcev1.PopularRequest{SourceId: s.SourceID, Page: page})
+	res, err := send(ctx, h, s.PluginID, only(s), 0, client.Client.Popular, &sourcev1.PopularRequest{SourceId: s.SourceID, Page: page})
 	if err != nil {
 		return Page{}, err
 	}
@@ -266,11 +263,11 @@ func (h *Host) Popular(ctx context.Context, v Viewer, id string, page uint32) (P
 
 // Latest lists a source's latest updates.
 func (h *Host) Latest(ctx context.Context, v Viewer, id string, page uint32) (Page, error) {
-	s, c, err := h.call(ctx, v, id, "latest")
+	s, err := h.call(ctx, v, id, "latest")
 	if err != nil {
 		return Page{}, err
 	}
-	res, err := c.Latest(ctx, &sourcev1.LatestRequest{SourceId: s.SourceID, Page: page})
+	res, err := send(ctx, h, s.PluginID, only(s), 0, client.Client.Latest, &sourcev1.LatestRequest{SourceId: s.SourceID, Page: page})
 	if err != nil {
 		return Page{}, err
 	}
@@ -283,14 +280,14 @@ func (h *Host) Search(ctx context.Context, v Viewer, id, query string, page uint
 	if query == "" && len(filters) > 0 {
 		need = "filters"
 	}
-	s, c, err := h.call(ctx, v, id, need)
+	s, err := h.call(ctx, v, id, need)
 	if err != nil {
 		return Page{}, err
 	}
 	if len(filters) > 0 && !slices.Contains(s.Capabilities, "filters") {
 		return Page{}, ErrUnsupported
 	}
-	res, err := c.Search(ctx, &sourcev1.SearchRequest{SourceId: s.SourceID, Page: page, Query: query, Filters: filters})
+	res, err := send(ctx, h, s.PluginID, only(s), 0, client.Client.Search, &sourcev1.SearchRequest{SourceId: s.SourceID, Page: page, Query: query, Filters: filters})
 	if err != nil {
 		return Page{}, err
 	}
@@ -299,20 +296,20 @@ func (h *Host) Search(ctx context.Context, v Viewer, id, query string, page uint
 
 // Filters returns a source's search filters.
 func (h *Host) Filters(ctx context.Context, v Viewer, id string) (*sourcev1.GetFiltersResponse, error) {
-	s, c, err := h.call(ctx, v, id, "filters")
+	s, err := h.call(ctx, v, id, "filters")
 	if err != nil {
 		return nil, err
 	}
-	return c.GetFilters(ctx, &sourcev1.GetFiltersRequest{SourceId: s.SourceID})
+	return send(ctx, h, s.PluginID, only(s), 0, client.Client.GetFilters, &sourcev1.GetFiltersRequest{SourceId: s.SourceID})
 }
 
 // Series returns a series' details.
 func (h *Host) Series(ctx context.Context, v Viewer, id, key string) (*sourcev1.Series, error) {
-	s, c, err := h.call(ctx, v, id, "")
+	s, err := h.call(ctx, v, id, "")
 	if err != nil {
 		return nil, err
 	}
-	res, err := c.GetSeries(ctx, &sourcev1.GetSeriesRequest{SourceId: s.SourceID, Key: key})
+	res, err := send(ctx, h, s.PluginID, only(s), 0, client.Client.GetSeries, &sourcev1.GetSeriesRequest{SourceId: s.SourceID, Key: key})
 	if err != nil {
 		return nil, err
 	}
@@ -327,11 +324,11 @@ func (h *Host) Chapters(ctx context.Context, v Viewer, id, key string) ([]*sourc
 // ListChapters lists a series' chapters; refresh asks the plugin to skip
 // its cache (update checks).
 func (h *Host) ListChapters(ctx context.Context, v Viewer, id, key string, refresh bool) ([]*sourcev1.Chapter, error) {
-	s, c, err := h.call(ctx, v, id, "")
+	s, err := h.call(ctx, v, id, "")
 	if err != nil {
 		return nil, err
 	}
-	res, err := c.ListChapters(ctx, &sourcev1.ListChaptersRequest{SourceId: s.SourceID, SeriesKey: key, Refresh: refresh})
+	res, err := send(ctx, h, s.PluginID, only(s), 0, client.Client.ListChapters, &sourcev1.ListChaptersRequest{SourceId: s.SourceID, SeriesKey: key, Refresh: refresh})
 	if err != nil {
 		return nil, err
 	}
@@ -341,11 +338,19 @@ func (h *Host) ListChapters(ctx context.Context, v Viewer, id, key string, refre
 // Image fetches an image through the source's plugin (its headers and
 // network settings apply).
 func (h *Host) Image(ctx context.Context, v Viewer, id, ref string) (string, []byte, error) {
-	s, c, err := h.call(ctx, v, id, "")
+	s, err := h.call(ctx, v, id, "")
 	if err != nil {
 		return "", nil, err
 	}
-	return client.ReadImage(ctx, c, &sourcev1.FetchImageRequest{SourceId: s.SourceID, Ref: ref}, MaxImageBytes)
+	type image struct {
+		contentType string
+		data        []byte
+	}
+	img, err := ask(ctx, h, s.PluginID, only(s), 0, func(ctx context.Context, c client.Client) (image, error) {
+		ct, data, err := client.ReadImage(ctx, c, &sourcev1.FetchImageRequest{SourceId: s.SourceID, Ref: ref}, MaxImageBytes)
+		return image{ct, data}, err
+	})
+	return img.contentType, img.data, err
 }
 
 // PackageIconRef is a source's icon ref meaning "its package's icon", for
@@ -363,8 +368,12 @@ func (h *Host) SourceIcon(ctx context.Context, v Viewer, id, ref string) (string
 	if err != nil {
 		return "", nil, err
 	}
+	profile, err := h.profileOf(ctx, s.PluginID, s.PackageID, s.ID)
+	if err != nil {
+		return "", nil, err
+	}
 	if ref != PackageIconRef {
-		ct, body, err := h.Icon(ctx, s.PluginID, ref)
+		ct, body, err := h.icon(ctx, s.PluginID, ref, only(s), profile)
 		if !errors.Is(err, ErrNotFound) {
 			return ct, body, err
 		}
@@ -372,7 +381,7 @@ func (h *Host) SourceIcon(ctx context.Context, v Viewer, id, ref string) (string
 	if s.PackageID == "" {
 		return "", nil, ErrNotFound
 	}
-	return h.PackageIcon(ctx, s.PluginID, s.PackageID)
+	return h.packageIcon(ctx, s.PluginID, s.PackageID, profile)
 }
 
 // Resolved is a series found from a pasted URL.
@@ -388,7 +397,8 @@ type Resolved struct {
 // still find the series another way (e.g. by searching the site), and says
 // so with best_effort. A plugin that doesn't implement ResolveUrl, fails
 // or knows nothing is skipped. A best-effort answer is used only when no
-// plugin knows the URL for certain. ErrNotFound when none knows the URL.
+// plugin knows the URL for certain. ErrNotFound when none knows the URL, but
+// a *NotReadyError when one of them couldn't be asked.
 func (h *Host) ResolveURL(ctx context.Context, v Viewer, rawURL string) (Resolved, error) {
 	srcs, err := h.Sources(ctx, v, false)
 	if err != nil {
@@ -414,13 +424,19 @@ func (h *Host) ResolveURL(ctx context.Context, v Viewer, rawURL string) (Resolve
 			return 1
 		}
 	})
-	var guess *Resolved
+	var (
+		guess  *Resolved
+		unable *NotReadyError
+	)
 	for _, id := range order {
-		c, err := h.Client(ctx, id)
-		if err != nil {
+		// Within callTimeout: plugins are asked one after another, so one
+		// that hangs (a best-effort search can take as long as the site's
+		// search) mustn't hold up the others. The plugin picks the source, so
+		// all of them need their profiles.
+		res, err := send(ctx, h, id, anySource, callTimeout, client.Client.ResolveUrl, &sourcev1.ResolveUrlRequest{Url: rawURL})
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabled) || errors.As(err, &unable) {
 			continue
 		}
-		res, err := h.resolveURL(ctx, c, rawURL)
 		if err != nil {
 			if connect.CodeOf(err) != connect.CodeUnimplemented && connect.CodeOf(err) != connect.CodeNotFound {
 				h.log.WarnContext(ctx, "resolve url failed", "plugin", id, "err", errorMessage(err))
@@ -445,25 +461,19 @@ func (h *Host) ResolveURL(ctx context.Context, v Viewer, rawURL string) (Resolve
 	if guess != nil {
 		return *guess, nil
 	}
+	if unable != nil {
+		return Resolved{}, unable
+	}
 	return Resolved{}, ErrNotFound
-}
-
-// resolveURL asks one plugin, within callTimeout: plugins are asked one
-// after another, so one that hangs (a best-effort search can take as long
-// as the site's search) mustn't hold up the others.
-func (h *Host) resolveURL(ctx context.Context, c client.Client, rawURL string) (*sourcev1.ResolveUrlResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	return c.ResolveUrl(ctx, &sourcev1.ResolveUrlRequest{Url: rawURL})
 }
 
 // Pages lists a chapter's pages in reading order.
 func (h *Host) Pages(ctx context.Context, v Viewer, id, chapterKey string) ([]*sourcev1.Page, error) {
-	s, c, err := h.call(ctx, v, id, "")
+	s, err := h.call(ctx, v, id, "")
 	if err != nil {
 		return nil, err
 	}
-	res, err := c.ListPages(ctx, &sourcev1.ListPagesRequest{SourceId: s.SourceID, ChapterKey: chapterKey})
+	res, err := send(ctx, h, s.PluginID, only(s), 0, client.Client.ListPages, &sourcev1.ListPagesRequest{SourceId: s.SourceID, ChapterKey: chapterKey})
 	if err != nil {
 		return nil, err
 	}
@@ -507,17 +517,15 @@ func shown(schema, values map[string]any) map[string]any {
 
 // Settings returns a source's settings, read from its plugin.
 func (h *Host) Settings(ctx context.Context, id string) (SourceSettings, error) {
-	s, c, err := h.call(ctx, settingsViewer, id, "settings")
+	s, err := h.call(ctx, settingsViewer, id, "settings")
 	if err != nil {
 		return SourceSettings{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	sch, err := c.GetSettingsSchema(ctx, &sourcev1.GetSettingsSchemaRequest{SourceId: s.SourceID})
+	sch, err := send(ctx, h, s.PluginID, noSource, callTimeout, client.Client.GetSettingsSchema, &sourcev1.GetSettingsSchemaRequest{SourceId: s.SourceID})
 	if err != nil {
 		return SourceSettings{}, err
 	}
-	vals, err := c.GetSettings(ctx, &sourcev1.GetSettingsRequest{SourceId: s.SourceID})
+	vals, err := send(ctx, h, s.PluginID, noSource, callTimeout, client.Client.GetSettings, &sourcev1.GetSettingsRequest{SourceId: s.SourceID})
 	if err != nil {
 		return SourceSettings{}, err
 	}
@@ -528,13 +536,11 @@ func (h *Host) Settings(ctx context.Context, id string) (SourceSettings, error) 
 // SetSettings changes some of a source's settings (keys left out keep
 // their value; a secret left empty too) and returns them all.
 func (h *Host) SetSettings(ctx context.Context, id string, values map[string]any) (SourceSettings, error) {
-	s, c, err := h.call(ctx, settingsViewer, id, "settings")
+	s, err := h.call(ctx, settingsViewer, id, "settings")
 	if err != nil {
 		return SourceSettings{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	sch, err := c.GetSettingsSchema(ctx, &sourcev1.GetSettingsSchemaRequest{SourceId: s.SourceID})
+	sch, err := send(ctx, h, s.PluginID, noSource, callTimeout, client.Client.GetSettingsSchema, &sourcev1.GetSettingsSchemaRequest{SourceId: s.SourceID})
 	if err != nil {
 		return SourceSettings{}, err
 	}
@@ -551,7 +557,7 @@ func (h *Host) SetSettings(ctx context.Context, id string, values map[string]any
 	if err != nil {
 		return SourceSettings{}, fmt.Errorf("%w: %w", ErrBadConfig, err)
 	}
-	res, err := c.SetSettings(ctx, &sourcev1.SetSettingsRequest{SourceId: s.SourceID, Values: st})
+	res, err := send(ctx, h, s.PluginID, only(s), callTimeout, client.Client.SetSettings, &sourcev1.SetSettingsRequest{SourceId: s.SourceID, Values: st})
 	if err != nil {
 		return SourceSettings{}, err
 	}

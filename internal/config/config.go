@@ -63,6 +63,9 @@ type Config struct {
 	// MCPEnabled serves the MCP endpoint for AI assistants at /mcp. Off by
 	// default.
 	MCPEnabled bool
+	// SetupCode is the code creating the first account takes; empty: the
+	// server makes one at each start and logs it. Never logged when set.
+	SetupCode string
 }
 
 // OIDC configures signing in with an OpenID Connect provider. It is off
@@ -127,6 +130,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("listen", c.Listen), slog.String("database_url", redactURL(c.DatabaseURL)),
 		slog.String("config_dir", c.ConfigDir), slog.String("data_dir", c.DataDir),
 		slog.String("base_url", c.BaseURL), slog.Bool("secret_key_set", c.SecretKey != ""),
+		slog.Bool("setup_code_set", c.SetupCode != ""),
 		slog.Any("trusted_proxies", c.TrustedProxies), slog.String("meta_url", c.MetaURL),
 		slog.Bool("meta_api_key_set", c.MetaAPIKey != ""), slog.String("web_dir", c.WebDir),
 		slog.String("log_format", c.Log.Format), slog.String("log_level", c.Log.Level),
@@ -189,6 +193,7 @@ const (
 	EnvMetaAPIKey     = "PANELARR_META_KEY" //nolint:gosec // a variable name, not a credential
 	EnvWebDir         = "PANELARR_WEB_DIR"
 	EnvMCPEnabled     = "PANELARR_MCP_ENABLED"
+	EnvSetupCode      = "PANELARR_SETUP_CODE"
 
 	EnvOIDCIssuer           = "PANELARR_OIDC_ISSUER"
 	EnvOIDCClientID         = "PANELARR_OIDC_CLIENT_ID"
@@ -277,6 +282,7 @@ func (f *Flags) Load(getenv func(string) string) (Config, error) {
 		SecretKey:  strings.TrimSpace(getenv(EnvSecretKey)),
 		MetaURL:    strings.TrimRight(strings.TrimSpace(getenv(EnvMetaURL)), "/"),
 		MetaAPIKey: strings.TrimSpace(getenv(EnvMetaAPIKey)),
+		SetupCode:  strings.TrimSpace(getenv(EnvSetupCode)),
 		WebDir:     strings.TrimSpace(getenv(EnvWebDir)),
 	}
 	proxies, err := parsePrefixes(pick(f.trustedProxies, EnvTrustedProxies, DefaultTrustedProxies))

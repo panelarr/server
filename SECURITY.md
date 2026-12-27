@@ -13,6 +13,7 @@ The server is in early development. Only the latest commit on `main` gets fixes.
 ## Threat model in short
 
 - **Internet-facing by default.** Many installs sit behind a reverse proxy on the public internet, so the server treats every request as untrusted.
+- **First run.** Until the first account exists, creating it takes a setup code that only someone who can read the server's log or configuration knows.
 - **Many users, shared content.** Every API call, including page and file streaming, checks what the caller may see. One user can never read another user's library, progress or keys.
 - **Plugins are separate programs.** Source plugins run out of process and are reached over the network. Only add plugins you trust.
 - **Secrets** (plugin and service keys, storage credentials) are encrypted at rest, never logged and never returned by the API once set.

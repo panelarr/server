@@ -156,6 +156,13 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	}
 	authSvc := auth.NewService(st, auth.NewHasher(auth.DefaultArgon2, 4), logging.Component(log, "auth"))
 	usersSvc := users.NewService(st, authSvc, logging.Component(log, "users"))
+	setupCode, err := usersSvc.PrepareSetup(ctx, cfg.SetupCode)
+	if err != nil {
+		return fmt.Errorf("%s: %w", config.EnvSetupCode, err)
+	}
+	if setupCode != "" {
+		logSetupCode(ctx, logging.Component(log, "setup"), setupCode, cfg.SetupCode != "", cfg.BaseURL)
+	}
 	hub := events.NewHub()
 	lim := limits.NewRegistry()
 
@@ -316,6 +323,22 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 		servers = append(servers, &namedServer{name: "metrics", addr: cfg.Metrics.Listen, srv: srv})
 	}
 	return runServers(ctx, log, servers, ready)
+}
+
+// logSetupCode says which code creating the first account takes, and where
+// to enter it. A code the operator set isn't repeated. The line goes to the
+// handler itself, so it shows at every log level: without it nobody could
+// set the server up.
+func logSetupCode(ctx context.Context, log *slog.Logger, code string, chosen bool, baseURL string) {
+	where := "open Panelarr in your browser"
+	if baseURL != "" {
+		where = "open " + baseURL + " in your browser"
+	}
+	msg := "first-run setup code: " + code + " (" + where + " and enter it to create the admin account)"
+	if chosen {
+		msg = "first-run setup code is set by " + config.EnvSetupCode + " (" + where + " and enter it to create the admin account)"
+	}
+	_ = log.Handler().Handle(ctx, slog.NewRecord(time.Now(), slog.LevelWarn, msg, 0))
 }
 
 type namedServer struct {

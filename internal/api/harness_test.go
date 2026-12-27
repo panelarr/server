@@ -105,6 +105,9 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	st := storetest.New(t)
 	a := auth.NewService(st, auth.NewHasher(fastArgon2, 4), nil)
 	u := users.NewService(st, a, nil)
+	if _, err := u.PrepareSetup(context.Background(), setupCode); err != nil {
+		t.Fatal(err)
+	}
 	box := secret.NewBox("", filepath.Join(t.TempDir(), "secret.key"))
 	m := meta.NewService(st, box, meta.Conn{}, nil)
 	host := plugins.NewHost(st, box, plugins.RemoteDialer, nil)
@@ -333,14 +336,17 @@ func (c *client) expectProblem(method, path string, body any, status int, code s
 	return p
 }
 
-const adminPassword = "correct horse battery"
+const (
+	adminPassword = "correct horse battery"
+	setupCode     = "test-setup-code-1234"
+)
 
 // setupAdmin creates the first admin and returns a signed-in client.
 func (h *harness) setupAdmin() (*client, apigen.User) {
 	h.t.Helper()
 	c := h.client()
 	res := call[apigen.LoginResponse](c, http.MethodPost, "/api/v1/setup/admin",
-		map[string]string{"username": "Admin", "password": adminPassword}, http.StatusCreated)
+		map[string]string{"username": "Admin", "password": adminPassword, "setup_code": setupCode}, http.StatusCreated)
 	c.csrf = res.CsrfToken
 	return c, res.User
 }

@@ -129,6 +129,7 @@ type Service struct {
 	log    *slog.Logger
 	now    func() time.Time
 	hasAny atomic.Bool // once true, stays true: the last admin can't be deleted
+	setup  *setupGate
 
 	// adminsCounted, when set, runs after a role sync counted the
 	// enabled admins and before it acts on the count (tests only).
@@ -140,7 +141,7 @@ func NewService(st *store.Store, a *auth.Service, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{st: st, auth: a, log: log, now: time.Now}
+	return &Service{st: st, auth: a, log: log, now: time.Now, setup: newSetupGate()}
 }
 
 // NewUser is a user to create.
@@ -185,7 +186,6 @@ func (s *Service) create(ctx context.Context, q *db.Queries, n NewUser) (db.User
 	if err != nil {
 		return db.User{}, err
 	}
-	s.hasAny.Store(true)
 	return u, nil
 }
 

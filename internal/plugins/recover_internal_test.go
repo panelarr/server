@@ -115,7 +115,7 @@ func TestLoadMakesEveryClientAvailableBeforeWaiting(t *testing.T) {
 	t.Parallel()
 	clock := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	h := startingHost(clock)
-	h.clients = map[string]client.Client{}
+	h.sessions = map[string]*session{}
 	down := &lateClient{clock: clock, up: clock.t.Add(time.Hour)}
 	up := &lateClient{clock: clock, up: clock.t}
 	h.dial = func(url, _ string) client.Client {
@@ -127,7 +127,7 @@ func TestLoadMakesEveryClientAvailableBeforeWaiting(t *testing.T) {
 	var waits, without int
 	h.sleep = func(ctx context.Context, d time.Duration) bool {
 		waits++
-		if h.loaded("b") != up {
+		if s := h.session("b"); s == nil || s.client != up {
 			without++
 		}
 		return clock.sleep(ctx, d)

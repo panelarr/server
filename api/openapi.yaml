@@ -188,7 +188,14 @@ paths:
       operationId: createSetupAdmin
       tags: [setup]
       summary: Create the first account (the admin)
-      description: Works only while no account exists; afterwards it answers `409` with code `already_set_up`. Signs the new admin in (sets the session cookies).
+      description: |
+        Works only while no account exists; afterwards it answers `409` with
+        code `already_set_up`. It takes the setup code the server's log
+        names, or the one set with `PANELARR_SETUP_CODE`: without it or with
+        a wrong one the answer is `403` with code `setup_code_invalid`, and
+        after too many wrong ones `429` with code `rate_limited` and a
+        `Retry-After` header; the right code is accepted even then. Signs the new admin in (sets the session
+        cookies).
       security: []
       x-panelarr-access: public
       x-panelarr-setup: true
@@ -9997,11 +10004,14 @@ components:
 
     SetupStatus:
       type: object
-      required: [admin_created, meta_configured, meta_ready, completed]
+      required: [admin_created, setup_code_required, meta_configured, meta_ready, completed]
       properties:
         admin_created:
           type: boolean
           description: The first account exists.
+        setup_code_required:
+          type: boolean
+          description: Creating the first account takes a setup code (`POST /setup/admin`).
         meta_configured:
           type: boolean
           description: The metadata service is connected.
@@ -10018,6 +10028,13 @@ components:
       type: object
       required: [username, password]
       properties:
+        setup_code:
+          type: string
+          maxLength: 128
+          description: |
+            The setup code from the server's log or from
+            `PANELARR_SETUP_CODE`. Letter case, spaces and dashes don't
+            matter. Needed while `setup_code_required` is true.
         username:
           $ref: "#/components/schemas/Username"
         password:

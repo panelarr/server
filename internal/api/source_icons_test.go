@@ -100,6 +100,14 @@ func TestSourceIcons(t *testing.T) {
 		t.Fatalf("the plugin's key went elsewhere: %q", got)
 	}
 
+	// Under a profile it can't follow it isn't fetched, but one that's cached
+	// still shows.
+	call[apigen.NetworkProfile](admin, http.MethodPost, "/api/v1/network/profiles", map[string]any{"id": "slow", "name": "Slow", "concurrency": 1}, 201)
+	call[apigen.NetworkAssignment](admin, http.MethodPut, "/api/v1/network/assignments", map[string]any{"target_kind": "source", "target_id": "fake:2001", "profile_id": "slow"}, 200)
+	if res := admin.do(http.MethodGet, byID["fake:2001"], nil); res.status != 200 {
+		t.Fatalf("cached icon under a profile %d", res.status)
+	}
+
 	// An absent source's icon still shows on the admin's list; users don't
 	// get it.
 	if _, err := fake.UninstallPackage(context.Background(), &sourcev1.UninstallPackageRequest{PackageId: "example.comics"}); err != nil {

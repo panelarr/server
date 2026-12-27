@@ -10,6 +10,7 @@ import (
 	"time"
 
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
+	"github.com/panelarr/source-api/sdk/plugin"
 	"github.com/panelarr/source-api/sdk/plugintest"
 
 	"github.com/panelarr/server/internal/api/apigen"
@@ -21,8 +22,9 @@ type pushFake struct {
 	*plugintest.Fake
 	instance atomic.Value
 	pushes   atomic.Int64
-	// slow delays each push.
-	slow atomic.Int64
+	// slow delays each push; refuse fails them.
+	slow   atomic.Int64
+	refuse atomic.Bool
 }
 
 func (f *pushFake) Health(context.Context, *sourcev1.HealthRequest) (*sourcev1.HealthResponse, error) {
@@ -33,6 +35,9 @@ func (f *pushFake) Health(context.Context, *sourcev1.HealthRequest) (*sourcev1.H
 func (f *pushFake) SetNetworkProfile(ctx context.Context, r *sourcev1.SetNetworkProfileRequest) (*sourcev1.SetNetworkProfileResponse, error) {
 	f.pushes.Add(1)
 	time.Sleep(time.Duration(f.slow.Load()))
+	if f.refuse.Load() {
+		return nil, plugin.Errorf(plugin.CodeInternal, "no room")
+	}
 	return f.Fake.SetNetworkProfile(ctx, r)
 }
 
@@ -115,6 +120,29 @@ func TestNetworkProfilesPush(t *testing.T) {
 	if n := fake.pushes.Load() - before; n != 2 {
 		t.Fatalf("%d pushes after a restart, want 2", n)
 	}
+}
+
+// A source whose profile the plugin didn't take isn't used, and says why.
+func TestSourceWithoutItsProfile(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	admin, _ := h.setupAdmin()
+	fake := &pushFake{Fake: plugintest.New()}
+	fake.instance.Store("one")
+	fake.refuse.Store(true)
+	call[apigen.Plugin](admin, http.MethodPost, "/api/v1/plugins", map[string]string{"url": pluginstest.Serve(t, fake, pluginKey), "api_key": pluginKey}, 201)
+	call[apigen.NetworkProfile](admin, http.MethodPost, "/api/v1/network/profiles", map[string]any{"id": "slow", "name": "Slow", "concurrency": 1}, 201)
+	call[apigen.NetworkAssignment](admin, http.MethodPut, "/api/v1/network/assignments", map[string]any{"target_kind": "source", "target_id": "fake:1001", "profile_id": "slow"}, 200)
+	p := admin.expectProblem(http.MethodGet, "/api/v1/sources/fake:1001/popular", nil, 502, "source_failed")
+	if deref(p.Detail) != "the plugin hasn't taken this source's network profile" {
+		t.Fatalf("detail %q", deref(p.Detail))
+	}
+	if st := pushStates(t, admin); st["fake:1001"] != apigen.NetworkPushStateFailed {
+		t.Fatalf("states %v", st)
+	}
+	call[apigen.SourceSeriesPage](admin, http.MethodGet, "/api/v1/sources/fake:2001/popular", nil, 200)
+	fake.refuse.Store(false)
+	call[apigen.SourceSeriesPage](admin, http.MethodGet, "/api/v1/sources/fake:1001/popular", nil, 200)
 }
 
 func TestNetworkChangeDuringPush(t *testing.T) {

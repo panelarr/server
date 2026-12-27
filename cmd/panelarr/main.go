@@ -310,7 +310,10 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	if m != nil && cfg.Metrics.Listen != "" {
 		mux := http.NewServeMux()
 		mux.Handle("GET /metrics", m.Handler())
-		servers = append(servers, &namedServer{name: "metrics", addr: cfg.Metrics.Listen, srv: newHTTPServer(mux)})
+		srv := newHTTPServer(mux)
+		// Nothing here takes a body or streams one in.
+		srv.ReadTimeout = 30 * time.Second
+		servers = append(servers, &namedServer{name: "metrics", addr: cfg.Metrics.Listen, srv: srv})
 	}
 	return runServers(ctx, log, servers, ready)
 }

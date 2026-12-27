@@ -88,6 +88,9 @@ type Deps struct {
 	TrustedProxies []netip.Prefix
 	// Web serves the web app for every path nothing else answers (optional).
 	Web http.Handler
+	// Bodies limits how long receiving a request body may take; zero
+	// means the defaults.
+	Bodies BodyTimes
 
 	// mcpTools lets tests register further MCP tools.
 	mcpTools []func(*mcp.Server)
@@ -122,7 +125,7 @@ func NewHandler(deps Deps) (http.Handler, error) {
 	s := &Server{deps: deps, policies: pols, iconWarnings: newLogThrottle(10 * time.Minute)}
 
 	r := chi.NewRouter()
-	r.Use(withRequestID, observe(deps.Log, deps.Metrics), recoverer(deps.Log))
+	r.Use(withRequestID, limitBodyTime(deps.Bodies), observe(deps.Log, deps.Metrics), recoverer(deps.Log))
 	r.With(apiHeaders).Get("/healthz", healthz)
 	r.With(apiHeaders).Get("/readyz", readyz(deps.Checks))
 	if deps.Web != nil {

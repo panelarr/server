@@ -603,6 +603,16 @@ func TestPushTaskGoesOnAfterAPluginError(t *testing.T) {
 	}
 }
 
+// A lookup that couldn't ask a plugin says why, not that nothing knows the URL.
+func TestLookupDuringAFailedPush(t *testing.T) {
+	t.Parallel()
+	h, n, _, w := newSiteWorld(t, nil)
+	assign(t, n, network.KindPlugin, "fake")
+	w.setRefuse("1001")
+	_, err := h.ResolveURL(context.Background(), admin(), w.run.Load().Sources[0].Series[0].Series.GetUrl())
+	wantNoProfile(t, err)
+}
+
 // Icons on other addresses follow the source's profile.
 func TestIconsElsewhere(t *testing.T) {
 	t.Parallel()

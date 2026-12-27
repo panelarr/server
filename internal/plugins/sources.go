@@ -397,7 +397,8 @@ type Resolved struct {
 // still find the series another way (e.g. by searching the site), and says
 // so with best_effort. A plugin that doesn't implement ResolveUrl, fails
 // or knows nothing is skipped. A best-effort answer is used only when no
-// plugin knows the URL for certain. ErrNotFound when none knows the URL.
+// plugin knows the URL for certain. ErrNotFound when none knows the URL, but
+// a *NotReadyError when one of them couldn't be asked.
 func (h *Host) ResolveURL(ctx context.Context, v Viewer, rawURL string) (Resolved, error) {
 	srcs, err := h.Sources(ctx, v, false)
 	if err != nil {
@@ -423,14 +424,17 @@ func (h *Host) ResolveURL(ctx context.Context, v Viewer, rawURL string) (Resolve
 			return 1
 		}
 	})
-	var guess *Resolved
+	var (
+		guess  *Resolved
+		unable *NotReadyError
+	)
 	for _, id := range order {
 		// Within callTimeout: plugins are asked one after another, so one
 		// that hangs (a best-effort search can take as long as the site's
 		// search) mustn't hold up the others. The plugin picks the source, so
 		// all of them need their profiles.
 		res, err := send(ctx, h, id, anySource, callTimeout, client.Client.ResolveUrl, &sourcev1.ResolveUrlRequest{Url: rawURL})
-		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabled) {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabled) || errors.As(err, &unable) {
 			continue
 		}
 		if err != nil {
@@ -456,6 +460,9 @@ func (h *Host) ResolveURL(ctx context.Context, v Viewer, rawURL string) (Resolve
 	}
 	if guess != nil {
 		return *guess, nil
+	}
+	if unable != nil {
+		return Resolved{}, unable
 	}
 	return Resolved{}, ErrNotFound
 }

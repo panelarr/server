@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/users"
 )
@@ -35,6 +36,10 @@ func domainError(err error) error {
 		return NewProblem(http.StatusConflict, "last_admin", "the last enabled admin can't be disabled, demoted or deleted")
 	case errors.Is(err, users.ErrCannotChangeSelf):
 		return NewProblem(http.StatusConflict, "cannot_change_self", "admins can't disable, demote or delete themselves")
+	case errors.Is(err, users.ErrSetupCode):
+		msg := "missing or wrong setup code: the server's log says which code to use"
+		return &Problem{Status: http.StatusForbidden, Code: "setup_code_invalid", Detail: msg,
+			Fields: []apigen.FieldError{{Field: "setup_code", Message: msg}}}
 	case errors.Is(err, users.ErrAlreadySetUp):
 		return NewProblem(http.StatusConflict, "already_set_up", "the first account already exists")
 	case errors.Is(err, users.ErrInviteInvalid):

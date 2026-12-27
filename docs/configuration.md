@@ -12,17 +12,36 @@ Panelarr follows the *arr* convention: only what the server needs before it can 
 | `PANELARR_LOG_FORMAT` | `--log-format` | `json` | `json` (one object per line) or `text`. |
 | `PANELARR_LOG_LEVEL` | `--log-level` | `info` | `debug`, `info`, `warn` or `error`. |
 | `PANELARR_SECRET_KEY` | | (empty) | Key that encrypts stored secrets (service and plugin keys, storage credentials): base64 of 32 bytes, e.g. `openssl rand -base64 32`. Empty: a key file `secret.key` in the config directory, created on first use. Back it up with the database: without it, stored secrets can't be read. |
+| `PANELARR_SETUP_CODE` | | (empty) | The [setup code](#first-run-setup) creating the first account takes, for automated installs: at least 16 characters besides spaces and dashes, at most 128. Empty: the server makes one at each start and logs it. Ignored once an account exists. |
 | `PANELARR_META_URL` | | (empty) | The metadata service, e.g. `http://meta:8901`. Set it (with `PANELARR_META_KEY`) to fix the connection in the environment; leave it empty to connect the service in the first-run wizard instead. |
 | `PANELARR_META_KEY` | | (empty) | An API key of the metadata service with the `admin` scope. |
 | `PANELARR_WEB_DIR` | | (empty) | Serve the web app from this directory (a local build) instead of the one built into the binary. For development. |
-| `PANELARR_TRUSTED_PROXIES` | `--trusted-proxies` | loopback and private networks | Comma-separated networks (or addresses) of reverse proxies whose `X-Forwarded-For` header is believed, or `none`. The client address is used for login limits and the session list. |
+| `PANELARR_TRUSTED_PROXIES` | `--trusted-proxies` | loopback and private networks | Comma-separated networks (or addresses) of reverse proxies whose `X-Forwarded-For` header is believed, or `none`. The client address is used for login limits and the session list; see [trusted proxies](#trusted-proxies) before keeping the default. |
 | `PANELARR_MCP_ENABLED` | `--mcp` | `false` | Serve the MCP endpoint for AI assistants at `/mcp`, to personal API keys. Off, the path answers 404. See [AI assistants (MCP)](mcp.md). |
 | `PANELARR_METRICS_ENABLED` | `--metrics` | `false` | Serve Prometheus metrics. |
 | `PANELARR_METRICS_LISTEN` | `--metrics-listen` | (empty) | Address of a separate metrics listener, e.g. `127.0.0.1:9464`. Empty: `/metrics` is served on the API port, only to API keys with the `metrics:read` scope. |
 
 Flags win over environment variables.
 
+### Trusted proxies
+
+When a connection comes from a trusted address, the server takes the client's address from its `X-Forwarded-For` header. By default every loopback and private address is trusted, so a reverse proxy on the same machine or network works without configuration. The catch: any device on a private network that reaches Panelarr directly is also believed about its address. The limits on wrong sign-ins and wrong setup codes per address then don't hold against it (the limit on wrong passwords per username still does), and the session list and the log can show a wrong address.
+
+With a reverse proxy, set this to the proxy's address as the server sees it (with Docker that can be the network's gateway); without one, set it to `none`. A proxy that isn't listed has its header ignored, so everyone behind it counts as one address: they share the per-address limits, and the session list shows the proxy's address.
+
 Single sign-on has its own settings: see [Single sign-on (OIDC)](#single-sign-on-oidc).
+
+## First-run setup
+
+The first account is the admin. Creating it takes a setup code, so that only someone with access to the server can set up a new install. While no account exists, the server makes a random code at each start and logs it once, on a line starting `first-run setup code:` (at every log level):
+
+```sh
+docker compose logs server | grep 'first-run setup code'   # or: docker logs <container>
+```
+
+Enter it in the browser, or send it as `setup_code` to `POST /api/v1/setup/admin` ([API](api.md#first-run)). Letter case, spaces and dashes don't matter. A restart makes a new code.
+
+An automated install can choose the code with `PANELARR_SETUP_CODE` instead; the log then only says that it is set. It needs at least 16 characters besides spaces and dashes; choose a random one. Once an account exists, no code is made, logged or asked for.
 
 ## The web app
 
@@ -30,7 +49,7 @@ The server serves the Panelarr web app at its root, built into the binary (`make
 
 ## Logs
 
-Every line carries `time`, `level`, `msg`, `service` (`server`) and, where it applies, `component` and `request_id`. Passwords, API keys, session tokens, cookies and query strings are never logged. Each request is logged once (`request`): server errors (5xx) at error level, except a plugin, site or service behind the server failing on an image route, which its handler reports. A request whose client went away before it finished (a closed tab) is logged as status 499 at info level, not as an error.
+Every line carries `time`, `level`, `msg`, `service` (`server`) and, where it applies, `component` and `request_id`. Passwords, API keys, session tokens, cookies and query strings are never logged; the one-time [setup code](#first-run-setup) the server makes for a new install is, so that you can read it. Each request is logged once (`request`): server errors (5xx) at error level, except a plugin, site or service behind the server failing on an image route, which its handler reports. A request whose client went away before it finished (a closed tab) is logged as status 499 at info level, not as an error.
 
 ## Health
 

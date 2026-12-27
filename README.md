@@ -17,11 +17,12 @@ export PANELARR_DB='postgres://panelarr:secret@localhost:5432/panelarr?sslmode=d
 curl http://localhost:8900/api/v1/system/info
 ```
 
-The server migrates its database on start. On first use, create the admin account:
+The server migrates its database on start. On first use, create the admin account with the [setup code](docs/configuration.md#first-run-setup) the server logged when it started:
 
 ```sh
 curl -X POST http://localhost:8900/api/v1/setup/admin \
-  -H 'Content-Type: application/json' -d '{"username":"admin","password":"choose a good one"}'
+  -H 'Content-Type: application/json' \
+  -d '{"setup_code":"<code from the log>","username":"admin","password":"choose a good one"}'
 ```
 
 ## Container image
@@ -50,6 +51,7 @@ Startup settings come from `PANELARR_*` environment variables or flags; everythi
 | `PANELARR_BASE_URL` | | public URL |
 | `PANELARR_LOG_FORMAT` / `PANELARR_LOG_LEVEL` | `json` / `info` | logging |
 | `PANELARR_SECRET_KEY` | key file in config | encrypts stored secrets |
+| `PANELARR_SETUP_CODE` | (made at start) | the [first-run setup code](docs/configuration.md#first-run-setup) |
 | `PANELARR_META_URL` / `PANELARR_META_KEY` | (wizard) | the metadata service, if not connected in the app |
 | `PANELARR_TRUSTED_PROXIES` | private networks | reverse proxies allowed to set `X-Forwarded-For` |
 | `PANELARR_MCP_ENABLED` | `false` | the [MCP endpoint](docs/mcp.md) for AI assistants at `/mcp` |

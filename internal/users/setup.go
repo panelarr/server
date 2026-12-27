@@ -49,15 +49,25 @@ func (s *Service) SetupStatus(ctx context.Context) (SetupStatus, error) {
 
 // CreateFirstAdmin creates the first account as an admin and signs it in.
 // Once any account exists it fails with ErrAlreadySetUp, also when two
-// requests race.
-func (s *Service) CreateFirstAdmin(ctx context.Context, n NewUser, ci auth.ClientInfo) (db.User, auth.NewSession, error) {
+// requests race. Until then it takes the setup code (see PrepareSetup).
+func (s *Service) CreateFirstAdmin(ctx context.Context, code string, n NewUser, ci auth.ClientInfo) (db.User, auth.NewSession, error) {
+	has, err := s.HasUsers(ctx)
+	if err != nil {
+		return db.User{}, auth.NewSession{}, err
+	}
+	if has {
+		return db.User{}, auth.NewSession{}, ErrAlreadySetUp
+	}
+	if err := s.checkSetupCode(ctx, code, ci); err != nil {
+		return db.User{}, auth.NewSession{}, err
+	}
 	n.Role = auth.RoleAdmin
 	n.Grants = AdminGrants()
 	var (
 		u    db.User
 		sess auth.NewSession
 	)
-	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		if err := q.LockAccounts(ctx); err != nil {
 			return err
 		}

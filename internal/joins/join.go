@@ -184,8 +184,12 @@ func (p *plan) revision(reasons []string) string {
 }
 
 // current checks that the works still have the entries the pair was found
-// with: a refresh may have changed them.
+// with: a refresh may have changed them. Works kept apart stay so whatever
+// becomes of their entries.
 func (p *plan) current() error {
+	if p.pair.State == StateApart {
+		return nil
+	}
 	if p.kept.MetaEntryID != p.pair.KeptEntryID || p.joined.MetaEntryID != p.pair.JoinedEntryID {
 		return ErrGone
 	}
@@ -225,6 +229,11 @@ func (p *plan) reasons(ctx context.Context, q *db.Queries, hideUnknown bool) ([]
 				add(ReasonRejectedSeries)
 			}
 		}
+	}
+	if third, err := q.ApartFromThird(ctx, p.ids()); err != nil {
+		return nil, err
+	} else if third {
+		add(ReasonApartFromThird)
 	}
 	followers := make([]uuid.UUID, len(p.entries))
 	for i, e := range p.entries {
@@ -826,7 +835,19 @@ func (p *plan) finish(ctx context.Context, q *db.Queries) error {
 	if err := q.DropReversedJoin(ctx, db.DropReversedJoinParams{Kept: kept.ID, Joined: joined}); err != nil {
 		return err
 	}
+	if err := q.ExpectJoin(ctx, db.ExpectJoinParams{TaskID: p.pair.TaskID, ID: p.pair.ID, Kept: kept.ID, Joined: joined}); err != nil {
+		return err
+	}
 	if err := q.FollowJoin(ctx, db.FollowJoinParams{Kept: kept.ID, KeptEntry: kept.MetaEntryID, KeptTitle: kept.Title, Joined: joined}); err != nil {
+		return err
+	}
+	if err := q.DropDoubleApart(ctx, db.DropDoubleApartParams{Kept: kept.ID, Joined: joined}); err != nil {
+		return err
+	}
+	if err := q.FollowApart(ctx, db.FollowApartParams{Kept: kept.ID, KeptEntry: kept.MetaEntryID, KeptTitle: kept.Title, Joined: joined}); err != nil {
+		return err
+	}
+	if err := q.DropApartJoins(ctx, kept.ID); err != nil {
 		return err
 	}
 	left, err := q.JoinLeftovers(ctx, joined)

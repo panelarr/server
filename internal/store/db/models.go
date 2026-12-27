@@ -493,6 +493,8 @@ type WorkJoin struct {
 	AskRevision   string
 	Automatic     bool
 	Problem       string
+	Revision      string
+	ChangedAt     time.Time
 }
 
 type WorkJoinRow struct {

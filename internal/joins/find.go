@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,8 @@ const (
 	// maxFailures in a row end a step: the service is down, not one entry
 	// broken.
 	maxFailures = 5
+	// entryTimeout is how long the catalogue has to answer about one entry.
+	entryTimeout = 15 * time.Second
 )
 
 // Merged records that joined's entry was merged into entry, which another
@@ -46,15 +49,11 @@ func (s *Service) Merged(ctx context.Context, joined db.Work, entry string) erro
 	if err != nil {
 		return err
 	}
-	// Found the other way round and kept apart: that answer stands.
-	if apart, err := s.st.KeptApartReversed(ctx, db.KeptApartReversedParams{Kept: joined.ID, Joined: kept.ID}); err != nil || apart {
-		return err
-	}
 	pair, err := s.Found(ctx, kept, joined)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // joined meanwhile
+	if errors.Is(err, ErrGone) {
+		return nil // joined or moved on meanwhile: the next pass looks again
 	}
-	if err != nil {
+	if err != nil || pair.State == StateApart {
 		return err
 	}
 	if _, err := s.Check(ctx, pair.ID); err != nil && !errors.Is(err, ErrGone) {
@@ -65,7 +64,9 @@ func (s *Service) Merged(ctx context.Context, joined db.Work, entry string) erro
 
 // find asks about one work and records what it learns.
 func (s *Service) find(ctx context.Context, w db.Work) (found bool, err error) {
-	move, err := s.catalog.CheckEntry(ctx, w)
+	cctx, cancel := context.WithTimeout(ctx, s.entryTimeout)
+	defer cancel()
+	move, err := s.catalog.CheckEntry(cctx, w)
 	if err != nil {
 		return false, err
 	}

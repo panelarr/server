@@ -70,9 +70,9 @@ func TestManyWorks(t *testing.T) {
 
 	for _, limit := range []int{50, 200} {
 		began := time.Now()
-		list, _, err := f.svc.List(ctx, FilterOpen, nil, limit)
-		if err != nil || len(list) != limit {
-			t.Fatal(len(list), err)
+		list, err := f.svc.List(ctx, FilterOpen, nil, limit)
+		if err != nil || len(list.Pairs) != limit {
+			t.Fatal(len(list.Pairs), err)
 		}
 		t.Logf("list %d pairs: %v", limit, time.Since(began))
 	}

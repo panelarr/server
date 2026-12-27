@@ -55,9 +55,7 @@ func (s *Server) ListWorkJoins(ctx context.Context, req apigen.ListWorkJoinsRequ
 	if req.Params.State != nil {
 		filter = string(*req.Params.State)
 	}
-	// Taken before reading, so that a pair found meanwhile counts as later.
-	asOf := time.Now().UTC()
-	pairs, next, err := s.deps.Joins.List(ctx, filter, after, pageSize(req.Params.PageSize))
+	page, err := s.deps.Joins.List(ctx, filter, after, pageSize(req.Params.PageSize))
 	if err != nil {
 		return nil, err
 	}
@@ -66,13 +64,13 @@ func (s *Server) ListWorkJoins(ctx context.Context, req apigen.ListWorkJoinsRequ
 		return nil, err
 	}
 	out := apigen.ListWorkJoins200JSONResponse{
-		Joins: make([]apigen.WorkJoin, 0, len(pairs)), AsOf: asOf,
+		Joins: make([]apigen.WorkJoin, 0, len(page.Pairs)), AsOf: page.AsOf.UTC(),
 		Counts: apigen.WorkJoinCounts{Safe: counts.Safe, Held: counts.Held, Queued: counts.Queued, Apart: counts.Apart, Joined: counts.Joined},
 	}
-	if next != nil {
-		out.NextPageToken = timeCursor(next.At, next.ID)
+	if page.Next != nil {
+		out.NextPageToken = timeCursor(page.Next.At, page.Next.ID)
 	}
-	for _, p := range pairs {
+	for _, p := range page.Pairs {
 		out.Joins = append(out.Joins, toWorkJoin(p))
 	}
 	return out, nil

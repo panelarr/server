@@ -48,17 +48,31 @@ type Cursor struct {
 	ID uuid.UUID
 }
 
+// Page is a part of the list.
+type Page struct {
+	Pairs []Pair
+	// Next is where the next page starts; nil at the end.
+	Next *Cursor
+	// AsOf goes back with AskSafe: what changes from here on isn't on it.
+	AsOf time.Time
+}
+
 // List returns up to limit pairs, newest first (joined ones by when they were
-// joined), and where the next page starts (nil at the end). The reasons of the
-// pairs it returns are looked at again.
-func (s *Service) List(ctx context.Context, filter string, after *Cursor, limit int) ([]Pair, *Cursor, error) {
+// joined). The reasons of the pairs it returns are looked at again.
+func (s *Service) List(ctx context.Context, filter string, after *Cursor, limit int) (Page, error) {
+	// Taken before reading, so that a pair found meanwhile counts as later;
+	// and from the database, whose clock pairs are found by.
+	asOf, err := s.st.JoinClock(ctx)
+	if err != nil {
+		return Page{}, err
+	}
 	p := db.ListJoinsParams{Filter: filter, Lim: int32(limit + 1)} //nolint:gosec // bounded by the caller
 	if after != nil {
 		p.BeforeAt, p.BeforeID = &after.At, nullID(after.ID)
 	}
 	rows, err := s.st.ListJoins(ctx, p)
 	if err != nil {
-		return nil, nil, err
+		return Page{}, err
 	}
 	var next *Cursor
 	if len(rows) > limit {
@@ -75,12 +89,13 @@ func (s *Service) List(ctx context.Context, filter string, after *Cursor, limit 
 			Joined: Side{WorkID: j.JoinedWorkID, Title: r.JoinedNow},
 		}
 		if r.Effective != StateJoined {
-			reasons, revision, err := s.look(ctx, j.ID)
+			// What this finds changed is on this list as it is now.
+			reasons, revision, err := s.look(ctx, j.ID, &asOf)
 			switch {
 			case errors.Is(err, ErrGone):
 				continue // changed since the page was read
 			case err != nil:
-				return nil, nil, err
+				return Page{}, err
 			}
 			pair.Reasons, pair.Revision = reasons, revision
 			works = append(works, j.KeptWorkID, j.JoinedWorkID)
@@ -89,7 +104,7 @@ func (s *Service) List(ctx context.Context, filter string, after *Cursor, limit 
 	}
 	sides, err := s.st.JoinSides(ctx, ids(works))
 	if err != nil {
-		return nil, nil, err
+		return Page{}, err
 	}
 	byID := map[uuid.UUID]*db.JoinSidesRow{}
 	for i := range sides {
@@ -100,7 +115,7 @@ func (s *Service) List(ctx context.Context, filter string, after *Cursor, limit 
 			out[i].Kept.Counts, out[i].Joined.Counts = byID[out[i].Kept.WorkID], byID[out[i].Joined.WorkID]
 		}
 	}
-	return out, next, nil
+	return Page{Pairs: out, Next: next, AsOf: asOf}, nil
 }
 
 // Counts is how many pairs there are of each kind.

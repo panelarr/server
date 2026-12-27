@@ -69,6 +69,8 @@ These pairs aren't safe to join along with the others. Both works stay, usable a
 - **A follower would no longer see the work**, because it is attached only to sources they may not use, or because the
   staying entry's content rating is above what they may see. (When the rating of a single work rises, it leaves the
   library of those who may not see it and their reading is kept. A join never causes that by itself.)
+- **One of the two is kept apart from a third work, and the other isn't.** The catalogue says that all three are one and an
+  admin said that two of them aren't, so which two belong together is for an admin to say.
 
 An admin can join such a pair anyway (a series attached by hand then wins over an automatic one, then the staying work's; the
 other stays as a candidate) or keep it apart.
@@ -110,8 +112,13 @@ sources), never who, and why a pair is left apart.
   comes, inside its transaction.
 - A pair is named with the **revision** the admin saw. When the works, their entries, their series or the reasons have
   changed since, it isn't joined: the list is read again. Chapters and files arriving don't count.
-- **Join a held pair anyway**, or **keep a pair apart**: that is remembered however often the pair is found, and can be
-  taken back.
+- "Join all" goes by the list it was asked from (`as_of`): a pair that was found or changed after that list was read is left
+  out and stays listed. It includes the pairs that the setting below has queued.
+- **Join a held pair anyway**, or **keep a pair apart**.
+- **"Keep apart" is about the two works**, not about the entries they had then, and only an admin takes it back. It holds
+  whatever entries are merged later, whichever of the two would stay, and whoever asks for the join; the join looks once more
+  with both works locked. When one of the two is joined with a third work, the work that stays is kept apart from the
+  other. The pair stays listed under `apart` all along.
 - **Join automatically** is a setting, **off by default**, also after an update. While on, safe pairs are joined one at
   a time, behind what people ask for. Held ones and ones that failed wait for an admin. Turning it off stops what hasn't
   started.
@@ -119,10 +126,17 @@ sources), never who, and why a pair is left apart.
 **Joining can't be undone with a button. Back up the database before the first time**, and before turning the setting
 on.
 
+### Going back to an older version
+
+Before anything was joined, a version from before joining works with the database as it is. **After the first join, going
+back needs the backup from before it.** An older version doesn't know the old IDs, so old links stop working, and it
+doesn't know spare files: where both works had downloaded a chapter, it may read, move or delete the wrong one. What
+people read since the backup is lost with it, and files downloaded since stay on disk without being known.
+
 ### Load
 
 A step of the pass makes one call to the metadata service per work it looks at, one after the other: a 144th of the
-works. It takes no queue slot, so matching and imports go on as before. Measured with 5,000 works against a stand-in for
+works. A call that isn't answered in 15 seconds counts as failed, and five in a row end the step. It takes no queue slot, so matching and imports go on as before. Measured with 5,000 works against a stand-in for
 the metadata service (so without its own answer time or a network), on a machine busy with other work: a step (35
 works) took under 0.2 seconds, a whole pass of 5,000 calls 9 to 14 seconds, listing 50 pairs 0.2 to 0.4 seconds (200
 pairs: up to 1.3), and joining 500 pairs, their works with 100 chapters each, 55 seconds.

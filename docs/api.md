@@ -73,7 +73,7 @@ or turns `automatic` on, and **a join can't be undone**: back up the database be
 |---|---|
 | `GET /system/joins?state=` | Pairs with what each side has, why one is held and its `revision`; counts per kind; `as_of` |
 | `POST /system/joins/{id}/join` | `{"revision": …, "force": false}`; queues a task, answers its `task_id` |
-| `POST /system/joins/join-safe` | `{"found_before": as_of}`, optional; one task for every safe pair |
+| `POST /system/joins/join-safe` | `{"found_before": as_of}`, optional: leaves out what was found or changed since that list; one task for every safe pair, also those the setting queued |
 | `PUT` / `DELETE /system/joins/{id}/apart` | Keep the two works apart / take that back |
 | `GET` / `PUT /system/joins/settings` | `{"automatic": false}` |
 

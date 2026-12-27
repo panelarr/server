@@ -25,10 +25,14 @@ type Querier interface {
 	// added_at defaults to now (an import passes the date from its backup).
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
 	AddWorkAlias(ctx context.Context, arg AddWorkAliasParams) error
+	// Whether one of two works is kept apart from a third and the other isn't.
+	ApartFromThird(ctx context.Context, ids []uuid.UUID) (bool, error)
 	AskJoin(ctx context.Context, arg AskJoinParams) error
-	// Every current pair nothing speaks against and nobody has asked for yet.
-	// The setting leaves out those that failed before. GiveTaskJoins then names
-	// their task, in the same transaction.
+	// Every current pair nothing speaks against and no admin has asked for yet:
+	// an admin takes over what the setting queued. Asked for from a list, a pair
+	// counts as it was then (found_before, and its revision). The setting leaves
+	// out those that failed before. GiveTaskJoins then names their task, in the
+	// same transaction.
 	AskSafeJoins(ctx context.Context, arg AskSafeJoinsParams) (int64, error)
 	AssignVariants(ctx context.Context, arg AssignVariantsParams) error
 	AttachedOnSource(ctx context.Context, arg AttachedOnSourceParams) (SourceSeries, error)
@@ -87,7 +91,9 @@ type Querier interface {
 	CountUsers(ctx context.Context) (int64, error)
 	// Finding pairs and asking for joins. A pair is "current" while both works
 	// are there with the entries it was found with. An "asked" pair whose task
-	// has ended counts as found.
+	// has ended counts as found. Whoever adds, repoints or decides about a pair
+	// holds the locks of its works, as a join does: so there is never an open pair
+	// of two works that are kept apart.
 	CountWorks(ctx context.Context) (int64, error)
 	CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (ApiKey, error)
 	CreateImport(ctx context.Context, arg CreateImportParams) (Import, error)
@@ -143,12 +149,17 @@ type Querier interface {
 	// Before attaching another series of the same source.
 	DemoteAttached(ctx context.Context, arg DemoteAttachedParams) error
 	DownloadedChapterIDs(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error)
+	DropApart(ctx context.Context, id uuid.UUID) error
+	// Open pairs of a work that are kept apart by now.
+	DropApartJoins(ctx context.Context, workID uuid.UUID) error
 	// Candidates of a source are replaced on every matching run.
 	DropCandidates(ctx context.Context, arg DropCandidatesParams) error
 	DropCombinedBookmarks(ctx context.Context, arg DropCombinedBookmarksParams) error
 	// What CombineProgress copied.
 	DropCombinedProgress(ctx context.Context, arg DropCombinedProgressParams) error
 	DropContinuePoint(ctx context.Context, arg DropContinuePointParams) error
+	// Works that are kept apart from both sides: one decision is enough.
+	DropDoubleApart(ctx context.Context, arg DropDoubleApartParams) error
 	DropJoin(ctx context.Context, id uuid.UUID) error
 	DropJoinKnownChapters(ctx context.Context, workID uuid.UUID) error
 	DropJoinedContinuePoints(ctx context.Context, joined uuid.UUID) error
@@ -156,10 +167,17 @@ type Querier interface {
 	DropJoinedHidden(ctx context.Context, joined uuid.UUID) error
 	DropJoinedMatches(ctx context.Context, joined uuid.UUID) error
 	DropJoinedReaderSettings(ctx context.Context, joined uuid.UUID) error
+	// Open pairs that the pair found now takes the place of: the joined work with
+	// another one, and the same two the other way round. What was asked for them
+	// wasn't asked for this one.
+	DropOtherJoins(ctx context.Context, arg DropOtherJoinsParams) error
 	// The work's entry isn't another work's any more.
 	DropResolvedJoin(ctx context.Context, joinedWorkID uuid.UUID) error
 	// The same pair found the other way round.
 	DropReversedJoin(ctx context.Context, arg DropReversedJoinParams) error
+	// Pairs of the same "join all" with one of the two works: this join, asked for
+	// along with them, doesn't count as a change of them.
+	ExpectJoin(ctx context.Context, arg ExpectJoinParams) error
 	ExtendTaskLease(ctx context.Context, arg ExtendTaskLeaseParams) error
 	// Every copy the work's attached series have or had of its unnumbered
 	// chapters, listed or not: the last listed first, then in their sources' list
@@ -181,6 +199,9 @@ type Querier interface {
 	FinishJobRun(ctx context.Context, arg FinishJobRunParams) (JobRun, error)
 	FinishJoin(ctx context.Context, arg FinishJoinParams) error
 	FinishTask(ctx context.Context, arg FinishTaskParams) (Task, error)
+	// What was kept apart from the work that is gone now is kept apart from the
+	// one that has its things.
+	FollowApart(ctx context.Context, arg FollowApartParams) error
 	// Pairs that were waiting to be joined into the work that is gone now.
 	FollowJoin(ctx context.Context, arg FollowJoinParams) error
 	// Works someone follows, least recently refreshed first.
@@ -299,6 +320,8 @@ type Querier interface {
 	// What else must not run meanwhile: moving files while one of the works has
 	// some, and an import with one of the works or their entries.
 	JoinBusy(ctx context.Context, arg JoinBusyParams) (bool, error)
+	// The time pairs are found and changed by.
+	JoinClock(ctx context.Context) (time.Time, error)
 	JoinContinuePoints(ctx context.Context, ids []uuid.UUID) ([]ContinuePoint, error)
 	// The copies both have of the same series, by their key at the source.
 	JoinCopies(ctx context.Context, arg JoinCopiesParams) ([]JoinCopiesRow, error)
@@ -312,7 +335,7 @@ type Querier interface {
 	JoinReaders(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
 	// What each work has, as numbers: never who.
 	JoinSides(ctx context.Context, ids []uuid.UUID) ([]JoinSidesRow, error)
-	KeptApartReversed(ctx context.Context, arg KeptApartReversedParams) (bool, error)
+	KeptApart(ctx context.Context, arg KeptApartParams) (bool, error)
 	// The chapters of a work a join marked as no "new" ones for a user.
 	KnownChapters(ctx context.Context, arg KnownChaptersParams) ([]uuid.UUID, error)
 	LastJobRuns(ctx context.Context) ([]JobRun, error)
@@ -456,9 +479,13 @@ type Querier interface {
 	// kept one that they are combined with.
 	RecordJoinUsers(ctx context.Context, arg RecordJoinUsersParams) error
 	RecordJoinWork(ctx context.Context, arg RecordJoinWorkParams) error
+	// Two works that are kept apart were found to be one again: only which of them
+	// would stay may have changed.
+	RefreshApart(ctx context.Context, arg RefreshApartParams) (WorkJoin, error)
 	RemoveLibraryEntry(ctx context.Context, arg RemoveLibraryEntryParams) (int64, error)
 	// A work that stays has moved on to a newer entry, so what was merged into
-	// the old one is merged into this one.
+	// the old one is merged into this one. Works kept apart stay so whichever of
+	// them moves.
 	RenameJoinEntry(ctx context.Context, arg RenameJoinEntryParams) error
 	RepointChapterAliases(ctx context.Context, arg RepointChapterAliasesParams) error
 	// Chapters and files that name a copy which becomes another one.
@@ -508,9 +535,10 @@ type Querier interface {
 	SetImportSummary(ctx context.Context, arg SetImportSummaryParams) error
 	SetImportTask(ctx context.Context, arg SetImportTaskParams) error
 	SetJobRunProgress(ctx context.Context, arg SetJobRunProgressParams) error
-	SetJoinApart(ctx context.Context, arg SetJoinApartParams) (int64, error)
+	SetJoinApart(ctx context.Context, arg SetJoinApartParams) error
 	// Listing looks at pairs again, mostly to find nothing new: then nothing is
 	// written.
+	// The revision covers the reasons.
 	SetJoinReasons(ctx context.Context, arg SetJoinReasonsParams) error
 	// A series both had: how it stands after the join.
 	SetJoinedSeries(ctx context.Context, arg SetJoinedSeriesParams) error
@@ -554,6 +582,7 @@ type Querier interface {
 	TouchUserLogin(ctx context.Context, id uuid.UUID) error
 	// Back to the queue without counting the attempt (the server stopped).
 	UnclaimTask(ctx context.Context, id uuid.UUID) (Task, error)
+	// Open again, unless the joined work was found to be one with another since.
 	UnsetJoinApart(ctx context.Context, arg UnsetJoinApartParams) (int64, error)
 	UnsettledJoins(ctx context.Context) ([]WorkJoin, error)
 	UpdateChapter(ctx context.Context, arg UpdateChapterParams) error

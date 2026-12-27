@@ -34,9 +34,12 @@ func (c *catalog) CheckEntry(ctx context.Context, w db.Work) (library.EntryMove,
 	if err := c.fail[w.ID]; err != nil {
 		return library.EntryMove{}, err
 	}
-	into, ok := c.merged[w.MetaEntryID]
-	if !ok {
-		return library.EntryMove{Entry: w.MetaEntryID}, nil
+	into := w.MetaEntryID
+	for next, ok := c.merged[into]; ok; next, ok = c.merged[into] {
+		into = next
+	}
+	if into == w.MetaEntryID {
+		return library.EntryMove{Entry: into}, nil
 	}
 	if one[bool](c.f, `SELECT EXISTS (SELECT 1 FROM works WHERE meta_entry_id = $1)`, into) {
 		return library.EntryMove{Entry: into, Taken: true}, nil
@@ -88,7 +91,12 @@ func (f *fixture) quiet() {
 
 func (f *fixture) pairs(filter string) []Pair {
 	f.t.Helper()
-	p, _, err := f.svc.List(context.Background(), filter, nil, 100)
+	return f.list(filter).Pairs
+}
+
+func (f *fixture) list(filter string) Page {
+	f.t.Helper()
+	p, err := f.svc.List(context.Background(), filter, nil, 100)
 	if err != nil {
 		f.t.Fatal(err)
 	}

@@ -100,8 +100,8 @@ func (s *Service) askSafe(ctx context.Context, by uuid.UUID, automatic bool, fou
 }
 
 // AskSafe asks for every pair nothing speaks against, of those found up to
-// foundBefore (nil: all). It returns the task and how many pairs it has; no
-// task when there is none.
+// foundBefore (nil: all) that haven't changed since: AsOf of a list. It returns
+// the task and how many pairs it has; no task when there is none.
 func (s *Service) AskSafe(ctx context.Context, by uuid.UUID, foundBefore *time.Time) (uuid.UUID, int, error) {
 	return s.askSafe(ctx, by, false, foundBefore)
 }
@@ -120,7 +120,7 @@ func (s *Service) Ask(ctx context.Context, by, id uuid.UUID, revision string, fo
 	case StateApart:
 		return uuid.Nil, ErrApart
 	}
-	reasons, now, err := s.look(ctx, id)
+	reasons, now, err := s.look(ctx, id, nil)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -163,29 +163,72 @@ func (s *Service) Ask(ctx context.Context, by, id uuid.UUID, revision string, fo
 	return task, err
 }
 
-// KeepApart remembers that the two works stay two. A join of them that runs
-// right now ends first (ErrJoined).
+// KeepApart remembers that the two works stay two, whatever either of them is
+// joined with later. A join of them that runs right now ends first
+// (ErrJoined).
 func (s *Service) KeepApart(ctx context.Context, by, id uuid.UUID) error {
-	n, err := s.st.SetJoinApart(ctx, db.SetJoinApartParams{ID: id, DecidedBy: nullID(by)})
-	if err != nil || n > 0 {
-		return err
-	}
-	if _, err := s.st.GetJoin(ctx, id); err != nil {
-		return gone(err)
-	}
-	return ErrJoined
+	return s.decide(ctx, id, func(q *db.Queries, pair db.WorkJoin) error {
+		if pair.State == StateJoined {
+			return ErrJoined
+		}
+		if err := q.SetJoinApart(ctx, db.SetJoinApartParams{ID: id, DecidedBy: nullID(by)}); err != nil {
+			return err
+		}
+		// The same two, listed the other way round.
+		return q.DropApartJoins(ctx, pair.JoinedWorkID)
+	})
 }
 
 // AllowJoin takes KeepApart back. It joins nothing.
 func (s *Service) AllowJoin(ctx context.Context, by, id uuid.UUID) error {
-	n, err := s.st.UnsetJoinApart(ctx, db.UnsetJoinApartParams{ID: id, DecidedBy: nullID(by)})
-	if err != nil || n > 0 {
-		return err
+	return s.decide(ctx, id, func(q *db.Queries, pair db.WorkJoin) error {
+		if pair.State != StateApart {
+			return nil
+		}
+		n, err := q.UnsetJoinApart(ctx, db.UnsetJoinApartParams{ID: id, DecidedBy: nullID(by)})
+		if err != nil || n > 0 {
+			return err
+		}
+		// The joined work is listed with another one.
+		return q.DropApart(ctx, id)
+	})
+}
+
+// decide runs f on a pair while nobody else can join, find or decide about its
+// works. A joined pair comes without locks.
+func (s *Service) decide(ctx context.Context, id uuid.UUID, f func(q *db.Queries, pair db.WorkJoin) error) error {
+	for {
+		again := false
+		err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+			seen, err := q.GetJoin(ctx, id)
+			if err != nil {
+				return gone(err)
+			}
+			if seen.State == StateJoined {
+				return f(q, seen)
+			}
+			// The works first, like whoever finds pairs.
+			works, err := q.LockJoinWorks(ctx, []uuid.UUID{seen.KeptWorkID, seen.JoinedWorkID})
+			if err != nil {
+				return err
+			}
+			pair, err := q.LockJoin(ctx, id)
+			if err != nil {
+				return gone(err)
+			}
+			if pair.State != StateJoined && (pair.KeptWorkID != seen.KeptWorkID || pair.JoinedWorkID != seen.JoinedWorkID) {
+				again = true // one of them was joined with another meanwhile
+				return nil
+			}
+			if pair.State != StateJoined && len(works) != 2 {
+				return ErrGone
+			}
+			return f(q, pair)
+		})
+		if err != nil || !again {
+			return err
+		}
 	}
-	if _, err := s.st.GetJoin(ctx, id); err != nil {
-		return gone(err)
-	}
-	return nil // wasn't kept apart
 }
 
 // JoinResult is what a join task keeps.
@@ -229,10 +272,10 @@ func (s *Service) handleJoin(ctx context.Context, t *queue.Task) (any, error) {
 		case now.Automatic && !s.Automatic(ctx):
 			// Turned off since.
 		default:
-			err = s.join(ctx, p.ID, now.AskForce, now.AskRevision)
+			err = s.join(ctx, p.ID, false, mine)
 			var held *HeldError
 			switch {
-			case err == nil, errors.Is(err, ErrApart):
+			case err == nil, errors.Is(err, ErrApart), errors.Is(err, errNotAsked):
 			case errors.Is(err, ErrBusy):
 				busyPairs = true
 				continue

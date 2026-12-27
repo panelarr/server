@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -45,6 +46,10 @@ const (
 	// ReasonHidesWork: somebody who follows one of them could no longer
 	// see the work.
 	ReasonHidesWork = "hides_work"
+	// ReasonApartFromThird: one of the two is kept apart from a third work
+	// and the other isn't. The catalogue says that all three are one, so
+	// which two belong together is for an admin to say.
+	ReasonApartFromThird = "apart_from_third"
 )
 
 // Errors callers map to responses.
@@ -60,6 +65,8 @@ var (
 	ErrChanged = errors.New("joins: the pair has changed")
 	// ErrJoined: the two works are one already.
 	ErrJoined = errors.New("joins: the works are joined already")
+	// errNotAsked: the task isn't the one to join the pair any more.
+	errNotAsked = errors.New("joins: the pair isn't asked for by this task")
 )
 
 // HeldError is a pair that needs an admin's word.
@@ -92,6 +99,8 @@ type Service struct {
 	hideUnknown func(ctx context.Context) bool
 	catalog     Catalog
 	queue       *queue.Queue
+	// entryTimeout is a constant but for tests.
+	entryTimeout time.Duration
 	// step, when set, runs before each step of a join; an error ends it
 	// there (tests only).
 	step func(name string) error
@@ -103,15 +112,44 @@ func NewService(st *store.Store, chs Chapters, hub *events.Hub, hideUnknown func
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{st: st, chapters: chs, hub: hub, hideUnknown: hideUnknown, log: log}
+	return &Service{st: st, chapters: chs, hub: hub, hideUnknown: hideUnknown, log: log, entryTimeout: entryTimeout}
 }
 
-// Found records that joined's entry was merged into kept's.
+// Found records that joined's entry was merged into kept's. Two works that are
+// kept apart stay so: it returns that pair. ErrGone when one of the works is
+// gone or has another entry by now.
 func (s *Service) Found(ctx context.Context, kept, joined db.Work) (db.WorkJoin, error) {
-	return s.st.FoundJoin(ctx, db.FoundJoinParams{
-		KeptWorkID: kept.ID, JoinedWorkID: joined.ID, KeptEntryID: kept.MetaEntryID, JoinedEntryID: joined.MetaEntryID,
-		KeptTitle: kept.Title, JoinedTitle: joined.Title,
+	var pair db.WorkJoin
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		works, err := q.LockJoinWorks(ctx, []uuid.UUID{kept.ID, joined.ID})
+		if err != nil {
+			return err
+		}
+		if len(works) != 2 {
+			return ErrGone
+		}
+		for _, w := range works {
+			if w.ID == kept.ID && w.MetaEntryID != kept.MetaEntryID || w.ID == joined.ID && w.MetaEntryID != joined.MetaEntryID {
+				return ErrGone
+			}
+		}
+		if err := q.DropOtherJoins(ctx, db.DropOtherJoinsParams{Kept: kept.ID, Joined: joined.ID}); err != nil {
+			return err
+		}
+		pair, err = q.RefreshApart(ctx, db.RefreshApartParams{
+			Kept: kept.ID, Joined: joined.ID, KeptEntryID: kept.MetaEntryID, JoinedEntryID: joined.MetaEntryID,
+			KeptTitle: kept.Title, JoinedTitle: joined.Title,
+		})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		pair, err = q.FoundJoin(ctx, db.FoundJoinParams{
+			KeptWorkID: kept.ID, JoinedWorkID: joined.ID, KeptEntryID: kept.MetaEntryID, JoinedEntryID: joined.MetaEntryID,
+			KeptTitle: kept.Title, JoinedTitle: joined.Title,
+		})
+		return err
 	})
+	return pair, err
 }
 
 // lockTimeout is how long a join waits for a lock somebody holds, while they
@@ -121,12 +159,13 @@ const lockTimeout = "250ms"
 // Check looks at a pair without changing the works and records why it needs an
 // admin's word (nothing when it is safe).
 func (s *Service) Check(ctx context.Context, id uuid.UUID) ([]string, error) {
-	reasons, _, err := s.look(ctx, id)
+	reasons, _, err := s.look(ctx, id, nil)
 	return reasons, err
 }
 
-// look is Check, with the revision of the pair as it is now.
-func (s *Service) look(ctx context.Context, id uuid.UUID) ([]string, string, error) {
+// look is Check, with the revision of the pair as it is now. A pair that isn't
+// as it was at the last look has changed at the given time (nil: now).
+func (s *Service) look(ctx context.Context, id uuid.UUID, at *time.Time) ([]string, string, error) {
 	hide := s.hideUnknown(ctx)
 	var reasons []string
 	var revision string
@@ -146,7 +185,7 @@ func (s *Service) look(ctx context.Context, id uuid.UUID) ([]string, string, err
 			return err
 		}
 		revision = p.revision(reasons)
-		return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons})
+		return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons, Revision: revision, ChangedAt: at})
 	})
 	return reasons, revision, err
 }
@@ -155,12 +194,13 @@ func (s *Service) look(ctx context.Context, id uuid.UUID) ([]string, string, err
 // not at all. force joins it in spite of the reasons against it. ErrBusy asks
 // to try again later.
 func (s *Service) Join(ctx context.Context, id uuid.UUID, force bool) error {
-	return s.join(ctx, id, force, "")
+	return s.join(ctx, id, force, uuid.NullUUID{})
 }
 
-// join is Join for somebody who saw the pair at revision: when it has changed
-// since, it is left alone (ErrChanged). An empty revision takes it as it is.
-func (s *Service) join(ctx context.Context, id uuid.UUID, force bool, revision string) error {
+// join is Join. For a task, it joins the pair only as it was asked of that
+// task: when it has changed since the admin saw it, it is left alone
+// (ErrChanged).
+func (s *Service) join(ctx context.Context, id uuid.UUID, force bool, task uuid.NullUUID) error {
 	hide := s.hideUnknown(ctx)
 	var done db.WorkJoin
 	var held *HeldError
@@ -179,21 +219,35 @@ func (s *Service) join(ctx context.Context, id uuid.UUID, force bool, revision s
 		case StateApart:
 			return ErrApart
 		}
+		revision := ""
+		if task.Valid {
+			if pair.State != StateAsked || pair.TaskID != task {
+				return errNotAsked // taken back or taken over meanwhile
+			}
+			force, revision = pair.AskForce, pair.AskRevision
+		}
 		p, err := load(ctx, q, pair, true)
 		if err != nil {
 			return err
+		}
+		// With both works locked, so nobody can decide it from here on.
+		if apart, err := q.KeptApart(ctx, db.KeptApartParams{A: p.kept.ID, B: p.joined.ID}); err != nil {
+			return err
+		} else if apart {
+			return ErrApart
 		}
 		reasons, err := p.reasons(ctx, q, hide)
 		if err != nil {
 			return err
 		}
-		if revision != "" && p.revision(reasons) != revision {
+		now := db.SetJoinReasonsParams{ID: id, Reasons: reasons, Revision: p.revision(reasons)}
+		if revision != "" && now.Revision != revision {
 			changed = true
-			return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons})
+			return q.SetJoinReasons(ctx, now)
 		}
 		if len(reasons) > 0 && !force {
 			held = &HeldError{Reasons: reasons}
-			return q.SetJoinReasons(ctx, db.SetJoinReasonsParams{ID: id, Reasons: reasons})
+			return q.SetJoinReasons(ctx, now)
 		}
 		p.step = s.step
 		if err := p.join(ctx, q); err != nil {

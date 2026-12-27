@@ -392,6 +392,7 @@ SELECT (SELECT count(*) FROM library_entries WHERE library_entries.work_id = @jo
      + (SELECT count(*) FROM history_hidden WHERE history_hidden.work_id = @joined)
      + (SELECT count(*) FROM continue_points WHERE continue_points.work_id = @joined)
      + (SELECT count(*) FROM work_aliases WHERE work_aliases.work_id = @joined)
+     + (SELECT count(*) FROM work_joins WHERE state = 'apart' AND @joined IN (kept_work_id, joined_work_id))
      + (SELECT count(*) FROM import_items WHERE import_items.work_id = @joined) AS rows;
 
 -- name: DeleteWork :execrows
@@ -401,10 +402,17 @@ DELETE FROM works WHERE id = $1;
 -- Records that two works became one; again, it only refreshes the pair.
 INSERT INTO work_joins (kept_work_id, joined_work_id, kept_entry_id, joined_entry_id, kept_title, joined_title)
 VALUES (@kept_work_id, @joined_work_id, @kept_entry_id, @joined_entry_id, @kept_title, @joined_title)
-ON CONFLICT (joined_work_id) DO UPDATE SET kept_work_id = EXCLUDED.kept_work_id, kept_entry_id = EXCLUDED.kept_entry_id,
+ON CONFLICT (joined_work_id) WHERE state <> 'apart' DO UPDATE SET kept_work_id = EXCLUDED.kept_work_id, kept_entry_id = EXCLUDED.kept_entry_id,
     joined_entry_id = EXCLUDED.joined_entry_id, kept_title = EXCLUDED.kept_title, joined_title = EXCLUDED.joined_title, checked_at = now()
 WHERE work_joins.state <> 'joined'
 RETURNING *;
+
+-- name: DropOtherJoins :exec
+-- Open pairs that the pair found now takes the place of: the joined work with
+-- another one, and the same two the other way round. What was asked for them
+-- wasn't asked for this one.
+DELETE FROM work_joins WHERE state IN ('found', 'asked')
+  AND (joined_work_id = @joined AND kept_work_id <> @kept OR joined_work_id = @kept AND kept_work_id = @joined);
 
 -- name: LockJoin :one
 SELECT * FROM work_joins WHERE id = $1 FOR UPDATE;
@@ -415,19 +423,54 @@ SELECT * FROM work_joins WHERE id = $1;
 -- name: SetJoinReasons :exec
 -- Listing looks at pairs again, mostly to find nothing new: then nothing is
 -- written.
-UPDATE work_joins SET reasons = @reasons, checked_at = now() WHERE id = @id AND state <> 'joined' AND reasons <> @reasons;
+-- The revision covers the reasons.
+UPDATE work_joins SET reasons = @reasons, revision = @revision, changed_at = coalesce(sqlc.narg('changed_at')::timestamptz, now()), checked_at = now()
+WHERE id = @id AND state <> 'joined' AND revision <> @revision;
 
 -- name: FinishJoin :exec
 UPDATE work_joins SET state = 'joined', reasons = @reasons, forced = @forced, joined_at = now() WHERE id = @id;
 
 -- name: FollowJoin :exec
 -- Pairs that were waiting to be joined into the work that is gone now.
-UPDATE work_joins SET kept_work_id = @kept, kept_entry_id = @kept_entry, kept_title = @kept_title
-WHERE state <> 'joined' AND kept_work_id = @joined AND joined_work_id <> @kept;
+UPDATE work_joins SET kept_work_id = @kept, kept_entry_id = @kept_entry, kept_title = @kept_title, revision = '', changed_at = now()
+WHERE state IN ('found', 'asked') AND kept_work_id = @joined AND joined_work_id <> @kept;
+
+-- name: ExpectJoin :exec
+-- Pairs of the same "join all" with one of the two works: this join, asked for
+-- along with them, doesn't count as a change of them.
+UPDATE work_joins SET ask_revision = ''
+WHERE state = 'asked' AND task_id = @task_id AND id <> @id AND NOT ask_force AND ask_revision = revision
+  AND (kept_work_id IN (@kept, @joined) OR joined_work_id IN (@kept, @joined));
+
+-- name: DropDoubleApart :exec
+-- Works that are kept apart from both sides: one decision is enough.
+DELETE FROM work_joins j WHERE j.state = 'apart' AND @joined::uuid IN (j.kept_work_id, j.joined_work_id) AND EXISTS (
+    SELECT 1 FROM work_joins k WHERE k.state = 'apart' AND @kept::uuid IN (k.kept_work_id, k.joined_work_id)
+      AND (CASE WHEN k.kept_work_id = @kept THEN k.joined_work_id ELSE k.kept_work_id END)
+        = (CASE WHEN j.kept_work_id = @joined THEN j.joined_work_id ELSE j.kept_work_id END));
+
+-- name: FollowApart :exec
+-- What was kept apart from the work that is gone now is kept apart from the
+-- one that has its things.
+UPDATE work_joins SET revision = '', changed_at = now(),
+    kept_work_id = CASE WHEN kept_work_id = @joined THEN @kept ELSE kept_work_id END,
+    kept_entry_id = CASE WHEN kept_work_id = @joined THEN @kept_entry ELSE kept_entry_id END,
+    kept_title = CASE WHEN kept_work_id = @joined THEN @kept_title ELSE kept_title END,
+    joined_work_id = CASE WHEN joined_work_id = @joined THEN @kept ELSE joined_work_id END,
+    joined_entry_id = CASE WHEN joined_work_id = @joined THEN @kept_entry ELSE joined_entry_id END,
+    joined_title = CASE WHEN joined_work_id = @joined THEN @kept_title ELSE joined_title END
+WHERE state = 'apart' AND @joined::uuid IN (kept_work_id, joined_work_id);
+
+-- name: DropApartJoins :exec
+-- Open pairs of a work that are kept apart by now.
+DELETE FROM work_joins j WHERE j.state IN ('found', 'asked') AND @work_id::uuid IN (j.kept_work_id, j.joined_work_id) AND EXISTS (
+    SELECT 1 FROM work_joins a WHERE a.state = 'apart'
+      AND least(a.kept_work_id, a.joined_work_id) = least(j.kept_work_id, j.joined_work_id)
+      AND greatest(a.kept_work_id, a.joined_work_id) = greatest(j.kept_work_id, j.joined_work_id));
 
 -- name: DropReversedJoin :exec
 -- The same pair found the other way round.
-DELETE FROM work_joins WHERE state <> 'joined' AND kept_work_id = @joined AND joined_work_id = @kept;
+DELETE FROM work_joins WHERE state IN ('found', 'asked') AND kept_work_id = @joined AND joined_work_id = @kept;
 
 -- name: DropJoin :exec
 DELETE FROM work_joins WHERE id = @id AND state <> 'joined';
@@ -440,7 +483,9 @@ UPDATE work_joins SET settled_at = now() WHERE id = $1;
 
 -- Finding pairs and asking for joins. A pair is "current" while both works
 -- are there with the entries it was found with. An "asked" pair whose task
--- has ended counts as found.
+-- has ended counts as found. Whoever adds, repoints or decides about a pair
+-- holds the locks of its works, as a join does: so there is never an open pair
+-- of two works that are kept apart.
 
 -- name: CountWorks :one
 SELECT count(*) FROM works;
@@ -451,8 +496,25 @@ SELECT * FROM works WHERE id > @after ORDER BY id LIMIT @lim;
 -- name: WorkOfEntry :one
 SELECT * FROM works WHERE meta_entry_id = $1;
 
--- name: KeptApartReversed :one
-SELECT EXISTS (SELECT 1 FROM work_joins WHERE kept_work_id = @kept AND joined_work_id = @joined AND state = 'apart');
+-- name: KeptApart :one
+SELECT EXISTS (SELECT 1 FROM work_joins WHERE state = 'apart'
+    AND least(kept_work_id, joined_work_id) = least(@a::uuid, @b::uuid) AND greatest(kept_work_id, joined_work_id) = greatest(@a::uuid, @b::uuid));
+
+-- name: ApartFromThird :one
+-- Whether one of two works is kept apart from a third and the other isn't.
+SELECT EXISTS (
+    SELECT 1 FROM work_joins WHERE state = 'apart' AND (kept_work_id = ANY(@ids::uuid[])) <> (joined_work_id = ANY(@ids::uuid[]))
+    GROUP BY CASE WHEN kept_work_id = ANY(@ids::uuid[]) THEN joined_work_id ELSE kept_work_id END
+    HAVING count(*) = 1);
+
+-- name: RefreshApart :one
+-- Two works that are kept apart were found to be one again: only which of them
+-- would stay may have changed.
+UPDATE work_joins SET kept_work_id = @kept, joined_work_id = @joined, kept_entry_id = @kept_entry_id, joined_entry_id = @joined_entry_id,
+    kept_title = @kept_title, joined_title = @joined_title, checked_at = now()
+WHERE state = 'apart' AND least(kept_work_id, joined_work_id) = least(@kept::uuid, @joined::uuid)
+  AND greatest(kept_work_id, joined_work_id) = greatest(@kept::uuid, @joined::uuid)
+RETURNING *;
 
 -- name: DropResolvedJoin :exec
 -- The work's entry isn't another work's any more.
@@ -460,8 +522,12 @@ DELETE FROM work_joins WHERE joined_work_id = $1 AND state NOT IN ('joined', 'ap
 
 -- name: RenameJoinEntry :exec
 -- A work that stays has moved on to a newer entry, so what was merged into
--- the old one is merged into this one.
-UPDATE work_joins SET kept_entry_id = @entry_id WHERE kept_work_id = @work_id AND state <> 'joined';
+-- the old one is merged into this one. Works kept apart stay so whichever of
+-- them moves.
+UPDATE work_joins SET
+    kept_entry_id = CASE WHEN kept_work_id = @work_id THEN @entry_id ELSE kept_entry_id END,
+    joined_entry_id = CASE WHEN joined_work_id = @work_id THEN @entry_id ELSE joined_entry_id END
+WHERE state <> 'joined' AND kept_work_id = @work_id OR state = 'apart' AND joined_work_id = @work_id;
 
 -- name: ListJoins :many
 SELECT sqlc.embed(j),
@@ -471,8 +537,8 @@ SELECT sqlc.embed(j),
        coalesce(j.joined_at, j.found_at)::timestamptz AS sorted_at
 FROM work_joins j
 LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
-LEFT JOIN works k ON k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id
-LEFT JOIN works o ON o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id
+LEFT JOIN works k ON k.id = j.kept_work_id AND (k.meta_entry_id = j.kept_entry_id OR j.state = 'apart')
+LEFT JOIN works o ON o.id = j.joined_work_id AND (o.meta_entry_id = j.joined_entry_id OR j.state = 'apart')
 WHERE (j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL))
   AND CASE @filter::text
         WHEN 'joined' THEN j.state = 'joined'
@@ -495,8 +561,8 @@ SELECT count(*) FILTER (WHERE (j.state = 'found' OR j.state = 'asked' AND t.id I
        count(*) FILTER (WHERE j.state = 'joined') AS joined
 FROM work_joins j
 LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
-LEFT JOIN works k ON k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id
-LEFT JOIN works o ON o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id
+LEFT JOIN works k ON k.id = j.kept_work_id AND (k.meta_entry_id = j.kept_entry_id OR j.state = 'apart')
+LEFT JOIN works o ON o.id = j.joined_work_id AND (o.meta_entry_id = j.joined_entry_id OR j.state = 'apart')
 WHERE j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL);
 
 -- name: JoinSides :many
@@ -514,16 +580,19 @@ UPDATE work_joins SET state = 'asked', task_id = @task_id, ask_force = @force, a
 WHERE id = @id AND state IN ('found', 'asked');
 
 -- name: AskSafeJoins :execrows
--- Every current pair nothing speaks against and nobody has asked for yet.
--- The setting leaves out those that failed before. GiveTaskJoins then names
--- their task, in the same transaction.
-UPDATE work_joins j SET state = 'asked', task_id = NULL, ask_force = false, ask_revision = '',
+-- Every current pair nothing speaks against and no admin has asked for yet:
+-- an admin takes over what the setting queued. Asked for from a list, a pair
+-- counts as it was then (found_before, and its revision). The setting leaves
+-- out those that failed before. GiveTaskJoins then names their task, in the
+-- same transaction.
+UPDATE work_joins j SET state = 'asked', task_id = NULL, ask_force = false,
+    ask_revision = CASE WHEN sqlc.narg('found_before')::timestamptz IS NULL THEN '' ELSE j.revision END,
     automatic = @automatic, problem = '', decided_by = sqlc.narg('decided_by')
-WHERE (j.state = 'found' OR j.state = 'asked'
-           AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = j.task_id AND t.state IN ('queued', 'running')))
+WHERE (j.state = 'found' OR j.state = 'asked' AND (j.automatic AND NOT @automatic
+           OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = j.task_id AND t.state IN ('queued', 'running'))))
   AND j.reasons = '{}'
   AND (NOT @automatic::boolean OR j.problem <> 'failed')
-  AND (sqlc.narg('found_before')::timestamptz IS NULL OR j.found_at <= sqlc.narg('found_before')::timestamptz)
+  AND (sqlc.narg('found_before')::timestamptz IS NULL OR j.changed_at <= sqlc.narg('found_before')::timestamptz AND j.revision <> '')
   AND EXISTS (SELECT 1 FROM works k WHERE k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id)
   AND EXISTS (SELECT 1 FROM works o WHERE o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id);
 
@@ -543,9 +612,19 @@ FROM work_joins WHERE task_id = @task_id;
 -- An attempt that joined nothing and isn't tried again.
 UPDATE work_joins SET state = 'found', problem = @problem WHERE id = @id AND state = 'asked' AND task_id = @task_id;
 
--- name: SetJoinApart :execrows
+-- name: SetJoinApart :exec
 UPDATE work_joins SET state = 'apart', task_id = NULL, problem = '', decided_by = sqlc.narg('decided_by')
-WHERE id = @id AND state <> 'joined';
+WHERE id = @id AND state IN ('found', 'asked');
 
 -- name: UnsetJoinApart :execrows
-UPDATE work_joins SET state = 'found', decided_by = sqlc.narg('decided_by') WHERE id = @id AND state = 'apart';
+-- Open again, unless the joined work was found to be one with another since.
+UPDATE work_joins a SET state = 'found', revision = '', changed_at = now(), decided_by = sqlc.narg('decided_by')
+WHERE a.id = @id AND a.state = 'apart' AND NOT EXISTS (
+    SELECT 1 FROM work_joins o WHERE o.joined_work_id = a.joined_work_id AND o.state <> 'apart');
+
+-- name: DropApart :exec
+DELETE FROM work_joins WHERE id = @id AND state = 'apart';
+
+-- name: JoinClock :one
+-- The time pairs are found and changed by.
+SELECT clock_timestamp()::timestamptz;

@@ -1,5 +1,6 @@
 -- +goose Up
--- Asking for joins (docs/joining.md). This only adds columns to work_joins.
+-- Asking for joins and keeping works apart (docs/joining.md). This changes only
+-- work_joins, which nothing has written to before.
 
 ALTER TABLE work_joins
     -- The task that joins an "asked" pair. When it has ended without doing
@@ -13,12 +14,33 @@ ALTER TABLE work_joins
     ADD COLUMN automatic    boolean NOT NULL DEFAULT false,
     -- Why the last attempt didn't join it: '', 'changed', 'held' or
     -- 'failed'.
-    ADD COLUMN problem      text NOT NULL DEFAULT '';
+    ADD COLUMN problem      text NOT NULL DEFAULT '',
+    -- The pair as it was last looked at, and since when it is so: asking for
+    -- all pairs of a list leaves out those that changed after it was read.
+    ADD COLUMN revision     text NOT NULL DEFAULT '',
+    ADD COLUMN changed_at   timestamptz NOT NULL DEFAULT now();
+
+-- An "apart" row is what an admin decided about two works, whichever way round
+-- they are. It doesn't stand in the way of finding that either of them is one
+-- with a third.
+DROP INDEX work_joins_joined_key;
+CREATE UNIQUE INDEX work_joins_joined_key ON work_joins (joined_work_id) WHERE state <> 'apart';
+CREATE UNIQUE INDEX work_joins_apart_key ON work_joins (least(kept_work_id, joined_work_id), greatest(kept_work_id, joined_work_id))
+    WHERE state = 'apart';
 
 -- +goose Down
+-- The older version knows one row per joined work: where a work is kept apart
+-- from several, or from one and joined with another, only one row stays.
+DELETE FROM work_joins a WHERE a.state = 'apart' AND EXISTS (
+    SELECT 1 FROM work_joins o WHERE o.joined_work_id = a.joined_work_id AND o.id <> a.id AND (o.state <> 'apart' OR o.id < a.id));
+DROP INDEX work_joins_apart_key;
+DROP INDEX work_joins_joined_key;
+CREATE UNIQUE INDEX work_joins_joined_key ON work_joins (joined_work_id);
 ALTER TABLE work_joins
     DROP COLUMN task_id,
     DROP COLUMN ask_force,
     DROP COLUMN ask_revision,
     DROP COLUMN automatic,
-    DROP COLUMN problem;
+    DROP COLUMN problem,
+    DROP COLUMN revision,
+    DROP COLUMN changed_at;

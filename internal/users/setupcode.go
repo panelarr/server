@@ -35,10 +35,12 @@ const (
 	setupGroupLen = 4
 	// A code the operator chooses, counted without spaces and dashes,
 	// and, as typed, no longer than the API takes.
-	minSetupCode = 8
+	minSetupCode = 16
 	maxSetupCode = 128
-	// Wrong codes allowed per client address and window. The window is
-	// short, so someone else's guesses can't keep the owner out for long.
+	// Wrong codes answered as such per client address and window; further
+	// ones are told to wait. The right code is let in regardless, so nobody
+	// else's guesses can keep the owner out: the code's length is what makes
+	// guessing hopeless.
 	setupTries  = 10
 	setupWindow = time.Minute
 )
@@ -79,27 +81,29 @@ func (s *Service) PrepareSetup(ctx context.Context, chosen string) (string, erro
 	return code, nil
 }
 
-// checkSetupCode compares code with the setup code in constant time and
-// limits wrong tries. A missing code is refused but is not a try.
+// checkSetupCode compares code with the setup code in constant time. The
+// right code always passes; wrong ones are limited per client. A missing
+// code is refused but is not a try.
 func (s *Service) checkSetupCode(ctx context.Context, code string, ci auth.ClientInfo) error {
 	typed := normalizeSetupCode(code)
 	if typed == "" {
 		return ErrSetupCode
 	}
-	key := setupClient(ci.IP)
+	sum := sha256.Sum256([]byte(typed))
 	// One at a time, so a burst can't slip past the limit.
 	s.setup.mu.Lock()
 	defer s.setup.mu.Unlock()
+	if s.setup.sum != nil && subtle.ConstantTimeCompare(sum[:], s.setup.sum[:]) == 1 {
+		return nil
+	}
+	key := setupClient(ci.IP)
+	// A blocked client is neither counted nor logged again.
 	if blocked, wait := s.setup.fails.Blocked(key); blocked {
 		return &auth.RateLimitedError{RetryAfter: wait}
 	}
-	sum := sha256.Sum256([]byte(typed))
-	if s.setup.sum == nil || subtle.ConstantTimeCompare(sum[:], s.setup.sum[:]) != 1 {
-		s.setup.fails.Fail(key)
-		s.log.WarnContext(ctx, "first-run setup refused: wrong setup code", "component", "audit", "ip", ci.IP)
-		return ErrSetupCode
-	}
-	return nil
+	s.setup.fails.Fail(key)
+	s.log.WarnContext(ctx, "first-run setup refused: wrong setup code", "component", "audit", "ip", ci.IP)
+	return ErrSetupCode
 }
 
 // setupClient is whom wrong tries count against: the address, or an IPv6

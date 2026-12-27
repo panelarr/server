@@ -338,7 +338,7 @@ func (c *client) expectProblem(method, path string, body any, status int, code s
 
 const (
 	adminPassword = "correct horse battery"
-	setupCode     = "test-setup-code"
+	setupCode     = "test-setup-code-1234"
 )
 
 // setupAdmin creates the first admin and returns a signed-in client.

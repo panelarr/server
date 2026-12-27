@@ -38,7 +38,7 @@ func TestSetupCode(t *testing.T) {
 		t.Fatal("an account exists")
 	}
 	// Typed with other case, spaces and dashes.
-	res := call[apigen.LoginResponse](c, http.MethodPost, path, setupBody(" TEST Setup–code "), 201)
+	res := call[apigen.LoginResponse](c, http.MethodPost, path, setupBody(" TEST Setup–code 12 34 "), 201)
 	if res.User.Role != apigen.RoleAdmin {
 		t.Fatalf("first account: %+v", res.User)
 	}
@@ -64,12 +64,14 @@ func TestSetupCodeTries(t *testing.T) {
 	for range 10 {
 		c.expectProblem(http.MethodPost, path, setupBody("wrong-code"), 403, "setup_code_invalid")
 	}
-	// Even the right code is refused while blocked, and only briefly.
-	res := c.do(http.MethodPost, path, setupBody(setupCode))
+	// Further wrong ones are told to wait, briefly.
+	res := c.do(http.MethodPost, path, setupBody("wrong-code"))
 	if res.status != 429 || res.problem(t).Code != "rate_limited" {
 		t.Fatalf("blocked: %d %s", res.status, res.body)
 	}
 	if ra, err := strconv.Atoi(res.header.Get("Retry-After")); err != nil || ra <= 0 || ra > 60 {
 		t.Fatalf("Retry-After %q", res.header.Get("Retry-After"))
 	}
+	// The right code still works at once.
+	call[apigen.LoginResponse](c, http.MethodPost, path, setupBody(setupCode), 201)
 }

@@ -161,7 +161,7 @@ func TestServeLogsSetupCode(t *testing.T) {
 		t.Fatalf("one new code per start: %v %v", first, second)
 	}
 
-	vars[config.EnvSetupCode] = "Chosen-Code-1234"
+	vars[config.EnvSetupCode] = "Chosen-Code-1234-5678"
 	vars[config.EnvBaseURL] = "https://panelarr.example.com"
 	logs := startOnce(t, vars)
 	if !strings.Contains(logs, "first-run setup code is set by PANELARR_SETUP_CODE (open https://panelarr.example.com in your browser") ||
@@ -169,9 +169,10 @@ func TestServeLogsSetupCode(t *testing.T) {
 		t.Fatalf("chosen code:\n%s", logs)
 	}
 
-	vars[config.EnvSetupCode] = "short"
+	vars[config.EnvSetupCode] = "Too-Short-Code-1"
 	err := run(context.Background(), []string{"serve", "--listen", "127.0.0.1:0"}, io.Discard, io.Discard, env(vars))
-	if err == nil || !strings.Contains(err.Error(), config.EnvSetupCode) {
+	if err == nil || !strings.Contains(err.Error(), config.EnvSetupCode) ||
+		!strings.Contains(err.Error(), "at least 16 characters") || strings.Contains(err.Error(), "Too-Short") {
 		t.Fatalf("short code: %v", err)
 	}
 }

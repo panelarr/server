@@ -12,7 +12,7 @@ Panelarr follows the *arr* convention: only what the server needs before it can 
 | `PANELARR_LOG_FORMAT` | `--log-format` | `json` | `json` (one object per line) or `text`. |
 | `PANELARR_LOG_LEVEL` | `--log-level` | `info` | `debug`, `info`, `warn` or `error`. |
 | `PANELARR_SECRET_KEY` | | (empty) | Key that encrypts stored secrets (service and plugin keys, storage credentials): base64 of 32 bytes, e.g. `openssl rand -base64 32`. Empty: a key file `secret.key` in the config directory, created on first use. Back it up with the database: without it, stored secrets can't be read. |
-| `PANELARR_SETUP_CODE` | | (empty) | The [setup code](#first-run-setup) creating the first account takes, for automated installs: at least 8 characters besides spaces and dashes, at most 128. Empty: the server makes one at each start and logs it. Ignored once an account exists. |
+| `PANELARR_SETUP_CODE` | | (empty) | The [setup code](#first-run-setup) creating the first account takes, for automated installs: at least 16 characters besides spaces and dashes, at most 128. Empty: the server makes one at each start and logs it. Ignored once an account exists. |
 | `PANELARR_META_URL` | | (empty) | The metadata service, e.g. `http://meta:8901`. Set it (with `PANELARR_META_KEY`) to fix the connection in the environment; leave it empty to connect the service in the first-run wizard instead. |
 | `PANELARR_META_KEY` | | (empty) | An API key of the metadata service with the `admin` scope. |
 | `PANELARR_WEB_DIR` | | (empty) | Serve the web app from this directory (a local build) instead of the one built into the binary. For development. |
@@ -30,12 +30,12 @@ Single sign-on has its own settings: see [Single sign-on (OIDC)](#single-sign-on
 The first account is the admin. Creating it takes a setup code, so that only someone with access to the server can set up a new install. While no account exists, the server makes a random code at each start and logs it once, on a line starting `first-run setup code:` (at every log level):
 
 ```sh
-docker compose logs server | grep 'setup code'   # or: docker logs <container>
+docker compose logs server | grep 'first-run setup code'   # or: docker logs <container>
 ```
 
 Enter it in the browser, or send it as `setup_code` to `POST /api/v1/setup/admin` ([API](api.md#first-run)). Letter case, spaces and dashes don't matter. A restart makes a new code.
 
-An automated install can choose the code with `PANELARR_SETUP_CODE` instead; the log then only says that it is set. Choose a random one. Once an account exists, no code is made, logged or asked for.
+An automated install can choose the code with `PANELARR_SETUP_CODE` instead; the log then only says that it is set. It needs at least 16 characters besides spaces and dashes; choose a random one. Once an account exists, no code is made, logged or asked for.
 
 ## The web app
 

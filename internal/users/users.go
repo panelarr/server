@@ -186,7 +186,6 @@ func (s *Service) create(ctx context.Context, q *db.Queries, n NewUser) (db.User
 	if err != nil {
 		return db.User{}, err
 	}
-	s.hasAny.Store(true)
 	return u, nil
 }
 

@@ -21,7 +21,7 @@ Every operation in the spec declares who may call it (`x-panelarr-access`: `publ
 
 Until the first account exists, every endpoint except `GET /system/info`, `GET /setup` and `POST /setup/admin` answers `409 setup_required`. `GET /system/info` tells clients whether setup is needed (`setup_required`).
 
-Creating that account takes a **setup code**, so that only someone who can read the server's log or configuration can set up a new install. `GET /setup` says so (`setup_code_required`), and `POST /setup/admin` takes it as `setup_code`; see [first-run setup](configuration.md#first-run-setup) for where to find it. Without it, or with a wrong one, the answer is `403 setup_code_invalid`; after 10 wrong codes from one client address within a minute it is `429 rate_limited` with a `Retry-After` header. Letter case, spaces and dashes don't matter.
+Creating that account takes a **setup code**, so that only someone who can read the server's log or configuration can set up a new install. `GET /setup` says so (`setup_code_required`), and `POST /setup/admin` takes it as `setup_code`; see [first-run setup](configuration.md#first-run-setup) for where to find it. Without it, or with a wrong one, the answer is `403 setup_code_invalid`; after 10 wrong codes from one client address within a minute it is `429 rate_limited` with a `Retry-After` header; the right code is accepted even then. Letter case, spaces and dashes don't matter.
 
 ```sh
 curl -X POST https://panelarr.example.com/api/v1/setup/admin \

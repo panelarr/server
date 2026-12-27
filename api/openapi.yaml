@@ -194,7 +194,7 @@ paths:
         names, or the one set with `PANELARR_SETUP_CODE`: without it or with
         a wrong one the answer is `403` with code `setup_code_invalid`, and
         after too many wrong ones `429` with code `rate_limited` and a
-        `Retry-After` header. Signs the new admin in (sets the session
+        `Retry-After` header; the right code is accepted even then. Signs the new admin in (sets the session
         cookies).
       security: []
       x-panelarr-access: public

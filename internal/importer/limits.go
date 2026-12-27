@@ -18,11 +18,14 @@ import (
 const (
 	whyInstanceLimit   = "the work is above the content limit of this instance"
 	whyInstanceUnrated = "the work has no content rating, and this instance hides those"
+	// The same, when no work is clear: the only ones close to the item.
+	whyOfferedLimit   = "the only works it might be are above the content limit of this instance"
+	whyOfferedUnrated = "the only works it might be have no content rating, and this instance hides those"
 )
 
 // limitReasons are the messages of items the instance's limit refused, by
 // which they are counted.
-var limitReasons = []string{whyInstanceLimit, whyInstanceUnrated}
+var limitReasons = []string{whyInstanceLimit, whyInstanceUnrated, whyOfferedLimit, whyOfferedUnrated}
 
 const whyCeiling = "the work is above your content rating limit"
 

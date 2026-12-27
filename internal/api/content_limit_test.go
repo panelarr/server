@@ -467,3 +467,42 @@ func TestContentLimitBackupImport(t *testing.T) {
 		t.Errorf("raised %+v", it)
 	}
 }
+
+// An item whose only candidates are above the limit says so, rather than "not
+// found", and a backup offers them once the limit is raised.
+func TestContentLimitImportSaysWhyNothingIsOffered(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		rating metadatav1.ContentRating
+		why    string
+	}{
+		"above the limit": {metadatav1.ContentRating_CONTENT_RATING_EROTIC, "the only works it might be are above the content limit of this instance"},
+		"unrated":         {metadatav1.ContentRating_CONTENT_RATING_UNKNOWN, "the only works it might be have no content rating, and this instance hides those"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newImportFixture(t, true)
+			// The backup's item 1 is unsure: the title, but another author.
+			f.meta.SetRating("e2", c.rating)
+			limit := func(body map[string]any) {
+				call[apigen.CatalogSettings](f.admin, http.MethodPut, "/api/v1/system/catalog/settings", body, 200)
+			}
+			limit(map[string]any{"hide_unrated": true, "max_content_rating": "suggestive"})
+			imp := waitImport(t, f.admin, f.admin.uploadImport(importBackup().File(), 202).Id)
+			if it := importItems(t, f.admin, imp.Id, "")[1]; it.Outcome != apigen.ImportOutcomeNotAllowed || deref(it.Message) != c.why || len(it.Candidates) != 0 {
+				t.Fatalf("item %+v %q", it, deref(it.Message))
+			}
+			for _, o := range imp.Outcomes {
+				if o.Outcome == apigen.ImportOutcomeNotAllowed && deref(o.AboveInstanceLimit) != o.Series {
+					t.Errorf("counted %+v", o)
+				}
+			}
+			limit(map[string]any{"hide_unrated": false})
+			call[apigen.Import](f.admin, http.MethodPost, "/api/v1/me/imports/"+imp.Id.String()+"/rematch", map[string]any{"outcomes": []string{"not_allowed"}}, 202)
+			waitImport(t, f.admin, imp.Id)
+			if it := importItems(t, f.admin, imp.Id, "")[1]; it.Outcome != apigen.ImportOutcomeNeedsChoice || len(it.Candidates) != 1 || it.Candidates[0].EntryId != "e2" {
+				t.Errorf("raised %+v", it)
+			}
+		})
+	}
+}

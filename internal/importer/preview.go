@@ -313,6 +313,8 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		}
 		return useEntry(id)
 	}
+	// kept is why the instance's limit left a candidate out.
+	var kept string
 	offer := func(cs []library.EntryCandidate) error {
 		for _, c := range cs {
 			if len(res.candidates) >= maxCandidates {
@@ -322,6 +324,12 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			why, err := m.s.refusal(ctx, m.v, c.Entry.GetId(), rating)
 			if err != nil {
 				return err
+			}
+			switch {
+			case why == whyInstanceLimit:
+				kept = whyOfferedLimit
+			case why == whyInstanceUnrated && kept == "":
+				kept = whyOfferedUnrated
 			}
 			if why != "" {
 				continue
@@ -428,6 +436,9 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		res.outcome = si.clearOutcome()
 	case len(res.candidates) > 0:
 		res.outcome = OutcomeNeedsChoice
+	case kept != "":
+		// Not "not found": raising the limit and matching again offers them.
+		return m.notAllowed(res, kept), nil
 	default:
 		res.outcome = OutcomeNotFound
 	}

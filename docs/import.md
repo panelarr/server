@@ -599,7 +599,7 @@ user's library already.
 - **Duplicate entries.** Two identical entries make steps 3 and 4 unclear, so a catalogue with many duplicates means many
   needless choices: merge them first. An ID leads to one of the two, which is enough for step 2.
 - **A chosen entry that is gone**, or above the user's limit, is never replaced: the item gets the candidates found by title, and a message.
-- **The instance's content limit** ([configuration](configuration.md#content-limit)) refuses a clear or chosen work above it unless it is in the user's library already. The item is `not_allowed` with a message saying so, at matching and again at apply.
+- **The instance's content limit** ([configuration](configuration.md#content-limit)) refuses a clear or chosen work above it unless it is in the user's library already. The item is `not_allowed` with a message saying so, at matching and again at apply. So is an item whose only candidates are above the limit, though none of them is clear: its message says that, and matching it again after raising the limit offers them.
 - **The metadata service doesn't answer.** The preview stops at that item and is tried again; nothing is decided from half
   an answer.
 

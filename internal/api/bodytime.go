@@ -45,6 +45,11 @@ const refusedDrain = 2 * time.Second
 // CodeBodyTimeout answers a request whose body came too slowly.
 const CodeBodyTimeout = "body_timeout"
 
+// bodyTimeoutStatus goes with it. Not 408, though that is its name: a
+// browser resends a request answered 408 on a reused connection by itself,
+// so the person on a stalled line would wait through the limit twice.
+const bodyTimeoutStatus = http.StatusBadRequest
+
 const bodyTimeoutDetail = "the request body arrived too slowly; send it again"
 
 func (t BodyTimes) withDefaults() BodyTimes {
@@ -133,7 +138,7 @@ func bodyProblem(w http.ResponseWriter, r *http.Request, p *Problem) *Problem {
 	}
 	w.Header().Set("Connection", "close")
 	if b.timedOut.Load() {
-		return NewProblem(http.StatusRequestTimeout, CodeBodyTimeout, bodyTimeoutDetail)
+		return NewProblem(bodyTimeoutStatus, CodeBodyTimeout, bodyTimeoutDetail)
 	}
 	_ = b.rc.SetReadDeadline(time.Now().Add(refusedDrain))
 	return p

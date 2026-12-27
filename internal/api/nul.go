@@ -60,7 +60,7 @@ func rejectNUL(r *http.Request, rc *chi.Context, checkBody bool) *Problem {
 	_ = r.Body.Close()
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		// Said here: an operation without a body isn't checked further.
-		return NewProblem(http.StatusRequestTimeout, CodeBodyTimeout, bodyTimeoutDetail)
+		return NewProblem(bodyTimeoutStatus, CodeBodyTimeout, bodyTimeoutDetail)
 	}
 	if err != nil {
 		// Too large or unreadable: replay the error so the spec validator

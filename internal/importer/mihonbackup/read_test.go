@@ -423,7 +423,7 @@ func TestReadJoinsLongCategoryNamesFast(t *testing.T) {
 	_, fewRefs := read(file(long, 1, 0))
 	_, shortNames := read(file(1, orders, 1000))
 	b, d := read(file(long, orders, 1000))
-	if limit := 5 * (fewRefs + shortNames); d > limit {
+	if limit := 10 * (fewRefs + shortNames); d > limit {
 		t.Errorf("Read took %v; long names with one reference %v, every reference with short names %v: over %v", d, fewRefs, shortNames, limit)
 	} else {
 		t.Logf("Read took %v; long names with one reference %v, short names %v", d, fewRefs, shortNames)

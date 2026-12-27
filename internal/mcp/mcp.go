@@ -174,7 +174,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			w.Header().Set("Connection", "close")
-			http.Error(w, "the request body arrived too slowly; send it again", http.StatusRequestTimeout)
+			// Not 408, which some clients resend by themselves.
+			http.Error(w, "the request body arrived too slowly; send it again", http.StatusBadRequest)
 			return
 		}
 		if err != nil {

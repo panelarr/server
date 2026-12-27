@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -126,20 +127,20 @@ func TestSlowBodyIsCutOff(t *testing.T) {
 					// A session-only route: refused before its body.
 					expectSlowProblem(t, res, body, http.StatusForbidden, "session_required")
 				} else {
-					expectSlowProblem(t, res, body, http.StatusRequestTimeout, CodeBodyTimeout)
+					expectSlowProblem(t, res, body, http.StatusBadRequest, CodeBodyTimeout)
 				}
 				if took > 10*time.Second {
 					t.Errorf("%s: answered after %s", tc.name, took)
 				}
 			}
 			res, body, _ := h.sendSlowly(http.MethodPost, "/api/v1/me/imports/lists", withKey("application/json"), 100_000, "{", gap)
-			expectSlowProblem(t, res, body, http.StatusRequestTimeout, CodeBodyTimeout)
+			expectSlowProblem(t, res, body, http.StatusBadRequest, CodeBodyTimeout)
 
 			res, body, _ = h.sendSlowly(http.MethodGet, "/api/v1/events", withKey("application/json"), 100_000, "{", gap)
-			expectSlowProblem(t, res, body, http.StatusRequestTimeout, CodeBodyTimeout)
+			expectSlowProblem(t, res, body, http.StatusBadRequest, CodeBodyTimeout)
 
 			res, body, _ = h.sendSlowly(http.MethodPost, "/mcp", withKey("application/json"), 100_000, "{", gap)
-			if res != http.StatusRequestTimeout || !strings.Contains(string(body), "too slowly") {
+			if res != http.StatusBadRequest || !strings.Contains(string(body), "too slowly") {
 				t.Errorf("mcp: %d %s", res, body)
 			}
 		})
@@ -183,9 +184,112 @@ func (s *steady) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// pipeListener hands the server connections made in memory.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error { close(l.closed); return nil }
+
+func (l *pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// postOnFakeClock posts a body to handler behind testBodyTimes, piece by
+// piece with a pause before each, and returns the answer's status and body.
+// It must run in a synctest bubble: the clock then moves only when everything
+// waits, so the timing is exact however busy the machine is.
+func postOnFakeClock(t *testing.T, handler http.HandlerFunc, pieces, piece int, pause time.Duration) (int, string) {
+	t.Helper()
+	l := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+	srv := &http.Server{Handler: limitBodyTime(testBodyTimes)(handler), ReadHeaderTimeout: time.Minute}
+	go func() { _ = srv.Serve(l) }()
+	defer srv.Close() //nolint:errcheck // a test's server
+	conn, server := net.Pipe()
+	defer conn.Close() //nolint:errcheck // a test's connection
+	l.conns <- server
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		if _, err := fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n", pieces*piece); err != nil {
+			return
+		}
+		for range pieces {
+			time.Sleep(pause)
+			if _, err := io.WriteString(conn, strings.Repeat("x", piece)); err != nil {
+				return
+			}
+		}
+	}()
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close() //nolint:errcheck // a test's answer
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	<-sent
+	return res.StatusCode, string(body)
+}
+
+// A body that keeps coming above the least rate is read to its end, though
+// it takes well over the grace and the idle time in total.
+func TestSlowSteadyBodyIsRead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		// 30 pieces of 200 bytes, 100 ms apart: twice the least rate.
+		status, body := postOnFakeClock(t, func(w http.ResponseWriter, r *http.Request) {
+			n, err := io.Copy(io.Discard, r.Body)
+			fmt.Fprint(w, n, err)
+		}, 30, 200, 100*time.Millisecond)
+		if status != http.StatusOK || body != "6000 <nil>" {
+			t.Fatalf("got %d %s", status, body)
+		}
+		if took := time.Since(start); took != 3*time.Second {
+			t.Fatalf("took %s", took)
+		}
+	})
+}
+
+// The limits end with the body: the handler may work on for as long as it
+// needs, and its request isn't cancelled.
+func TestHandlerOutlivesBodyLimits(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		status, body := postOnFakeClock(t, func(w http.ResponseWriter, r *http.Request) {
+			_, err := io.ReadAll(r.Body)
+			// Reading on at the end, as a decoder may, sets no new limit.
+			_, again := r.Body.Read(make([]byte, 1))
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * testBodyTimes.Grace):
+			}
+			fmt.Fprint(w, err, " ", again, " ", r.Context().Err())
+		}, 2, 100, 100*time.Millisecond)
+		if status != http.StatusOK || body != "<nil> EOF <nil>" {
+			t.Fatalf("got %d %s", status, body)
+		}
+	})
+}
+
+// The same through the whole server, to an upload route. The limits leave
+// room for a busy machine; TestSlowSteadyBodyIsRead holds the exact ones.
 func TestSlowSteadyUploadWorks(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, withBodyTimes(testBodyTimes))
+	limits := BodyTimes{Idle: 20 * time.Second, Grace: 5 * time.Second, MinRate: 20}
+	h := newHarness(t, withBodyTimes(limits))
 	admin, _ := h.setupAdmin()
 	var list bytes.Buffer
 	list.WriteString(`{"name":"slow","items":[{"ref":"1","title":"One"}]}`)
@@ -199,9 +303,8 @@ func TestSlowSteadyUploadWorks(t *testing.T) {
 	_, _ = part.Write(list.Bytes())
 	_ = mw.Close()
 
-	// Well over the grace and the idle time in total, at about twice the
-	// least rate.
-	slow := &steady{data: form.Bytes(), piece: 200, pause: 100 * time.Millisecond}
+	// Longer than the grace in total: only what has arrived buys the time.
+	slow := &steady{data: form.Bytes(), piece: 200, pause: 200 * time.Millisecond}
 	start := time.Now()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.srv.URL+listsPath+"/upload", slow)
 	if err != nil {
@@ -219,7 +322,7 @@ func TestSlowSteadyUploadWorks(t *testing.T) {
 	if got.StatusCode != http.StatusAccepted {
 		t.Fatalf("upload: %d %s", got.StatusCode, body)
 	}
-	if took := time.Since(start); took < 2*testBodyTimes.Grace {
+	if took := time.Since(start); took <= limits.Grace {
 		t.Fatalf("the upload took only %s: not slow enough to prove anything", took)
 	}
 }

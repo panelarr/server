@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -97,11 +98,17 @@ func TestRouteWithoutPolicyIsRefused(t *testing.T) {
 	}
 }
 
+const sendTimeout = 30 * time.Second
+
 // send is a request of method to path, byte for byte as given.
 func (c *client) send(method, path string) int {
 	t := c.h.t
 	t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), method, c.h.srv.URL, strings.NewReader("{}"))
+	// Far above what an answer takes, also on a busy machine: only a route
+	// that never answers, such as a stream opened by mistake, reaches it.
+	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, c.h.srv.URL, strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +121,9 @@ func (c *client) send(method, path string) int {
 		req.Header.Set(CSRFHeader, c.csrf)
 	}
 	res, err := c.http.Do(req)
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%s %s: no answer in %s", method, path, sendTimeout)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -148,6 +148,62 @@ func TestCleanMoreNamedSecrets(t *testing.T) {
 	})
 }
 
+// Values of several words, escaped quotes, encoded line breaks and encoded
+// JSON.
+func TestCleanWholeValues(t *testing.T) {
+	t.Parallel()
+	check(t, map[string]string{
+		// "credentials" are often a name and a secret.
+		"credentials: name abc123":                   "credentials: (hidden)",
+		"credentials: name abc123 rejected":          "credentials: (hidden) rejected",
+		"DB_CREDENTIALS: alice abc123\ndial failed":  "DB_CREDENTIALS: (hidden) dial failed",
+		"credentials=name abc123 refused":            "credentials=(hidden) refused",
+		"credential = name abc123":                   "credential = (hidden)",
+		"credentials: 'name abc123' is not accepted": "credentials: (hidden) is not accepted",
+		// Quotes that are escaped themselves.
+		`password=\"two words\" refused`:       `password=\"(hidden)\" refused`,
+		`password: \"two words\" refused`:      `password: \"(hidden)\" refused`,
+		`secret=\\\"a \\\\\\\"b c\\\" end`:     `secret=\\\"(hidden)\\\" end`,
+		`token=\'two words\' refused`:          `token=\'(hidden)\' refused`,
+		`credentials: \"name abc123\" expired`: `credentials: \"(hidden)\" expired`,
+		`api_key=\"two words cut off`:          `api_key=\"(hidden)`,
+		// Names directly after an encoded line break.
+		"x%0Apwd%3Ahunter2":               "x%0Apwd%3A(hidden)",
+		"x%0d%0apwd: hunter2 refused":     "x%0d%0apwd: (hidden) refused",
+		"x%250Apass%253Ahunter2":          "x%250Apass%253A(hidden)",
+		`got "x\npwd: hunter2" back`:      `got "x\npwd: (hidden) back`,
+		"x%0ACookie%3A%20a%3Dabc123":      "x%0ACookie%3A%20(hidden)",
+		`x\r\nCookie: a=abc123; b=def456`: `x\r\nCookie: (hidden)`,
+		// Percent-encoded JSON.
+		"%7B%22password%22%3A%22hunter2%22%7D":                          "%7B%22password%22%3A%22(hidden)%22%7D",
+		"b=%7b%22api_key%22%3a+%22two+words%22%2c%22page%22%3a2%7d":     "b=%7b%22api_key%22%3a+%22(hidden)%22%2c%22page%22%3a2%7d",
+		"%257B%2522token%2522%253A%2522abc123%2522%257D":                "%257B%2522token%2522%253A%2522(hidden)%2522%257D",
+		"%7B%22token%22%3A12345%2C%22page%22%3A2%7D":                    "%7B%22token%22%3A(hidden)%2C%22page%22%3A2%7D",
+		"%22password%22:%22ab%5C%22cd%22 end":                           "%22password%22:%22(hidden)%22 end",
+		"%5C%22password%5C%22%3A%5C%22ab%5C%5C%5C%22cd%5C%22%7D":        "%5C%22password%5C%22%3A%5C%22(hidden)%5C%22%7D",
+		"%7B%22auth%22%3A%7B%22u%22%3A%22a%22%2C%22v%22%3A%22abc123%22": "%7B%22auth%22%3A(hidden)",
+		"%7B%22password%22%3A%22hunter2 cut off":                        "%7B%22password%22%3A%22(hidden)",
+	})
+}
+
+// A quote may have lost its closing one, or be written escaped.
+func TestCleanQuotes(t *testing.T) {
+	t.Parallel()
+	check(t, map[string]string{
+		// The cookie rule cuts off the closing quote with the rest.
+		`Authorization="Digest alice hunter2\nCookie: sid=1"`: `Authorization=(hidden)`,
+		`credentials: "alice hunter2\ncookie: sid=1"`:         `credentials: (hidden)`,
+		// Escaped single quotes after a quoted name.
+		`{\'password\': \'hunter2\'}`: `{\'password\': \'(hidden)\'}`,
+		// The quote taken in with a value of several words may have closed an
+		// earlier one.
+		`key=\" \"key= abc123`: `key=\"(hidden)`,
+		// The percent-encoded JSON rule runs last, after the credentials are
+		// found.
+		"abc123%22key%22:@host": "(credentials)",
+	})
+}
+
 // Text that only looks like one of the forms above stays.
 func TestCleanKeeps(t *testing.T) {
 	t.Parallel()
@@ -178,6 +234,13 @@ func TestCleanKeeps(t *testing.T) {
 		"pass: failed to connect",
 		"private_key: cannot read",
 		"cookies: disabled by the browser",
+		"passphrase: incorrect",
+		"private_key: file is empty",
+		"private_key: open failed",
+		"credentials: refused by the server",
+		"credentials: incorrect",
+		"second pass: starting over",
+		"%7B%22author%22%3A%22alice%22%2C%22keyword%22%3A%22salt%22%7D",
 		"open /run/secrets/private_key: no such file or directory",
 	} {
 		if got := Clean(s); got != s {
@@ -207,7 +270,7 @@ func TestCleanLong(t *testing.T) {
 	for _, part := range []string{
 		"a", "key", ":", "@", "a:", "a@", "key=", "key= ", "keyword=", `key="`, "token: ", "password:", `"token":`, `"token":"`,
 		"cookie ", "bearer ", "bearer token ", "bearer: ", "x.", "%25", `\`,
-		"pass:", "a-pass:", "pwd: no ", "cookies:", "cookies: no ", "x-auth-key%3a", "%20", `password="\`, "authorization=token ",
+		"pass:", "a-pass:", "credentials: x ", "credentials: ", `password=\"`, "%22key%22%3a%22", "%22key%22:", "%0apwd:", "pwd: no ", "cookies:", "cookies: no ", "x-auth-key%3a", "%20", `password="\`, "authorization=token ",
 	} {
 		long := strings.Repeat(part, 100_000/len(part))
 		start := time.Now()

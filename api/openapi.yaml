@@ -8810,10 +8810,11 @@ components:
         hide_unrated:
           type: boolean
           description: |
-            Hide entries without a known content rating from the catalogue,
-            admins included. Users are also kept from sources without a known
-            rating, and from unrated works. Works in their own library stay
-            usable, with the sources already attached to them.
+            Hide works without a known content rating, admins included,
+            outside a user's own library. It is not about where chapters come
+            from: a rated work may still be matched to a source without a
+            rating, and read from it. Users can't search such a source, or
+            attach a series from one themselves.
     DuplicatePage:
       type: object
       required: [pairs, next_page_token, total_size]

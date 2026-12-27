@@ -26,6 +26,7 @@ type libraryFixture struct {
 	admin  *client
 	user   *client
 	plugin *plugintest.Fake
+	meta   *metatest.Fake
 }
 
 // newLibraryFixture sets up a catalogue and the fake plugin; wrap, when
@@ -60,7 +61,7 @@ func newLibraryFixture(t *testing.T, wrap ...func(*plugintest.Fake) plugin.Plugi
 	}
 	call[apigen.Plugin](admin, http.MethodPost, "/api/v1/plugins", map[string]string{"url": pluginstest.Serve(t, served, "k"), "api_key": "k"}, 201)
 	user, _ := h.createUser(admin, "reader", nil)
-	return libraryFixture{h: h, admin: admin, user: user, plugin: plug}
+	return libraryFixture{h: h, admin: admin, user: user, plugin: plug, meta: fake}
 }
 
 func waitWorkMatched(t *testing.T, c *client, id string) apigen.Work {

@@ -4,10 +4,13 @@ package joins
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -163,9 +166,30 @@ func load(ctx context.Context, q *db.Queries, pair db.WorkJoin, lock bool) (*pla
 	return p, err
 }
 
+// revision names what an admin decides about: the two works and their entries,
+// the series each has and the reasons against joining. Counts that grow by
+// themselves (chapters, files) are left out, or nothing could ever be joined.
+func (p *plan) revision(reasons []string) string {
+	parts := []string{p.kept.ID.String(), p.joined.ID.String(), p.kept.MetaEntryID, p.joined.MetaEntryID}
+	var series []string
+	for _, se := range p.series {
+		if se.State == library.StateAttached {
+			series = append(series, se.WorkID.String()+" "+se.SourceID+" "+se.Key)
+		}
+	}
+	slices.Sort(series)
+	parts = append(append(parts, series...), reasons...)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:12])
+}
+
 // current checks that the works still have the entries the pair was found
-// with: a refresh may have changed them.
+// with: a refresh may have changed them. Works kept apart stay so whatever
+// becomes of their entries.
 func (p *plan) current() error {
+	if p.pair.State == StateApart {
+		return nil
+	}
 	if p.kept.MetaEntryID != p.pair.KeptEntryID || p.joined.MetaEntryID != p.pair.JoinedEntryID {
 		return ErrGone
 	}
@@ -205,6 +229,11 @@ func (p *plan) reasons(ctx context.Context, q *db.Queries, hideUnknown bool) ([]
 				add(ReasonRejectedSeries)
 			}
 		}
+	}
+	if third, err := q.ApartFromThird(ctx, p.ids()); err != nil {
+		return nil, err
+	} else if third {
+		add(ReasonApartFromThird)
 	}
 	followers := make([]uuid.UUID, len(p.entries))
 	for i, e := range p.entries {
@@ -806,7 +835,19 @@ func (p *plan) finish(ctx context.Context, q *db.Queries) error {
 	if err := q.DropReversedJoin(ctx, db.DropReversedJoinParams{Kept: kept.ID, Joined: joined}); err != nil {
 		return err
 	}
+	if err := q.ExpectJoin(ctx, db.ExpectJoinParams{TaskID: p.pair.TaskID, ID: p.pair.ID, Kept: kept.ID, Joined: joined}); err != nil {
+		return err
+	}
 	if err := q.FollowJoin(ctx, db.FollowJoinParams{Kept: kept.ID, KeptEntry: kept.MetaEntryID, KeptTitle: kept.Title, Joined: joined}); err != nil {
+		return err
+	}
+	if err := q.DropDoubleApart(ctx, db.DropDoubleApartParams{Kept: kept.ID, Joined: joined}); err != nil {
+		return err
+	}
+	if err := q.FollowApart(ctx, db.FollowApartParams{Kept: kept.ID, KeptEntry: kept.MetaEntryID, KeptTitle: kept.Title, Joined: joined}); err != nil {
+		return err
+	}
+	if err := q.DropApartJoins(ctx, kept.ID); err != nil {
 		return err
 	}
 	left, err := q.JoinLeftovers(ctx, joined)

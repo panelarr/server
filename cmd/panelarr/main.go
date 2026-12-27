@@ -28,6 +28,7 @@ import (
 	"github.com/panelarr/server/internal/imagecache"
 	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/jobs"
+	"github.com/panelarr/server/internal/joins"
 	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/logging"
@@ -207,8 +208,16 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	if _, err := imp.SweepTemp(); err != nil {
 		log.Warn("delete leftover import uploads", "component", "importer", "err", err)
 	}
+	jn := joins.NewService(st, chs, hub, metaSvc.HideUnknown, logging.Component(log, "joins"))
+	jn.SetCatalog(lib)
+	jn.SetQueue(q)
+	lib.OnMerged(jn.Merged)
+	// Finish joins that a stopped process left without their last step.
+	if err := jn.Settle(ctx); err != nil {
+		log.Warn("finish interrupted joins", "component", "joins", "err", err)
+	}
 	jm := jobs.NewManager(st, hub, m, logging.Component(log, "jobs"))
-	registerJobs(jm, st, authSvc, host, lib, chs, netSvc, metaSvc)
+	registerJobs(jm, st, authSvc, host, lib, chs, netSvc, metaSvc, jn)
 	if err := jm.Start(ctx); err != nil {
 		return err
 	}
@@ -281,6 +290,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 		Downloads:      dl,
 		Storages:       storages,
 		Network:        netSvc,
+		Joins:          jn,
 		Importer:       imp,
 		SSO:            ssoProvider,
 		MCP:            cfg.MCPEnabled,

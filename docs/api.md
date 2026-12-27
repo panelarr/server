@@ -64,6 +64,19 @@ Each user imports their own library and reading state from a Suwayomi or Mihon b
 - `POST /me/imports/lists/upload` takes a whole list as a JSON file in the multipart field `file` (64 MiB), under the rules of `POST /me/imports`. A file that isn't right answers `422 bad_list` with up to 20 `errors` and creates nothing. See [import.md](import.md#importing-a-list) for the format and its limits.
 - Imports are private: another user's import answers `404` on every call. `import.progress` and `import.finished` go only to the owner's event streams.
 
+## Joining works that became one
+
+Admins only, under `/api/v1/system/joins` ([joining.md](joining.md) has the rules). Nothing is joined until an admin asks
+or turns `automatic` on, and **a join can't be undone**: back up the database before the first one.
+
+| Request | What it does |
+|---|---|
+| `GET /system/joins?state=` | Pairs with what each side has, why one is held and its `revision`; counts per kind; `as_of` |
+| `POST /system/joins/{id}/join` | `{"revision": …, "force": false}`; queues a task, answers its `task_id` |
+| `POST /system/joins/join-safe` | `{"found_before": as_of}`, optional: leaves out what was found or changed since that list; one task for every safe pair, also those the setting queued |
+| `PUT` / `DELETE /system/joins/{id}/apart` | Keep the two works apart / take that back |
+| `GET` / `PUT /system/joins/settings` | `{"automatic": false}` |
+
 ## Changes within v1
 
 Endpoints and fields are only added within v1, with one deliberate exception:

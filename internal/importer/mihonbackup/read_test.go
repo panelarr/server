@@ -391,14 +391,15 @@ func TestJoinCategoriesLinear(t *testing.T) {
 // thousand more series once each (500,000 references, the default cap). A join that hashed or compared the name per order read
 // half a terabyte here (minutes); one on integer indexes takes milliseconds.
 //
-// How long is too long depends on the machine, so the read is compared with
-// one of the same names and a single reference.
+// How long is too long depends on the machine, so there is no fixed limit:
+// the read is compared with what its two parts cost here, the long names with
+// a single reference and every reference with names of one byte.
 func TestReadJoinsLongCategoryNamesFast(t *testing.T) {
-	const names, orders = 16, 499_000
-	file := func(orders, others int) []byte {
+	const names, orders, long = 16, 499_000, 1 << 20
+	file := func(size, orders, others int) []byte {
 		data := msg{}
 		for i := range names {
-			name := strings.Repeat(string(rune('a'+i)), 1<<20)
+			name := strings.Repeat(string(rune('a'+i)), size)
 			data = data.msg(2, msg{}.str(1, name).int(2, int64(i)))
 		}
 		one := msg{}.int(1, 1).str(2, "/all")
@@ -419,16 +420,19 @@ func TestReadJoinsLongCategoryNamesFast(t *testing.T) {
 		}
 		return b, time.Since(start)
 	}
-	_, few := read(file(1, 0))
-	b, d := read(file(orders, 1000))
-	if limit := 10*few + 5*time.Second; d > limit {
-		t.Errorf("Read took %v, with one reference %v: over %v", d, few, limit)
+	_, fewRefs := read(file(long, 1, 0))
+	_, shortNames := read(file(1, orders, 1000))
+	b, d := read(file(long, orders, 1000))
+	if limit := 5 * (fewRefs + shortNames); d > limit {
+		t.Errorf("Read took %v; long names with one reference %v, every reference with short names %v: over %v", d, fewRefs, shortNames, limit)
+	} else {
+		t.Logf("Read took %v; long names with one reference %v, short names %v", d, fewRefs, shortNames)
 	}
 	if got := len(b.Series[0].Categories); got != names {
 		t.Fatalf("%d categories", got)
 	}
 	for i, name := range b.Series[0].Categories {
-		if len(name) != 1<<20 || name[0] != byte('a'+i) {
+		if len(name) != long || name[0] != byte('a'+i) {
 			t.Errorf("category %d = %q…", i, name[:8])
 		}
 	}

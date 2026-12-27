@@ -22,6 +22,7 @@ import (
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
 
+	"github.com/panelarr/server/internal/redact"
 	"github.com/panelarr/server/internal/secret"
 	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/db"
@@ -335,16 +336,17 @@ func validURL(raw string) error {
 	return nil
 }
 
-// errorMessage shortens a connect error for people.
+// errorMessage is a connect error for people: on one line, without secrets,
+// its start and end when it is long.
 func errorMessage(err error) string {
+	msg := err.Error()
 	var ce *connect.Error
 	if errors.As(err, &ce) {
-		if ce.Message() != "" {
-			return ce.Message()
+		if msg = ce.Message(); msg == "" {
+			return ce.Code().String()
 		}
-		return ce.Code().String()
 	}
-	return err.Error()
+	return redact.Shorten(redact.Clean(msg), 100, 200)
 }
 
 // healthName turns "HEALTH_STATUS_OK" into "ok".

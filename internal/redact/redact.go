@@ -13,9 +13,14 @@ import (
 
 // A secret here runs to the next space: a password may hold quotes, "<" or
 // any other punctuation.
+// colon follows the name of a header, also percent-encoded (more than once
+// too), with the spaces around it.
+const colon = `(?:\s*:\s*|(?:%(?:25)*20)*%(?:25)*3a(?:%(?:25)*20|\+|\s)*)`
+
 var (
-	// cookiePattern is a cookie header. All that follows it may be cookies.
-	cookiePattern = regexp.MustCompile(`(?i)\b(?:set-)?cookie\s*:\s*`)
+	// cookiePattern is a cookie header, or "cookies:". All that follows it
+	// may be cookies.
+	cookiePattern = regexp.MustCompile(`(?i)(?:\b|%(?:25)*20)(?:set-)?cookie(s?)` + colon)
 	// quotedKeyPattern is a quoted name of a secret and its colon, as in
 	// JSON, also JSON quoted inside a string.
 	quotedKeyPattern = regexp.MustCompile(`(?i)\\*["']([a-z0-9_.-]*(?:` + secretWords + `)[a-z0-9_.-]*)\\*["']\s*:\s*`)
@@ -38,12 +43,18 @@ var (
 	// headerPattern is a header or a setting that names a secret, with its
 	// colon. Fewer words than for parameters: "auth: " or "key: " usually
 	// lead to the cause of an error.
-	headerPattern = regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|authorization)[a-z0-9_.-]*)\s*:\s*`)
+	headerPattern = regexp.MustCompile(`(?i)([a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|authorization)[a-z0-9_.-]*)` + colon)
+	// shortPattern is a name of a secret that ordinary text uses too, so
+	// some words after it are left alone (see shortValue). "pass", "pwd"
+	// and "credentials" count only as a whole part of a name, not as the
+	// end of one such as "bypass".
+	shortPattern = regexp.MustCompile(`(?i)(?:\b|%(?:25)*20)([a-z0-9_.-]*(?:auth[_-]?key|access[_-]?key|private[_-]?key|passphrase)[a-z0-9_.-]*|(?:[a-z0-9_.-]*[_.-])?(?:pass|pwd|credentials))` + colon)
 
 	// firstWord is the next run without spaces, and wordValue a value that
 	// may be quoted.
 	firstWord = regexp.MustCompile(`^\S+`)
-	wordValue = regexp.MustCompile(`^(?:(?:"[^"]*"|'[^']*')\S*|\S+)`)
+	// A quote inside quotes may be escaped.
+	wordValue = regexp.MustCompile(`^(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\S*|\S+)`)
 	// nextWord is the word after "bearer token".
 	nextWord = regexp.MustCompile(`^((?:\s|%(?:25)*20)+)(\S+)`)
 
@@ -81,6 +92,9 @@ var (
 		"format", "from", "had", "has", "have", "in", "invalid", "is", "may", "missing", "must", "no", "not", "of", "on", "or",
 		"rejected", "required", "revoked", "scheme", "should", "the", "to", "type", "was", "will", "would",
 	}
+	// afterName follow a name such as "credentials:" in ordinary text,
+	// besides the words that follow "bearer token".
+	afterName = []string{"access", "bad", "cannot", "denied", "disabled", "empty", "error", "none", "not-set", "permission", "unable", "unauthorized", "unknown", "unsupported", "wrong"}
 	// otherSchemes may follow "Authorization:", with the secret after them.
 	otherSchemes = []string{"apikey", "api-key", "aws4-hmac-sha256", "digest", "hmac", "key", "negotiate", "ntlm", "oauth", "token"}
 )
@@ -90,9 +104,7 @@ const hidden = "(hidden)"
 // Clean is msg on one line, without URLs, credentials, authorization values,
 // cookies or the values of parameters, headers and keys that name a secret.
 func Clean(msg string) string {
-	if loc := cookiePattern.FindStringIndex(msg); loc != nil && loc[1] < len(msg) {
-		msg = msg[:loc[1]] + hidden
-	}
+	msg = hideCookies(msg)
 	msg = hideAfter(msg, quotedKeyPattern, quotedKeyValue)
 	// Credentials go before URLs: a password may look like the start of one.
 	msg = credentialPattern.ReplaceAllStringFunc(msg, hideCredential)
@@ -101,7 +113,28 @@ func Clean(msg string) string {
 	msg = hideAfter(msg, authPattern, authValue)
 	msg = hideAfter(msg, keyPattern, keyValue)
 	msg = hideAfter(msg, headerPattern, headerValue)
+	msg = hideAfter(msg, shortPattern, shortValue)
 	return strings.Join(strings.Fields(msg), " ")
+}
+
+// hideCookies hides all that follows the first cookie header.
+func hideCookies(msg string) string {
+	for _, m := range cookiePattern.FindAllStringSubmatchIndex(msg, -1) {
+		plural := m[3] > m[2]
+		if m[1] == len(msg) || (plural && ordinary(msg[m[1]:])) {
+			continue
+		}
+		return msg[:m[1]] + hidden
+	}
+	return msg
+}
+
+// ordinary says whether rest starts with a word that ordinary text has after
+// the name of a secret. It looks only at the start of rest, so that asking at
+// every name takes linear time.
+func ordinary(rest string) bool {
+	word := plainWord(firstWord.FindString(rest[:min(len(rest), 32)]))
+	return slices.Contains(afterToken, word) || slices.Contains(afterName, word)
 }
 
 // hideAfter hides a part of what follows each match of pattern. value is
@@ -206,7 +239,22 @@ func keyValue(name, _, rest string) (int, int) {
 	if harmless(name) {
 		return 0, 0
 	}
-	return 0, len(wordValue.FindString(rest))
+	v := wordValue.FindString(rest)
+	if from, ok := afterScheme(name, v, rest); ok {
+		return from, len(rest)
+	}
+	return 0, len(v)
+}
+
+// afterScheme is where the credentials start when v, the value of name,
+// is an authorization scheme with them after it. Some schemes take several
+// words, so all of rest is taken then.
+func afterScheme(name, v, rest string) (int, bool) {
+	if !strings.HasSuffix(strings.ToLower(name), "authorization") || !slices.Contains(otherSchemes, strings.ToLower(v)) {
+		return 0, false
+	}
+	after := rest[len(v):]
+	return len(v) + len(after) - len(strings.TrimLeft(after, " \t\r\n")), true
 }
 
 func headerValue(name, before, rest string) (int, int) {
@@ -219,13 +267,21 @@ func headerValue(name, before, rest string) (int, int) {
 	if word := plainWord(v); word == "bearer" || word == "basic" {
 		return 0, 0
 	}
-	if strings.HasSuffix(strings.ToLower(name), "authorization") && slices.Contains(otherSchemes, strings.ToLower(v)) {
-		// Some schemes take several words.
-		after := rest[len(v):]
-		from := len(v) + len(after) - len(strings.TrimLeft(after, " \t\r\n"))
+	if from, ok := afterScheme(name, v, rest); ok {
 		return from, len(rest)
 	}
 	return 0, len(v)
+}
+
+func shortValue(name, before, rest string) (int, int) {
+	if ordinary(rest) {
+		return 0, 0
+	}
+	// A key in PEM form goes on over spaces.
+	if strings.HasPrefix(rest, "-----BEGIN") {
+		return 0, len(rest)
+	}
+	return headerValue(name, before, rest)
 }
 
 func hideCredential(match string) string {

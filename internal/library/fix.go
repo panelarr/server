@@ -33,6 +33,10 @@ func (s *Service) workSeries(ctx context.Context, v Viewer, workID, seriesID uui
 	if err != nil {
 		return db.SourceSeries{}, err
 	}
+	v, err = s.ForWork(ctx, v, workID)
+	if err != nil {
+		return db.SourceSeries{}, err
+	}
 	if _, err := s.host.Source(ctx, se.SourceID, v.plugins()); err != nil {
 		return db.SourceSeries{}, ErrNotFound
 	}

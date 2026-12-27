@@ -8812,7 +8812,8 @@ components:
           description: |
             Hide entries without a known content rating from the catalogue,
             admins included. Users are also kept from sources without a known
-            rating, and from unrated works.
+            rating, and from unrated works. Works in their own library stay
+            usable, with the sources already attached to them.
     DuplicatePage:
       type: object
       required: [pairs, next_page_token, total_size]

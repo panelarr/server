@@ -240,6 +240,17 @@ func (f *Fake) FailWith(code connect.Code) {
 	f.failWith = code
 }
 
+// SetRating changes the content rating of an entry.
+func (f *Fake) SetRating(id string, rating metadatav1.ContentRating) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, e := range f.entries {
+		if e.GetId() == id {
+			e.ContentRating = rating
+		}
+	}
+}
+
 // FailEntry makes reading one entry answer with an error of this code,
 // while searches still find it.
 func (f *Fake) FailEntry(id string, code connect.Code) {

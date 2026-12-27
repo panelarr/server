@@ -95,8 +95,8 @@ func (s *Service) allowedRatings(ctx context.Context, v Viewer) []metadatav1.Con
 }
 
 // mayOpen reports whether v may open an entry by its ID: the catalogue shows
-// it, or it is in their library and within their own ceiling. ids are the
-// IDs the entry goes by.
+// it, or it is in their library and within their own ceiling, which an entry
+// without a rating always is. ids are the IDs the entry goes by.
 func (s *Service) mayOpen(ctx context.Context, v Viewer, rating metadatav1.ContentRating, ids ...string) (bool, error) {
 	if slices.Contains(s.allowedRatings(ctx, v), rating) {
 		return true, nil
@@ -104,10 +104,7 @@ func (s *Service) mayOpen(ctx context.Context, v Viewer, rating metadatav1.Conte
 	if v.UserID == uuid.Nil {
 		return false, nil
 	}
-	own := ratingsUpTo(v.Ceiling)
-	if v.Admin || !s.HideUnknown(ctx) {
-		own = append(own, unrated...)
-	}
+	own := append(ratingsUpTo(v.Ceiling), unrated...)
 	if !slices.Contains(own, rating) {
 		return false, nil
 	}

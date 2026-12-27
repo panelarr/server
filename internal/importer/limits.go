@@ -34,16 +34,13 @@ func instanceReason(rating string) string {
 }
 
 // refusal says why v may not be shown or given the work of an entry, or "":
-// it must be within their own ceiling, and within the instance's limit
+// it must be within their own ceiling, and be something the instance shows
 // unless the work is in their library already.
 func (s *Service) refusal(ctx context.Context, v library.Viewer, entryID, rating string) (string, error) {
 	switch {
-	// Users lose unrated works only because the instance hides them.
-	case !v.AllowsRating(rating) && instanceReason(rating) == whyInstanceUnrated && v.HideUnknown:
-		return whyInstanceUnrated, nil
-	case !v.AllowsRating(rating):
+	case !v.InOwnLibrary(nil).AllowsRating(rating):
 		return whyCeiling, nil
-	case v.InstanceAllows(rating):
+	case v.AllowsRating(rating) && v.InstanceAllows(rating):
 		return "", nil
 	}
 	have, err := s.st.LibraryEntriesOf(ctx, db.LibraryEntriesOfParams{UserID: v.UserID, EntryIds: []string{entryID}})

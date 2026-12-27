@@ -95,7 +95,7 @@ func (s *Service) preview(ctx context.Context, t *queue.Task, imp db.Import) err
 	if err != nil {
 		return err
 	}
-	counts, err := s.st.ImportOutcomeCounts(ctx, imp.ID)
+	counts, err := s.Counts(ctx, imp.ID)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (s *Service) viewer(ctx context.Context, userID uuid.UUID) (library.Viewer,
 	if err != nil {
 		return library.Viewer{}, err
 	}
-	return library.Viewer{UserID: u.ID, Grants: users.Effective(u), Admin: u.Role == auth.RoleAdmin, HideUnknown: s.meta.HideUnknown(ctx)}, nil
+	return library.Viewer{UserID: u.ID, Grants: users.Effective(u), Admin: u.Role == auth.RoleAdmin, HideUnknown: s.meta.HideUnknown(ctx), MaxRating: s.meta.MaxRating(ctx)}, nil
 }
 
 // finish ends a preview and tells the user.
@@ -282,6 +282,8 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		workID = w.ID
 		return err
 	}
+	// strongAbove is why the work that is clearly this item may not be had.
+	var strongAbove string
 	chosen := list != nil && list.EntryID != ""
 	if chosen {
 		switch e, err := m.s.meta.GetEntry(ctx, list.EntryID, "", m.v.Meta()); {
@@ -291,28 +293,54 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			}
 		case errors.Is(err, meta.ErrNotFound):
 			res.message = whyEntryGone
+			why, err := m.s.entryRefusal(ctx, m.v, list.EntryID)
+			if err != nil {
+				return matchResult{}, err
+			}
+			strongAbove = why
 		default:
 			return matchResult{}, err
 		}
 	}
-	var strongAbove bool
-	// take makes e the item's entry, unless the user may not see it.
+	// take makes e the item's entry, unless the user may not have it.
 	take := func(id string, rating metadatav1.ContentRating) error {
-		if strongAbove = !m.v.AllowsRating(meta.RatingName(rating)); strongAbove {
+		why, err := m.s.refusal(ctx, m.v, id, meta.RatingName(rating))
+		if err != nil {
+			return err
+		}
+		if strongAbove = why; why != "" {
 			return nil
 		}
 		return useEntry(id)
 	}
-	offer := func(cs []library.EntryCandidate) {
+	// kept is why the instance's limit left a candidate out.
+	var kept string
+	offer := func(cs []library.EntryCandidate) error {
 		for _, c := range cs {
-			if len(res.candidates) >= maxCandidates || !m.v.AllowsRating(meta.RatingName(c.Entry.GetContentRating())) {
+			if len(res.candidates) >= maxCandidates {
+				break
+			}
+			rating := meta.RatingName(c.Entry.GetContentRating())
+			why, err := m.s.refusal(ctx, m.v, c.Entry.GetId(), rating)
+			if err != nil {
+				return err
+			}
+			switch {
+			case why == whyInstanceLimit:
+				kept = whyOfferedLimit
+			case why == whyInstanceUnrated && kept == "":
+				kept = whyOfferedUnrated
+			}
+			if why != "" {
 				continue
 			}
 			res.candidates = append(res.candidates, Candidate{
 				EntryID: c.Entry.GetId(), Title: c.Entry.GetTitle(), Year: c.Entry.GetYear(), Type: meta.TypeName(c.Entry.GetType()),
 				Score: c.Score, MatchedTitle: c.MatchedTitle, AuthorsMatch: c.AuthorsMatch, Authors: authorNames(c.Full),
+				ContentRating: rating,
 			})
 		}
+		return nil
 	}
 	if list != nil && res.entryID == "" {
 		lm, err := m.matchList(ctx, it.Title, list, !chosen)
@@ -324,11 +352,15 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 				return matchResult{}, err
 			}
 		} else {
-			offer(lm.candidates)
+			if err := offer(lm.candidates); err != nil {
+				return matchResult{}, err
+			}
 			// A doubt about an entry above the user's limit isn't told.
-			hidden := slices.ContainsFunc(lm.about, func(e *metav1.Entry) bool {
-				return !m.v.AllowsRating(meta.RatingName(e.GetContentRating()))
-			})
+			shown, err := m.visible(ctx, lm.about)
+			if err != nil {
+				return matchResult{}, err
+			}
+			hidden := len(shown) < len(lm.about)
 			// An ID of one says what an unknown ID says: silence would
 			// tell the two apart.
 			switch {
@@ -365,7 +397,9 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		if err != nil {
 			return matchResult{}, err
 		}
-		offer(em.Candidates)
+		if err := offer(em.Candidates); err != nil {
+			return matchResult{}, err
+		}
 		if em.Strong != nil {
 			if err := take(em.Strong.Entry.GetId(), em.Strong.Entry.GetContentRating()); err != nil {
 				return matchResult{}, err
@@ -374,20 +408,24 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 	}
 	inLibrary := false
 	if workID != uuid.Nil {
-		w, err := m.s.lib.Get(ctx, m.v, workID)
+		w, err := m.s.openWork(ctx, m.v, workID)
 		switch {
 		case errors.Is(err, library.ErrNotFound):
-			return m.notAllowed(res, "the work is above your content rating limit or only on sources you may not use"), nil
+			why, err := m.s.workRefusal(ctx, m.v, workID)
+			if err != nil {
+				return matchResult{}, err
+			}
+			return m.notAllowed(res, why), nil
 		case err != nil:
 			return matchResult{}, err
 		}
-		res.workID = uuid.NullUUID{UUID: workID, Valid: true}
+		res.workID = uuid.NullUUID{UUID: w.ID, Valid: true}
 		res.entryID = w.MetaEntryID
 		inLibrary = w.InLibrary
 	}
 	switch {
-	case strongAbove:
-		return m.notAllowed(res, "the work is above your content rating limit"), nil
+	case strongAbove != "":
+		return m.notAllowed(res, strongAbove), nil
 	case inLibrary:
 		res.outcome = OutcomeInLibrary
 	case !m.v.Grants.MayAdd:
@@ -398,6 +436,9 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		res.outcome = si.clearOutcome()
 	case len(res.candidates) > 0:
 		res.outcome = OutcomeNeedsChoice
+	case kept != "":
+		// Not "not found": raising the limit and matching again offers them.
+		return m.notAllowed(res, kept), nil
 	default:
 		res.outcome = OutcomeNotFound
 	}

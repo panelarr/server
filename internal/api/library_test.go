@@ -33,7 +33,12 @@ type libraryFixture struct {
 // given, serves the plugin through a wrapper (e.g. one that slows calls).
 func newLibraryFixture(t *testing.T, wrap ...func(*plugintest.Fake) plugin.Plugin) libraryFixture {
 	t.Helper()
-	h := newHarness(t)
+	return newLibraryFixtureOn(t, newHarness(t), wrap...)
+}
+
+// newLibraryFixtureOn is newLibraryFixture on a harness of the caller's.
+func newLibraryFixtureOn(t *testing.T, h *harness, wrap ...func(*plugintest.Fake) plugin.Plugin) libraryFixture {
+	t.Helper()
 	admin, _ := h.setupAdmin()
 	images := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "image/png")

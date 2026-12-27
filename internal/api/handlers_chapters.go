@@ -25,9 +25,14 @@ func chaptersError(ctx context.Context, err error) error {
 	return libraryError(ctx, err)
 }
 
-// visibleSources returns the IDs of the sources the caller may use.
-func (s *Server) visibleSources(ctx context.Context) (map[string]bool, error) {
-	srcs, err := s.deps.Plugins.Sources(ctx, s.sourceViewer(ctx), false)
+// visibleSources returns the IDs of the sources the caller may use for a
+// work.
+func (s *Server) visibleSources(ctx context.Context, workID uuid.UUID) (map[string]bool, error) {
+	v, err := s.deps.Library.ForWork(ctx, s.libraryViewer(ctx), workID)
+	if err != nil {
+		return nil, err
+	}
+	srcs, err := s.deps.Plugins.Sources(ctx, v.Plugins(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +83,7 @@ func (s *Server) ListWorkChapters(ctx context.Context, req apigen.ListWorkChapte
 	if _, err := s.deps.Library.Get(ctx, v, req.WorkId); err != nil {
 		return nil, chaptersError(ctx, err)
 	}
-	visible, err := s.visibleSources(ctx)
+	visible, err := s.visibleSources(ctx, req.WorkId)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +115,7 @@ func (s *Server) ListWorkChapters(ctx context.Context, req apigen.ListWorkChapte
 }
 
 func (s *Server) chapterDetail(ctx context.Context, d chapters.Detail) (apigen.ChapterDetail, error) {
-	visible, err := s.visibleSources(ctx)
+	visible, err := s.visibleSources(ctx, d.WorkID)
 	if err != nil {
 		return apigen.ChapterDetail{}, err
 	}
@@ -185,7 +190,10 @@ func (s *Server) ListSeriesChapters(ctx context.Context, req apigen.ListSeriesCh
 	if err != nil {
 		return nil, chaptersError(ctx, err)
 	}
-	if _, err := s.deps.Plugins.Source(ctx, se.SourceID, s.sourceViewer(ctx)); err != nil {
+	if v, err = s.deps.Library.ForWork(ctx, v, req.WorkId); err != nil {
+		return nil, err
+	}
+	if _, err := s.deps.Plugins.Source(ctx, se.SourceID, v.Plugins()); err != nil {
 		return nil, NewProblem(http.StatusNotFound, CodeNotFound, "no such series")
 	}
 	out := apigen.ListSeriesChapters200JSONResponse{

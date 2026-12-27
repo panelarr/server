@@ -63,7 +63,7 @@ const (
 // looked for too, so one that is clear is reported as not allowed instead
 // of not found, and one that isn't still counts as a second one.
 func (m *matcher) everyone() library.Viewer {
-	return library.Viewer{UserID: m.v.UserID, Admin: true, Grants: users.AdminGrants()}
+	return library.Viewer{UserID: m.v.UserID, Admin: true, System: true, Grants: users.AdminGrants()}
 }
 
 // listMatch is what the catalogue has for an item of a list.
@@ -109,7 +109,11 @@ func (m *matcher) matchList(ctx context.Context, title string, d *ListDetails, c
 			why = whyIDShared
 			// With one ID and two works to show, saying so tells of no
 			// other one.
-			if shown := m.visible(ids.entries); len(ids.leads) == 1 && len(shown) > 1 {
+			shown, err := m.visible(ctx, ids.entries)
+			if err != nil {
+				return listMatch{}, err
+			}
+			if len(ids.leads) == 1 && len(shown) > 1 {
 				about = shown
 			}
 		default:
@@ -162,14 +166,23 @@ func (m *matcher) matchList(ctx context.Context, title string, d *ListDetails, c
 
 // seesAll reports whether the user may see every entry.
 func (m *matcher) seesAll() bool {
-	return m.v.AllowsRating("pornographic") && m.v.AllowsRating("unknown")
+	return m.v.AllowsRating("pornographic") && m.v.AllowsRating("unknown") &&
+		m.v.InstanceAllows("pornographic") && m.v.InstanceAllows("unknown")
 }
 
 // visible are those of es the user may see.
-func (m *matcher) visible(es []*metav1.Entry) []*metav1.Entry {
-	return slices.DeleteFunc(slices.Clone(es), func(e *metav1.Entry) bool {
-		return !m.v.AllowsRating(meta.RatingName(e.GetContentRating()))
-	})
+func (m *matcher) visible(ctx context.Context, es []*metav1.Entry) ([]*metav1.Entry, error) {
+	var out []*metav1.Entry
+	for _, e := range es {
+		why, err := m.s.refusal(ctx, m.v, e.GetId(), meta.RatingName(e.GetContentRating()))
+		if err != nil {
+			return nil, err
+		}
+		if why == "" {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 // readExact reads the entries that have the title but were too far down

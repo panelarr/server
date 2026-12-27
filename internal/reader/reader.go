@@ -161,7 +161,11 @@ func (s *Service) chapterFor(ctx context.Context, v library.Viewer, chapterID uu
 	if err != nil {
 		return chapters.Detail{}, chapters.VariantView{}, err
 	}
-	srcs, err := s.host.Sources(ctx, plugins.Viewer{Grants: v.Grants, Admin: v.Admin, HideUnknown: v.HideUnknown}, false)
+	v, err = s.library.ForWork(ctx, v, ch.WorkID)
+	if err != nil {
+		return chapters.Detail{}, chapters.VariantView{}, err
+	}
+	srcs, err := s.host.Sources(ctx, v.Plugins(), false)
 	if err != nil {
 		return chapters.Detail{}, chapters.VariantView{}, err
 	}
@@ -196,7 +200,7 @@ func (s *Service) sourcePages(ctx context.Context, v library.Viewer, vv chapters
 	if err := s.limits.For("source:" + vv.SourceID).Wait(ctx); err != nil {
 		return nil, err
 	}
-	list, err := s.host.Pages(ctx, plugins.Viewer{Grants: v.Grants, Admin: v.Admin, HideUnknown: v.HideUnknown}, vv.SourceID, vv.Key)
+	list, err := s.host.Pages(ctx, v.Plugins(), vv.SourceID, vv.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +244,9 @@ func (s *Service) Pages(ctx context.Context, v library.Viewer, chapterID uuid.UU
 	if out.Origin == "" {
 		d, vv, err := s.chapterFor(ctx, v, chapterID, variantID)
 		if err != nil {
+			return Pages{}, err
+		}
+		if v, err = s.library.ForWork(ctx, v, d.WorkID); err != nil {
 			return Pages{}, err
 		}
 		pages, err := s.sourcePages(ctx, v, vv)
@@ -360,8 +367,11 @@ func (s *Service) Page(ctx context.Context, v library.Viewer, chapterID uuid.UUI
 			return ct, data, err
 		}
 	}
-	_, vv, err := s.chapterFor(ctx, v, chapterID, variantID)
+	d, vv, err := s.chapterFor(ctx, v, chapterID, variantID)
 	if err != nil {
+		return "", nil, err
+	}
+	if v, err = s.library.ForWork(ctx, v, d.WorkID); err != nil {
 		return "", nil, err
 	}
 	pages, err := s.sourcePages(ctx, v, vv)
@@ -380,7 +390,7 @@ func (s *Service) Page(ctx context.Context, v library.Viewer, chapterID uuid.UUI
 	defer key.Release()
 	// Errors that may pass are tried again, each attempt paced by the
 	// budget.
-	ct, data, err := s.host.PageImage(ctx, plugins.Viewer{Grants: v.Grants, Admin: v.Admin, HideUnknown: v.HideUnknown}, vv.SourceID, pages[index].ref, key.Wait)
+	ct, data, err := s.host.PageImage(ctx, v.Plugins(), vv.SourceID, pages[index].ref, key.Wait)
 	if err != nil {
 		// The page list may be stale (expired links): list again next time.
 		s.pages.drop(vv.ID)

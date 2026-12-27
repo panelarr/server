@@ -55,7 +55,7 @@ type importCounts struct {
 	SourceMissing int `json:"source_missing" jsonschema:"clear, without the backup's source"`
 	NeedsChoice   int `json:"needs_choice" jsonschema:"several entries could be it: apply leaves them out until resolved"`
 	NotFound      int `json:"not_found" jsonschema:"no entry found: apply leaves them out until resolved"`
-	NotAllowed    int `json:"not_allowed" jsonschema:"the account may not add them"`
+	NotAllowed    int `json:"not_allowed" jsonschema:"not allowed: the account may not add them, or the content limit refused them (an item's message says which)"`
 }
 
 // revisionPattern is what an import's revision looks like.
@@ -79,6 +79,7 @@ type importInfo struct {
 	Results      map[string]int `json:"results" jsonschema:"items per result: applied, already_imported, skipped"`
 	Waiting      *importWaiting `json:"waiting,omitempty" jsonschema:"applied reading that waits for chapters not known yet"`
 	NotUsedYet   map[string]int `json:"not_used_yet,omitempty" jsonschema:"fields kept but not used, with how many items have them"`
+	AboveLimit   int            `json:"above_instance_limit,omitempty" jsonschema:"not_allowed items above the content limit of this instance; their titles are missing for that reason"`
 	URL          string         `json:"url,omitempty" jsonschema:"the import's page in the web app"`
 }
 
@@ -107,6 +108,7 @@ func (a *API) importInfo(in apigen.Import) importInfo {
 		out.CheckAgainIn = checkAgainIn(in.Progress.Total - in.Progress.Done)
 	}
 	for _, o := range in.Outcomes {
+		out.AboveLimit += deref(o.AboveInstanceLimit)
 		if n := out.Counts.of(o.Outcome); n != nil {
 			*n = o.Series - deref(o.Skipped)
 		}
@@ -408,7 +410,7 @@ var importPreviewTool = Tool[importPreviewInput, importInfo]{
 		"import_id": importIDSchema(),
 		"rematch": {
 			Type: "array", MinItems: ptr(1), UniqueItems: true,
-			Items: &jsonschema.Schema{Type: "string", Enum: []any{"not_found", "needs_choice"}},
+			Items: &jsonschema.Schema{Type: "string", Enum: []any{"not_found", "needs_choice", "not_allowed"}},
 		},
 	}),
 	Run: func(ctx context.Context, api *API, in importPreviewInput) (importInfo, error) {

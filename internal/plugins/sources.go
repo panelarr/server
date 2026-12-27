@@ -32,6 +32,9 @@ type Viewer struct {
 	Admin  bool
 	// HideUnknown hides sources without a content rating from users.
 	HideUnknown bool
+	// Attached are sources HideUnknown doesn't hide: the ones a work in
+	// the viewer's library is read from.
+	Attached []string
 	// Testing lets an admin browse a source turned off, to try it before
 	// turning it on. It never reaches sources no longer listed or of a
 	// plugin turned off.
@@ -85,7 +88,7 @@ func (v Viewer) Visible(s Source) bool {
 	}
 	rank := ratingRank(s.ContentRating)
 	if rank < 0 {
-		return !v.HideUnknown
+		return !v.HideUnknown || slices.Contains(v.Attached, s.ID)
 	}
 	return rank <= slices.Index(users.ContentRatings, v.Grants.ContentRatingCeiling)
 }

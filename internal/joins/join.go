@@ -245,7 +245,8 @@ func (p *plan) reasons(ctx context.Context, q *db.Queries, hideUnknown bool) ([]
 	}
 	all := attached(p.series, uuid.Nil)
 	for _, u := range us {
-		v := viewerOf(u, hideUnknown)
+		// Both works are theirs, and so is the joined one.
+		v := viewerOf(u, hideUnknown).InOwnLibrary(nil)
 		if v.Visible(p.kept, all) {
 			continue
 		}

@@ -106,6 +106,7 @@ func (s *Server) ListMetaDuplicates(ctx context.Context, req apigen.ListMetaDupl
 	}
 	out := apigen.ListMetaDuplicates200JSONResponse{
 		Pairs: make([]apigen.DuplicatePair, len(res.GetPairs())), NextPageToken: res.GetNextPageToken(), TotalSize: res.GetTotalSize(),
+		FilteredSize: ptr(res.GetFilteredSize()),
 	}
 	for i, p := range res.GetPairs() {
 		out.Pairs[i] = toDuplicatePair(p)

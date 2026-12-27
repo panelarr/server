@@ -116,6 +116,38 @@ func TestCleanNamedSecrets(t *testing.T) {
 	})
 }
 
+// Names that ordinary text uses too, escaped quotes, and encoded headers.
+func TestCleanMoreNamedSecrets(t *testing.T) {
+	t.Parallel()
+	check(t, map[string]string{
+		"pass: hunter2 refused":                     "pass: (hidden) refused",
+		"DB_PASS: hunter2":                          "DB_PASS: (hidden)",
+		"pwd: hunter2 refused":                      "pwd: (hidden) refused",
+		"passphrase: 'two words' refused":           "passphrase: (hidden) refused",
+		"credentials: abc123 rejected":              "credentials: (hidden) rejected",
+		"X-Auth-Key: abc123 rejected":               "X-Auth-Key: (hidden) rejected",
+		"access_key: abc123":                        "access_key: (hidden)",
+		"ssh_private_key: abc123":                   "ssh_private_key: (hidden)",
+		"private_key: -----BEGIN KEY----- abc123 x": "private_key: (hidden)",
+		"cookies: a=abc123; b=def456":               "cookies: (hidden)",
+		"cookies: disabled, Cookie: a=abc123":       "cookies: disabled, Cookie: (hidden)",
+		// Escaped quotes.
+		`password="a\" b c" refused`:  "password=(hidden) refused",
+		`password: "a\" b c" refused`: "password: (hidden) refused",
+		`secret='a\' b c' refused`:    "secret=(hidden) refused",
+		// Percent-encoded headers.
+		"X-Api-Key%3A%20abc123 rejected":          "X-Api-Key%3A%20(hidden) rejected",
+		"Authorization%253A%2520Token%2520abc123": "Authorization%253A%2520(hidden)",
+		"Authorization%3A+Token+abc123 rejected":  "Authorization%3A+(hidden) rejected",
+		"Cookie%3A%20a%3Dabc123 rejected":         "Cookie%3A%20(hidden)",
+		"sent%20pwd%3Ahunter2":                    "sent%20pwd%3A(hidden)",
+		"X-Auth-Key%3aabc123":                     "X-Auth-Key%3a(hidden)",
+		// A scheme after "=".
+		"Authorization=Token abc123":                 "Authorization=Token (hidden)",
+		"Proxy-Authorization = ApiKey abc123 def456": "Proxy-Authorization = ApiKey (hidden)",
+	})
+}
+
 // Text that only looks like one of the forms above stays.
 func TestCleanKeeps(t *testing.T) {
 	t.Parallel()
@@ -138,6 +170,15 @@ func TestCleanKeeps(t *testing.T) {
 		"oidc auth: session closed",
 		"duplicate key value violates unique constraint",
 		"the cookie expired",
+		"bypass: disabled",
+		"compass: north",
+		"invalid credentials: access denied",
+		"credentials: not found",
+		"credentials: missing, sign in",
+		"pass: failed to connect",
+		"private_key: cannot read",
+		"cookies: disabled by the browser",
+		"open /run/secrets/private_key: no such file or directory",
 	} {
 		if got := Clean(s); got != s {
 			t.Errorf("Clean(%q) = %q, want it unchanged", s, got)
@@ -166,6 +207,7 @@ func TestCleanLong(t *testing.T) {
 	for _, part := range []string{
 		"a", "key", ":", "@", "a:", "a@", "key=", "key= ", "keyword=", `key="`, "token: ", "password:", `"token":`, `"token":"`,
 		"cookie ", "bearer ", "bearer token ", "bearer: ", "x.", "%25", `\`,
+		"pass:", "a-pass:", "pwd: no ", "cookies:", "cookies: no ", "x-auth-key%3a", "%20", `password="\`, "authorization=token ",
 	} {
 		long := strings.Repeat(part, 100_000/len(part))
 		start := time.Now()

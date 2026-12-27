@@ -60,8 +60,10 @@ WHERE import_id = @import_id AND idx = @idx;
 
 -- name: ImportOutcomeCounts :many
 SELECT outcome, count(*)::int AS series, coalesce(sum(chapters_read), 0)::int AS chapters_read,
-    coalesce(sum(bookmarks), 0)::int AS bookmarks, (count(*) FILTER (WHERE result = 'skipped'))::int AS skipped
-FROM import_items WHERE import_id = $1 GROUP BY outcome ORDER BY outcome;
+    coalesce(sum(bookmarks), 0)::int AS bookmarks, (count(*) FILTER (WHERE result = 'skipped'))::int AS skipped,
+    -- Refused by the instance's content limit: their message says so.
+    (count(*) FILTER (WHERE outcome = 'not_allowed' AND message = ANY(@limit_reasons::text[])))::int AS above_instance_limit
+FROM import_items WHERE import_id = @import_id GROUP BY outcome ORDER BY outcome;
 
 -- name: ImportRevision :one
 -- A short name for what apply would go by: it changes with every item's

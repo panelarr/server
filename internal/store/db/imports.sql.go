@@ -948,20 +948,28 @@ func (q *Queries) ImportMissingSources(ctx context.Context, importID uuid.UUID) 
 
 const importOutcomeCounts = `-- name: ImportOutcomeCounts :many
 SELECT outcome, count(*)::int AS series, coalesce(sum(chapters_read), 0)::int AS chapters_read,
-    coalesce(sum(bookmarks), 0)::int AS bookmarks, (count(*) FILTER (WHERE result = 'skipped'))::int AS skipped
-FROM import_items WHERE import_id = $1 GROUP BY outcome ORDER BY outcome
+    coalesce(sum(bookmarks), 0)::int AS bookmarks, (count(*) FILTER (WHERE result = 'skipped'))::int AS skipped,
+    -- Refused by the instance's content limit: their message says so.
+    (count(*) FILTER (WHERE outcome = 'not_allowed' AND message = ANY($1::text[])))::int AS above_instance_limit
+FROM import_items WHERE import_id = $2 GROUP BY outcome ORDER BY outcome
 `
 
-type ImportOutcomeCountsRow struct {
-	Outcome      string
-	Series       int32
-	ChaptersRead int32
-	Bookmarks    int32
-	Skipped      int32
+type ImportOutcomeCountsParams struct {
+	LimitReasons []string
+	ImportID     uuid.UUID
 }
 
-func (q *Queries) ImportOutcomeCounts(ctx context.Context, importID uuid.UUID) ([]ImportOutcomeCountsRow, error) {
-	rows, err := q.db.Query(ctx, importOutcomeCounts, importID)
+type ImportOutcomeCountsRow struct {
+	Outcome            string
+	Series             int32
+	ChaptersRead       int32
+	Bookmarks          int32
+	Skipped            int32
+	AboveInstanceLimit int32
+}
+
+func (q *Queries) ImportOutcomeCounts(ctx context.Context, arg ImportOutcomeCountsParams) ([]ImportOutcomeCountsRow, error) {
+	rows, err := q.db.Query(ctx, importOutcomeCounts, arg.LimitReasons, arg.ImportID)
 	if err != nil {
 		return nil, err
 	}
@@ -975,6 +983,7 @@ func (q *Queries) ImportOutcomeCounts(ctx context.Context, importID uuid.UUID) (
 			&i.ChaptersRead,
 			&i.Bookmarks,
 			&i.Skipped,
+			&i.AboveInstanceLimit,
 		); err != nil {
 			return nil, err
 		}

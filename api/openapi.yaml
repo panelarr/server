@@ -990,6 +990,49 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /system/catalog/settings:
+    get:
+      operationId: getCatalogSettings
+      tags: [system]
+      summary: What the instance's catalogue shows
+      x-panelarr-access: admin
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogSettings"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: setCatalogSettings
+      tags: [system]
+      summary: Limit the content the instance shows
+      description: |
+        The limit holds for every user, admins included, on top of each
+        user's own ceiling: catalogue search and browsing, entries and covers
+        by ID, import candidates and the duplicate review leave out what is
+        above it. Works already in a user's library stay as they are for that
+        user. Nothing is deleted; raising the limit shows everything again.
+        Off until an admin sets it.
+      x-panelarr-access: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogSettings"
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogSettings"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /catalog/search:
     get:
       operationId: searchCatalog
@@ -4977,13 +5020,16 @@ paths:
       description: |
         Matches the `not_found` items of a list once more, or those with the
         `outcomes` you give: after duplicates in the catalogue were merged,
-        for example, or when an item's IDs couldn't be checked before. Items
-        you chose or skipped, and those applied, stay as they are.
+        for example, when an item's IDs couldn't be checked before, or with
+        `not_allowed` once an admin raised the content limit or your grants
+        changed. Items you chose or skipped, and those applied, stay as they
+        are.
 
         Answers `202` with the import in state `previewing`, then it is in
         `preview` again, also when it was `done`: apply it again to import
-        what was found, and only that. A list that is a draft, and a
-        backup, answer `409`, code `import_state`; when no item is left with
+        what was found, and only that. A backup can be matched again for
+        `not_allowed` alone. A list that is a draft, and a backup asked for
+        anything else, answer `409`, code `import_state`; when no item is left with
         these outcomes, `409`, code `import_nothing_to_match`; while an
         import of yours runs, `409`, code `import_running`.
       x-panelarr-access: user
@@ -6726,6 +6772,9 @@ components:
         skipped:
           type: integer
           description: How many of these series you skipped; apply leaves them out. Counted in `series` too.
+        above_instance_limit:
+          type: integer
+          description: How many of these `not_allowed` series the instance's content limit refused. Counted in `series` too.
     ImportResultCount:
       type: object
       required: [result, series]
@@ -6952,7 +7001,7 @@ components:
           uniqueItems: true
           items:
             type: string
-            enum: [not_found, needs_choice]
+            enum: [not_found, needs_choice, not_allowed]
     ResolveImportItemsRequest:
       type: object
       additionalProperties: false
@@ -8749,6 +8798,21 @@ components:
           additionalProperties:
             type: string
           description: Providers that failed, with the reason.
+    CatalogSettings:
+      type: object
+      additionalProperties: false
+      required: [hide_unrated]
+      properties:
+        max_content_rating:
+          type: string
+          description: The highest content rating shown; left out, there is no limit.
+          enum: [safe, suggestive, erotic, pornographic]
+        hide_unrated:
+          type: boolean
+          description: |
+            Hide entries without a known content rating from the catalogue,
+            admins included. Users are also kept from sources without a known
+            rating, and from unrated works.
     DuplicatePage:
       type: object
       required: [pairs, next_page_token, total_size]
@@ -8762,6 +8826,10 @@ components:
         total_size:
           type: integer
           format: int64
+        filtered_size:
+          type: integer
+          format: int64
+          description: Pairs the instance's content limit leaves out.
     DuplicatePair:
       type: object
       required: [id, entry_a, entry_b, status, score, signals, created_at, updated_at]

@@ -66,7 +66,8 @@ type Fake struct {
 	// providers whose plugin takes no profiles.
 	// pairs are suspected duplicates; judge the decision model settings
 	// (judgeKey its API key, never returned).
-	pairs []*metav1.DuplicatePair
+	pairs  []*metav1.DuplicatePair
+	filter *metav1.DuplicateRatingFilter
 	// search is the saved search engine settings (searchKey its key).
 	search    *metav1.SearchEngineSettings
 	searchKey string
@@ -893,10 +894,66 @@ func (f *Fake) AddPair(id int64, a, b string, score float64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pairs = append(f.pairs, &metav1.DuplicatePair{
-		Id: id, EntryA: &metav1.EntrySummary{Id: a, Title: a}, EntryB: &metav1.EntrySummary{Id: b, Title: b},
+		Id: id, EntryA: f.pairEntry(a), EntryB: f.pairEntry(b),
 		Status: metav1.DuplicateStatus_DUPLICATE_STATUS_OPEN, Score: score, CreatedAt: timestamppb.Now(), UpdatedAt: timestamppb.Now(),
 		Signals: &metav1.DuplicateSignals{Title: 1, TitleA: a, TitleB: b, People: 0.5, SharedPeople: []string{"A. Author"}, YearA: 2020, YearB: 2020},
 	})
+}
+
+// pairEntry is one side of a pair, rated as the entry of that ID, if any.
+func (f *Fake) pairEntry(id string) *metav1.EntrySummary {
+	out := &metav1.EntrySummary{Id: id, Title: id}
+	for _, e := range f.entries {
+		if e.GetId() == id {
+			out.ContentRating = e.GetContentRating()
+		}
+	}
+	return out
+}
+
+// DuplicateFilter is the stored rating filter of the duplicate list and jobs.
+func (f *Fake) DuplicateFilter() *metav1.DuplicateRatingFilter {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.filter
+}
+
+// ResetDuplicateFilter forgets it, as a restored database would.
+func (f *Fake) ResetDuplicateFilter() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.filter = nil
+}
+
+func (h *duplicatesHandler) GetDuplicateRatingFilter(ctx context.Context, _ *connect.Request[metav1.GetDuplicateRatingFilterRequest]) (*connect.Response[metav1.GetDuplicateRatingFilterResponse], error) {
+	if err := requireAdmin(ctx); err != nil {
+		return nil, err
+	}
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	out := h.f.filter
+	if out == nil {
+		out = &metav1.DuplicateRatingFilter{}
+	}
+	return connect.NewResponse(&metav1.GetDuplicateRatingFilterResponse{Filter: out}), nil
+}
+
+func (h *duplicatesHandler) SetDuplicateRatingFilter(ctx context.Context, req *connect.Request[metav1.SetDuplicateRatingFilterRequest]) (*connect.Response[metav1.SetDuplicateRatingFilterResponse], error) {
+	if err := requireAdmin(ctx); err != nil {
+		return nil, err
+	}
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	h.f.filter = req.Msg.GetFilter()
+	return connect.NewResponse(&metav1.SetDuplicateRatingFilterResponse{Filter: h.f.filter}), nil
+}
+
+// rated reports whether f lets an entry of rating r through.
+func rated(f *metav1.DuplicateRatingFilter, r metadatav1.ContentRating) bool {
+	if r == metadatav1.ContentRating_CONTENT_RATING_UNSPECIFIED || r == metadatav1.ContentRating_CONTENT_RATING_UNKNOWN {
+		return !f.GetHideUnrated()
+	}
+	return f.GetMaxContentRating() == metadatav1.ContentRating_CONTENT_RATING_UNSPECIFIED || r <= f.GetMaxContentRating()
 }
 
 // JudgeKey is the decision model's stored API key.
@@ -934,8 +991,16 @@ func (h *duplicatesHandler) ListDuplicates(ctx context.Context, req *connect.Req
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
 	res := &metav1.ListDuplicatesResponse{}
+	filter := req.Msg.GetRatingFilter()
+	if filter == nil {
+		filter = h.f.filter
+	}
 	for _, p := range h.f.pairs {
 		if p.GetStatus() == status && p.GetScore() >= req.Msg.GetMinScore() && (!req.Msg.GetJudgedOnly() || p.GetVerdict() != nil) {
+			if !rated(filter, p.GetEntryA().GetContentRating()) || !rated(filter, p.GetEntryB().GetContentRating()) {
+				res.FilteredSize++
+				continue
+			}
 			res.Pairs = append(res.Pairs, p)
 		}
 	}

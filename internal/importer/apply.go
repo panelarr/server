@@ -315,7 +315,11 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		w, err := s.lib.Get(ctx, m.v, p.workID.UUID)
 		switch {
 		case errors.Is(err, library.ErrNotFound):
-			return refuse(whyHidden)
+			why, err := s.workRefusal(ctx, m.v, p.workID.UUID)
+			if err != nil {
+				return prepared{}, err
+			}
+			return refuse(why)
 		case err != nil:
 			return prepared{}, err
 		}
@@ -347,7 +351,14 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		added, err := s.lib.AddWith(ctx, m.v, p.entryID, nil, library.AddOptions{AddedAt: addedAt, Bulk: true})
 		switch {
 		case errors.Is(err, meta.ErrNotFound):
-			return refuse(whyEntryGone)
+			why, err := s.entryRefusal(ctx, m.v, p.entryID)
+			if err != nil {
+				return prepared{}, err
+			}
+			if why == "" {
+				why = whyEntryGone
+			}
+			return refuse(why)
 		case err != nil:
 			return prepared{}, err
 		}
@@ -1021,7 +1032,11 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	case err == nil:
 		lw, err := s.lib.Get(ctx, v, w.ID)
 		if errors.Is(err, library.ErrNotFound) {
-			return db.ImportItem{}, &NotAllowedError{whyHidden}
+			why, err := s.workRefusal(ctx, v, w.ID)
+			if err != nil {
+				return db.ImportItem{}, err
+			}
+			return db.ImportItem{}, &NotAllowedError{why}
 		}
 		if err != nil {
 			return db.ImportItem{}, err

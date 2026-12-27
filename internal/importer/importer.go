@@ -277,6 +277,8 @@ type Candidate struct {
 	// Authors are the names of the entry's authors and artists, where the
 	// entry was read.
 	Authors []string `json:"authors,omitempty"`
+	// ContentRating is the entry's rating when the item was matched.
+	ContentRating string `json:"content_rating,omitempty"`
 }
 
 // Upload reads a backup for v and starts its preview. When v imported the
@@ -646,7 +648,7 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, after *ImportCurso
 // Counts are an import's series per outcome, with their read chapters and
 // bookmarks.
 func (s *Service) Counts(ctx context.Context, id uuid.UUID) ([]db.ImportOutcomeCountsRow, error) {
-	return s.st.ImportOutcomeCounts(ctx, id)
+	return s.st.ImportOutcomeCounts(ctx, db.ImportOutcomeCountsParams{ImportID: id, LimitReasons: limitReasons})
 }
 
 // Revision names what apply would go by; it changes with every choice,
@@ -697,10 +699,20 @@ func (s *Service) Items(ctx context.Context, userID, id uuid.UUID, outcome, resu
 		out.Items = rows[:limit]
 		out.Next = rows[limit-1].Idx
 	}
+	v, err := s.viewer(ctx, userID)
+	if err != nil {
+		return ItemsPage{}, err
+	}
 	var entries []string
-	for _, it := range out.Items {
+	for i, it := range out.Items {
 		var cands []Candidate
 		if err := json.Unmarshal(it.Candidates, &cands); err != nil {
+			return ItemsPage{}, err
+		}
+		if cands, err = s.offered(ctx, v, cands); err != nil {
+			return ItemsPage{}, err
+		}
+		if out.Items[i].Candidates, err = json.Marshal(cands); err != nil {
 			return ItemsPage{}, err
 		}
 		for _, c := range cands {

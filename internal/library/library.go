@@ -45,10 +45,29 @@ type Viewer struct {
 	Grants      users.Grants
 	Admin       bool
 	HideUnknown bool
+	// MaxRating is the instance's highest content rating, or "" for none.
+	// It holds for admins too, for everything outside v's library.
+	MaxRating string
+	// System is the server's own work, which the instance's limit doesn't
+	// narrow.
+	System bool
 }
 
 func (v Viewer) meta() meta.Viewer {
-	return meta.Viewer{Ceiling: v.Grants.ContentRatingCeiling, Admin: v.Admin}
+	return meta.Viewer{Ceiling: v.Grants.ContentRatingCeiling, Admin: v.Admin, UserID: v.UserID, System: v.System}
+}
+
+// InstanceAllows reports whether the instance's limit lets a content rating
+// show outside v's library.
+func (v Viewer) InstanceAllows(rating string) bool {
+	if v.System {
+		return true
+	}
+	rank := ratingRank(rating)
+	if rank < 0 {
+		return !v.HideUnknown
+	}
+	return v.MaxRating == "" || rank <= ratingRank(v.MaxRating)
 }
 
 // Meta is v as the metadata service sees them.
@@ -62,7 +81,7 @@ func (v Viewer) plugins() plugins.Viewer {
 }
 
 // adminViewer sees everything; background work (matching) uses it.
-var adminViewer = Viewer{Admin: true, Grants: users.AdminGrants()}
+var adminViewer = Viewer{Admin: true, System: true, Grants: users.AdminGrants()}
 
 // Service manages works and libraries.
 type Service struct {
@@ -419,6 +438,8 @@ func (s *Service) Get(ctx context.Context, v Viewer, id uuid.UUID) (Work, error)
 		out.InLibrary, out.AddedAt = true, &le.AddedAt
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return Work{}, err
+	} else if !v.InstanceAllows(w.ContentRating) {
+		return Work{}, ErrNotFound
 	}
 	srcs, err := s.host.Sources(ctx, v.plugins(), false)
 	if err != nil {

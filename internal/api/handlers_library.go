@@ -25,7 +25,7 @@ import (
 // libraryViewer is the caller as the library sees them.
 func (s *Server) libraryViewer(ctx context.Context) library.Viewer {
 	p := auth.FromContext(ctx)
-	return library.Viewer{UserID: p.User.ID, Grants: users.Effective(p.User), Admin: p.IsAdmin(), HideUnknown: s.deps.Meta.HideUnknown(ctx)}
+	return library.Viewer{UserID: p.User.ID, Grants: users.Effective(p.User), Admin: p.IsAdmin(), HideUnknown: s.deps.Meta.HideUnknown(ctx), MaxRating: s.deps.Meta.MaxRating(ctx)}
 }
 
 // requireGrant refuses callers without a grant (admins have them all).

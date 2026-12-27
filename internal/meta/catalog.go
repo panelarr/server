@@ -12,10 +12,13 @@ import (
 	"sync"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
+
+	"github.com/panelarr/server/internal/store/db"
 )
 
 // ErrNotFound is an entry that doesn't exist or that the viewer may not see.
@@ -28,9 +31,9 @@ func (e *BadFilterError) Error() string {
 	return fmt.Sprintf("meta: unknown %s %q", e.Field, e.Value)
 }
 
-// settingHideUnknown hides entries without a known content rating from
-// users (admins see everything). Off by default: many entries have no
-// rating.
+// settingHideUnknown hides entries without a known content rating from the
+// catalogue, for everyone, and sources without one from users. Off by
+// default: many entries have no rating.
 const settingHideUnknown = "catalog.hide_unknown_ratings"
 
 // Viewer is who is looking: it decides which content ratings show.
@@ -38,8 +41,15 @@ type Viewer struct {
 	// Ceiling is the strongest rating shown: safe, suggestive, erotic or
 	// pornographic.
 	Ceiling string
-	// Admin viewers always see unrated entries.
+	// Admin viewers keep unrated works in their library when others
+	// don't.
 	Admin bool
+	// UserID, when set, is whose library keeps entries above the
+	// instance's limit open by ID.
+	UserID uuid.UUID
+	// System is the server's own work (matching, refreshing), which sees
+	// every entry.
+	System bool
 }
 
 // ratingOrder lists the ratings from mildest to strongest.
@@ -55,23 +65,61 @@ var unrated = []metadatav1.ContentRating{
 	metadatav1.ContentRating_CONTENT_RATING_UNKNOWN,
 }
 
-// allowedRatings lists the ratings a viewer may see.
-func (s *Service) allowedRatings(ctx context.Context, v Viewer) []metadatav1.ContentRating {
+// ratingsUpTo lists the ratings up to ceiling, without the unrated ones.
+func ratingsUpTo(ceiling string) []metadatav1.ContentRating {
 	var out []metadatav1.ContentRating
 	for _, r := range ratingOrder {
 		out = append(out, r)
-		if RatingName(r) == v.Ceiling {
+		if RatingName(r) == ceiling {
 			break
 		}
 	}
-	if v.Admin || !s.HideUnknown(ctx) {
+	return out
+}
+
+// allowedRatings lists the ratings the catalogue shows a viewer: within
+// their own ceiling and the instance's limit.
+func (s *Service) allowedRatings(ctx context.Context, v Viewer) []metadatav1.ContentRating {
+	if v.System {
+		return append(slices.Clone(ratingOrder), unrated...)
+	}
+	ceiling := v.Ceiling
+	if max := s.MaxRating(ctx); max != "" && ratingIndex(max) < ratingIndex(ceiling) {
+		ceiling = max
+	}
+	out := ratingsUpTo(ceiling)
+	if !s.HideUnknown(ctx) {
 		out = append(out, unrated...)
 	}
 	return out
 }
 
-// HideUnknown reports whether users are kept from entries and sources
-// without a known content rating.
+// mayOpen reports whether v may open an entry by its ID: the catalogue shows
+// it, or it is in their library and within their own ceiling. ids are the
+// IDs the entry goes by.
+func (s *Service) mayOpen(ctx context.Context, v Viewer, rating metadatav1.ContentRating, ids ...string) (bool, error) {
+	if slices.Contains(s.allowedRatings(ctx, v), rating) {
+		return true, nil
+	}
+	if v.UserID == uuid.Nil {
+		return false, nil
+	}
+	own := ratingsUpTo(v.Ceiling)
+	if v.Admin || !s.HideUnknown(ctx) {
+		own = append(own, unrated...)
+	}
+	if !slices.Contains(own, rating) {
+		return false, nil
+	}
+	have, err := s.st.LibraryWorksByEntries(ctx, db.LibraryWorksByEntriesParams{UserID: v.UserID, EntryIds: ids})
+	if err != nil {
+		return false, fmt.Errorf("meta: library entries: %w", err)
+	}
+	return len(have) > 0, nil
+}
+
+// HideUnknown reports whether entries without a known content rating are
+// hidden, and sources without one from users.
 func (s *Service) HideUnknown(ctx context.Context) bool {
 	raw, err := s.st.GetSetting(ctx, settingHideUnknown)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -211,8 +259,8 @@ func (s *Service) Browse(ctx context.Context, q Query, v Viewer) (*metav1.Browse
 	return res.Msg, nil
 }
 
-// GetEntry returns one entry, or ErrNotFound when it doesn't exist or its
-// rating is above what v may see.
+// GetEntry returns one entry, or ErrNotFound when it doesn't exist or v may
+// not open it (see mayOpen).
 func (s *Service) GetEntry(ctx context.Context, id, language string, v Viewer) (*metav1.Entry, error) {
 	client, err := s.Client()
 	if err != nil {
@@ -226,7 +274,11 @@ func (s *Service) GetEntry(ctx context.Context, id, language string, v Viewer) (
 		return nil, wrap("get entry", err)
 	}
 	e := res.Msg.GetEntry()
-	if !slices.Contains(s.allowedRatings(ctx, v), e.GetContentRating()) {
+	ok, err := s.mayOpen(ctx, v, e.GetContentRating(), id, e.GetId())
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
 		return nil, ErrNotFound
 	}
 	s.covers.put(id, CoverOf(e.GetImages()), e.GetContentRating())
@@ -265,11 +317,14 @@ func (s *Service) LookupExternal(ctx context.Context, provider, id string, v Vie
 	if err != nil {
 		return nil, wrap("lookup", lookupError(err, provider))
 	}
-	allowed := s.allowedRatings(ctx, v)
 	all := append([]*metav1.Entry{res.Msg.GetEntry()}, res.Msg.GetOtherEntries()...)
 	var seen []*metav1.Entry
 	for _, e := range all {
-		if !slices.Contains(allowed, e.GetContentRating()) {
+		ok, err := s.mayOpen(ctx, v, e.GetContentRating(), e.GetId())
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			continue
 		}
 		s.covers.put(e.GetId(), CoverOf(e.GetImages()), e.GetContentRating())
@@ -320,7 +375,11 @@ func CoverOf(images []*metadatav1.Image) *metadatav1.Image {
 // results doesn't cost one lookup per cover.
 func (s *Service) CoverURL(ctx context.Context, id string, v Viewer) (string, error) {
 	if c, ok := s.covers.get(id); ok {
-		if !slices.Contains(s.allowedRatings(ctx, v), c.rating) {
+		may, err := s.mayOpen(ctx, v, c.rating, id)
+		if err != nil {
+			return "", err
+		}
+		if !may {
 			return "", ErrNotFound
 		}
 		return c.url, nil

@@ -46,7 +46,15 @@ Every line carries `time`, `level`, `msg`, `service` (`server`) and, where it ap
 
 Panelarr's library needs the metadata service: every work is created from one of its entries. The server talks to it over gRPC with an admin-scoped key (stored encrypted). Until the service is reachable and has a provider with entries, the server reports `degraded` (still ready) and catalogue calls answer `503 meta_unavailable`; reading what's already downloaded keeps working. Admins see what's missing at `GET /api/v1/system/meta`.
 
-Entries without a known content rating are shown to users by default. To hide them, set the instance setting `catalog.hide_unknown_ratings` to `true` (an admin page follows).
+### Content limit
+
+An admin can limit what the whole instance shows: `PUT /api/v1/system/catalog/settings` with `max_content_rating` (`safe`, `suggestive`, `erotic` or `pornographic`; left out, there is no limit, the default) and `hide_unrated`. It holds for everyone, admins included, on top of each user's own ceiling.
+
+What is above the limit is left out of catalogue search and browsing, direct links and covers of entries (also over MCP), import candidates, adding to a library, the work pages of users who don't have the work, and the duplicate review. An import says which series the limit refused (`above_instance_limit` in its outcome counts, and each item's message); after raising the limit, match them again with `rematch` and `not_allowed`. Nothing is deleted. Works already in a user's library stay theirs: readable, with covers, downloads and updates as before. Raising the limit shows everything again. The limit is not a filter on sources: browsing a source you are allowed to use is up to your grants. Reading history and the admins' activity and joining lists are not filtered.
+
+Entries without a known content rating are shown by default. With `hide_unrated` they are left out as above, for admins too, and users are also kept from sources without a known rating and from unrated works.
+
+The metadata service keeps a copy of the limit, which its duplicate jobs go by (pairs above it aren't sent to a decision model). The server writes it when the limit is saved. If the metadata service can't be reached then, or its database is restored, the server notices within about a minute of it being back, and before it starts a duplicate job from Panelarr; with a limit set, such a job isn't started if the copy can't be written. A job on the metadata service's own schedule that starts before the server has caught up still goes by the old copy. The duplicate review always uses the current limit. A metadata service too old to keep a copy ignores the limit in its jobs.
 
 Covers are fetched by the server and cached under `<config>/cache/images` (safe to delete).
 

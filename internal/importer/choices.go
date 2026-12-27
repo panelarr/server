@@ -90,7 +90,7 @@ func (s *Service) chosenBefore(ctx context.Context, id uuid.UUID, c Choice) (db.
 			return it, true
 		}
 		// It may have been chosen by the ID of an entry merged since.
-		e, err := s.meta.GetEntry(ctx, c.EntryID, "", meta.Viewer{Ceiling: "pornographic", Admin: true})
+		e, err := s.meta.GetEntry(ctx, c.EntryID, "", meta.Viewer{System: true})
 		return it, err == nil && e.GetId() == it.EntryID
 	}
 	return it, false

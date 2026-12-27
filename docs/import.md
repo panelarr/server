@@ -198,7 +198,7 @@ The outcome follows from the work found and the user's grants, the first that ap
 
 | Outcome | When |
 |---|---|
-| `not_allowed` | The work is above the user's content rating limit or only on sources they may not use |
+| `not_allowed` | The work is above the user's content rating limit, above the instance's [content limit](configuration.md#content-limit) (and not in the user's library), or only on sources they may not use |
 | `in_library` | The work is in the user's library already. This works without `may_add` too: their reading can still be imported |
 | `not_allowed` | The user may not add works (`may_add`), or the source exists in Panelarr but they may not use it |
 | `ready` | The work is clear and the source is usable: it will be attached |
@@ -598,12 +598,14 @@ user's library already.
   entry carry leaves the visible one to be chosen, with the message an unknown ID would get.
 - **Duplicate entries.** Two identical entries make steps 3 and 4 unclear, so a catalogue with many duplicates means many
   needless choices: merge them first. An ID leads to one of the two, which is enough for step 2.
-- **A chosen entry that is gone**, or above the limit, is never replaced: the item gets the candidates found by title, and a message.
+- **A chosen entry that is gone**, or above the user's limit, is never replaced: the item gets the candidates found by title, and a message.
+- **The instance's content limit** ([configuration](configuration.md#content-limit)) refuses a clear or chosen work above it unless it is in the user's library already. The item is `not_allowed` with a message saying so, at matching and again at apply.
 - **The metadata service doesn't answer.** The preview stops at that item and is tried again; nothing is decided from half
   an answer.
 
 **Matching again.** `POST /me/imports/{id}/rematch` matches a list's `not_found` items once more, or its `needs_choice` ones
-(`{"outcomes": ["needs_choice"]}`), for example after duplicates were merged or a provider is back. Chosen, skipped and applied
+(`{"outcomes": ["needs_choice"]}`), for example after duplicates were merged or a provider is back, or its `not_allowed` ones after
+an admin raised the content limit (a backup can be matched again for `not_allowed` too, and nothing else). Chosen, skipped and applied
 items stay as they are. The import goes back to `previewing`, then `preview`; applying it again goes on with what is new.
 
 **Many choices at once.** `POST /me/imports/{id}/items/resolve` takes up to 100 choices and answers for each: `resolved`,

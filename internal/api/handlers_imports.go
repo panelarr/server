@@ -160,7 +160,7 @@ func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, er
 		}
 		out.Outcomes = append(out.Outcomes, apigen.ImportOutcomeCount{
 			Outcome: apigen.ImportOutcome(c.Outcome), Series: int(c.Series), ChaptersRead: int(c.ChaptersRead), Bookmarks: int(c.Bookmarks),
-			Skipped: ptr(int(c.Skipped)),
+			Skipped: ptr(int(c.Skipped)), AboveInstanceLimit: ptr(int(c.AboveInstanceLimit)),
 		})
 	}
 	return out, nil

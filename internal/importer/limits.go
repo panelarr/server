@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package importer
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/meta"
+	"github.com/panelarr/server/internal/store/db"
+)
+
+// Why the instance's content limit keeps a work from an import.
+const (
+	whyInstanceLimit   = "the work is above the content limit of this instance"
+	whyInstanceUnrated = "the work has no content rating, and this instance hides those"
+)
+
+// limitReasons are the messages of items the instance's limit refused, by
+// which they are counted.
+var limitReasons = []string{whyInstanceLimit, whyInstanceUnrated}
+
+const whyCeiling = "the work is above your content rating limit"
+
+func instanceReason(rating string) string {
+	if rating == "unknown" || rating == "" {
+		return whyInstanceUnrated
+	}
+	return whyInstanceLimit
+}
+
+// refusal says why v may not be shown or given the work of an entry, or "":
+// it must be within their own ceiling, and within the instance's limit
+// unless the work is in their library already.
+func (s *Service) refusal(ctx context.Context, v library.Viewer, entryID, rating string) (string, error) {
+	switch {
+	// Users lose unrated works only because the instance hides them.
+	case !v.AllowsRating(rating) && instanceReason(rating) == whyInstanceUnrated && v.HideUnknown:
+		return whyInstanceUnrated, nil
+	case !v.AllowsRating(rating):
+		return whyCeiling, nil
+	case v.InstanceAllows(rating):
+		return "", nil
+	}
+	have, err := s.st.LibraryEntriesOf(ctx, db.LibraryEntriesOfParams{UserID: v.UserID, EntryIds: []string{entryID}})
+	if err != nil {
+		return "", err
+	}
+	if len(have) > 0 {
+		return "", nil
+	}
+	return instanceReason(rating), nil
+}
+
+// entryRefusal is refusal for an entry that v's own reading of the
+// catalogue didn't find: "" when the instance's limit isn't why.
+func (s *Service) entryRefusal(ctx context.Context, v library.Viewer, entryID string) (string, error) {
+	e, err := s.meta.GetEntry(ctx, entryID, "", meta.Viewer{System: true})
+	if errors.Is(err, meta.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	rating := meta.RatingName(e.GetContentRating())
+	if v.InstanceAllows(rating) {
+		return "", nil
+	}
+	return s.refusal(ctx, v, e.GetId(), rating)
+}
+
+// workRefusal is why v may not open a work that is there.
+func (s *Service) workRefusal(ctx context.Context, v library.Viewer, workID uuid.UUID) (string, error) {
+	w, err := s.st.GetWork(ctx, workID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return whyHidden, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case v.InstanceAllows(w.ContentRating):
+	case instanceReason(w.ContentRating) == whyInstanceUnrated:
+		return whyInstanceUnrated, nil
+	case v.AllowsRating(w.ContentRating):
+		return whyInstanceLimit, nil
+	}
+	return whyHidden, nil
+}
+
+// offered are the stored candidates of an item as v may see them now: the
+// limit may have been set or lowered since the item was matched.
+func (s *Service) offered(ctx context.Context, v library.Viewer, cands []Candidate) ([]Candidate, error) {
+	if v.MaxRating == "" && !v.HideUnknown {
+		return cands, nil
+	}
+	out := []Candidate{}
+	for _, c := range cands {
+		rating := c.ContentRating
+		if rating == "" { // stored before candidates kept their rating
+			e, err := s.meta.GetEntry(ctx, c.EntryID, "", meta.Viewer{System: true})
+			if errors.Is(err, meta.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			rating = meta.RatingName(e.GetContentRating())
+		}
+		if !v.InstanceAllows(rating) {
+			have, err := s.st.LibraryEntriesOf(ctx, db.LibraryEntriesOfParams{UserID: v.UserID, EntryIds: []string{c.EntryID}})
+			if err != nil {
+				return nil, err
+			}
+			if len(have) == 0 {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}

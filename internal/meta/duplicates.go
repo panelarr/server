@@ -5,6 +5,7 @@ package meta
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"connectrpc.com/connect"
 
@@ -61,11 +62,27 @@ func (s *Service) Duplicates(ctx context.Context, q DuplicateQuery) (*metav1.Lis
 	}
 	res, err := c.Duplicates.ListDuplicates(ctx, connect.NewRequest(&metav1.ListDuplicatesRequest{
 		Status: q.Status, MinScore: q.MinScore, JudgedOnly: q.JudgedOnly, PageSize: q.PageSize, PageToken: q.PageToken,
+		// Sent with every list: meta's stored copy may be behind.
+		RatingFilter: s.duplicateFilter(ctx),
 	}))
 	if err != nil {
 		return nil, reviewError("list duplicates", err)
 	}
 	return res.Msg, nil
+}
+
+// pairHidden reports whether the instance's limit hides a pair: either of
+// its entries is outside it.
+func (s *Service) pairHidden(ctx context.Context, p *metav1.DuplicatePair) bool {
+	shown := s.allowedRatings(ctx, Viewer{Ceiling: RatingName(ratingOrder[len(ratingOrder)-1])})
+	return !slices.Contains(shown, p.GetEntryA().GetContentRating()) || !slices.Contains(shown, p.GetEntryB().GetContentRating())
+}
+
+// visiblePair is ErrPairNotFound for a pair that isn't there or that the
+// instance's limit hides.
+func (s *Service) visiblePair(ctx context.Context, id int64) error {
+	_, err := s.Duplicate(ctx, id)
+	return err
 }
 
 // Duplicate returns one pair.
@@ -78,6 +95,9 @@ func (s *Service) Duplicate(ctx context.Context, id int64) (*metav1.DuplicatePai
 	if err != nil {
 		return nil, reviewError("get duplicate", err)
 	}
+	if s.pairHidden(ctx, res.Msg.GetPair()) {
+		return nil, ErrPairNotFound
+	}
 	return res.Msg.GetPair(), nil
 }
 
@@ -87,6 +107,9 @@ func (s *Service) Duplicate(ctx context.Context, id int64) (*metav1.DuplicatePai
 func (s *Service) ConfirmDuplicate(ctx context.Context, id int64, keep, note string) (*metav1.DuplicatePair, string, error) {
 	c, err := s.Client()
 	if err != nil {
+		return nil, "", err
+	}
+	if err := s.visiblePair(ctx, id); err != nil {
 		return nil, "", err
 	}
 	res, err := c.Duplicates.ConfirmDuplicate(ctx, connect.NewRequest(&metav1.ConfirmDuplicateRequest{Id: id, Keep: keep, Note: note}))
@@ -102,6 +125,9 @@ func (s *Service) DismissDuplicate(ctx context.Context, id int64, note string) (
 	if err != nil {
 		return nil, err
 	}
+	if err := s.visiblePair(ctx, id); err != nil {
+		return nil, err
+	}
 	res, err := c.Duplicates.DismissDuplicate(ctx, connect.NewRequest(&metav1.DismissDuplicateRequest{Id: id, Note: note}))
 	if err != nil {
 		return nil, reviewError("dismiss duplicate", err)
@@ -113,6 +139,9 @@ func (s *Service) DismissDuplicate(ctx context.Context, id int64, note string) (
 func (s *Service) ReopenDuplicate(ctx context.Context, id int64) (*metav1.DuplicatePair, error) {
 	c, err := s.Client()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.visiblePair(ctx, id); err != nil {
 		return nil, err
 	}
 	res, err := c.Duplicates.ReopenDuplicate(ctx, connect.NewRequest(&metav1.ReopenDuplicateRequest{Id: id}))

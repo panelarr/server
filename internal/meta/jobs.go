@@ -124,6 +124,13 @@ func (s *Service) RunJob(ctx context.Context, id string, params map[string]strin
 	if err != nil {
 		return nil, err
 	}
+	// The duplicate jobs go by meta's stored copy of the content limit: bring
+	// it up to date first, and don't start one that would ignore it.
+	if id == "duplicates" || id == "merge_duplicates" {
+		if err := s.SyncDuplicateFilter(ctx); err != nil && (s.MaxRating(ctx) != "" || s.HideUnknown(ctx)) {
+			return nil, jobError("run job", err)
+		}
+	}
 	res, err := c.Jobs.RunJob(ctx, connect.NewRequest(&metav1.RunJobRequest{JobId: id, Params: params}))
 	if err != nil {
 		return nil, jobError("run job", err)

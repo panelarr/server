@@ -291,7 +291,7 @@ type Querier interface {
 	ImportListTotals(ctx context.Context, importID uuid.UUID) (ImportListTotalsRow, error)
 	// Series per source the preview found missing in Panelarr, for package hints.
 	ImportMissingSources(ctx context.Context, importID uuid.UUID) ([]ImportMissingSourcesRow, error)
-	ImportOutcomeCounts(ctx context.Context, importID uuid.UUID) ([]ImportOutcomeCountsRow, error)
+	ImportOutcomeCounts(ctx context.Context, arg ImportOutcomeCountsParams) ([]ImportOutcomeCountsRow, error)
 	// Imported reading never loses newer reading: a read chapter stays read,
 	// a page or time newer in Panelarr is kept, and the original times are
 	// kept (History shows them). A row it doesn't change isn't written.

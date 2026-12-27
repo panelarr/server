@@ -28,7 +28,7 @@ const defaultCatalogPageSize = 30
 // viewer is what the caller may see of the catalogue.
 func viewer(ctx context.Context) meta.Viewer {
 	p := auth.FromContext(ctx)
-	return meta.Viewer{Ceiling: users.Effective(p.User).ContentRatingCeiling, Admin: p.IsAdmin()}
+	return meta.Viewer{Ceiling: users.Effective(p.User).ContentRatingCeiling, Admin: p.IsAdmin(), UserID: p.User.ID}
 }
 
 var langTag = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)

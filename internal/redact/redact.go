@@ -11,22 +11,38 @@ import (
 	"strings"
 )
 
-// A secret here runs to the next space: a password may hold quotes, "<" or
-// any other punctuation.
 // colon follows the name of a header, also percent-encoded (more than once
 // too), with the spaces around it.
 const colon = `(?:\s*:\s*|(?:%(?:25)*20)*%(?:25)*3a(?:%(?:25)*20|\+|\s)*)`
 
+// nameStart is where a short name may start: at a word's edge, or directly
+// after an encoded space or line break, also one written as "\n".
+const nameStart = `(?:\b|%(?:25)*(?:20|0a|0d)|\\+[nrt])`
+
+// A secret here runs to the next space: a password may hold quotes, "<" or
+// any other punctuation.
 var (
 	// cookiePattern is a cookie header, or "cookies:". All that follows it
 	// may be cookies.
-	cookiePattern = regexp.MustCompile(`(?i)(?:\b|%(?:25)*20)(?:set-)?cookie(s?)` + colon)
+	cookiePattern = regexp.MustCompile(`(?i)` + nameStart + `(?:set-)?cookie(s?)` + colon)
 	// quotedKeyPattern is a quoted name of a secret and its colon, as in
 	// JSON, also JSON quoted inside a string.
 	quotedKeyPattern = regexp.MustCompile(`(?i)\\*["']([a-z0-9_.-]*(?:` + secretWords + `)[a-z0-9_.-]*)\\*["']\s*:\s*`)
 	// quotedValue is the value after a quoted key. An unclosed string runs to
 	// the end.
 	quotedValue = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|\\+"|[^\s,}\]]+)`)
+	// encodedKeyPattern is a quoted name of a secret and its colon in
+	// percent-encoded JSON (more than once too), also JSON quoted inside a
+	// string.
+	encodedKeyPattern = regexp.MustCompile(`(?i)%(?:25)*(?:22|27)([a-z0-9_.-]*(?:` + secretWords + `)[a-z0-9_.-]*)(?:\\|%(?:25)*5c)*%(?:25)*(?:22|27)` +
+		`(?:%(?:25)*20|\+|\s)*(?::|%(?:25)*3a)(?:%(?:25)*20|\+|\s)*`)
+	// encodedQuote opens a string there, and encodedNest an object or a
+	// list. encodedEnd ends any other value.
+	encodedQuote = regexp.MustCompile(`(?i)^(?:\\|%(?:25)*5c)*%(?:25)*(?:22|27)`)
+	encodedNest  = regexp.MustCompile(`(?i)^(?:[{\[]|%(?:25)*[57]b)`)
+	encodedEnd   = regexp.MustCompile(`(?i)[\s,}\]]|%(?:25)*(?:2c|[57]d)`)
+	// backslashEnd is an escape before an encoded quote.
+	backslashEnd = regexp.MustCompile(`(?i)(?:\\|%(?:25)*5c)$`)
 	// credentialPattern is user:password@host written without a scheme, also
 	// percent-encoded (more than once too). The user may be empty, and the
 	// password may itself hold "@" or "/".
@@ -48,13 +64,15 @@ var (
 	// some words after it are left alone (see shortValue). "pass", "pwd"
 	// and "credentials" count only as a whole part of a name, not as the
 	// end of one such as "bypass".
-	shortPattern = regexp.MustCompile(`(?i)(?:\b|%(?:25)*20)([a-z0-9_.-]*(?:auth[_-]?key|access[_-]?key|private[_-]?key|passphrase)[a-z0-9_.-]*|(?:[a-z0-9_.-]*[_.-])?(?:pass|pwd|credentials))` + colon)
+	shortPattern = regexp.MustCompile(`(?i)` + nameStart + `([a-z0-9_.-]*(?:auth[_-]?key|access[_-]?key|private[_-]?key|passphrase)[a-z0-9_.-]*|(?:[a-z0-9_.-]*[_.-])?(?:pass|pwd|credentials))` + colon)
 
 	// firstWord is the next run without spaces, and wordValue a value that
 	// may be quoted.
 	firstWord = regexp.MustCompile(`^\S+`)
 	// A quote inside quotes may be escaped.
 	wordValue = regexp.MustCompile(`^(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\S*|\S+)`)
+	// escapedQuote opens a value whose quotes are escaped themselves.
+	escapedQuote = regexp.MustCompile(`^\\+["']`)
 	// nextWord is the word after "bearer token".
 	nextWord = regexp.MustCompile(`^((?:\s|%(?:25)*20)+)(\S+)`)
 
@@ -94,7 +112,12 @@ var (
 	}
 	// afterName follow a name such as "credentials:" in ordinary text,
 	// besides the words that follow "bearer token".
-	afterName = []string{"access", "bad", "cannot", "denied", "disabled", "empty", "error", "none", "not-set", "permission", "unable", "unauthorized", "unknown", "unsupported", "wrong"}
+	afterName = []string{
+		"access", "bad", "cannot", "denied", "disabled", "empty", "error", "file", "incorrect", "none", "not-set", "open",
+		"permission", "refused", "starting", "unable", "unauthorized", "unknown", "unsupported", "wrong",
+	}
+	// outcomes end a message by saying what became of the credentials.
+	outcomes = []string{"expired", "failed", "invalid", "refused", "rejected"}
 	// otherSchemes may follow "Authorization:", with the secret after them.
 	otherSchemes = []string{"apikey", "api-key", "aws4-hmac-sha256", "digest", "hmac", "key", "negotiate", "ntlm", "oauth", "token"}
 )
@@ -106,6 +129,7 @@ const hidden = "(hidden)"
 func Clean(msg string) string {
 	msg = hideCookies(msg)
 	msg = hideAfter(msg, quotedKeyPattern, quotedKeyValue)
+	msg = hideAfter(msg, encodedKeyPattern, encodedKeyValue)
 	// Credentials go before URLs: a password may look like the start of one.
 	msg = credentialPattern.ReplaceAllStringFunc(msg, hideCredential)
 	msg = urlPattern.ReplaceAllStringFunc(msg, hideURL)
@@ -198,6 +222,35 @@ func quotedKeyValue(name, _, rest string) (int, int) {
 	return 0, len(v)
 }
 
+// encodedKeyValue is quotedKeyValue for percent-encoded JSON.
+func encodedKeyValue(name, _, rest string) (int, int) {
+	if harmless(name) || rest == "" {
+		return 0, 0
+	}
+	if encodedNest.MatchString(rest) {
+		return 0, len(rest)
+	}
+	quote := encodedQuote.FindString(rest)
+	if quote == "" {
+		if m := encodedEnd.FindStringIndex(rest); m != nil {
+			return 0, m[0]
+		}
+		return 0, len(rest)
+	}
+	// The string ends at the next quote escaped like the opening one; a
+	// quote inside it is escaped more.
+	for i := len(quote); ; i++ {
+		next := strings.Index(rest[i:], quote)
+		if next < 0 {
+			return len(quote), len(rest)
+		}
+		i += next
+		if !backslashEnd.MatchString(rest[max(0, i-8):i]) {
+			return len(quote), i
+		}
+	}
+}
+
 // escapedEnd is where a string ends whose quotes are escaped, as in JSON
 // quoted inside a string: at the next quote escaped like the opening one (a
 // quote inside the string is escaped more), or else at the end. opening is
@@ -209,7 +262,7 @@ func escapedEnd(s string, opening int) int {
 		case '\\':
 			slashes++
 			continue
-		case '"':
+		case s[opening-1]:
 			if slashes == opening-1 {
 				return i - slashes
 			}
@@ -239,11 +292,51 @@ func keyValue(name, _, rest string) (int, int) {
 	if harmless(name) {
 		return 0, 0
 	}
+	if from, to, ok := escapedValue(rest); ok {
+		return from, to
+	}
 	v := wordValue.FindString(rest)
 	if from, ok := afterScheme(name, v, rest); ok {
 		return from, len(rest)
 	}
+	if isPair(name, v) {
+		return 0, pairEnd(rest)
+	}
 	return 0, len(v)
+}
+
+// escapedValue is what a value with escaped quotes holds between them.
+func escapedValue(rest string) (int, int, bool) {
+	n := len(escapedQuote.FindString(rest))
+	if n == 0 {
+		return 0, 0, false
+	}
+	return n, escapedEnd(rest, n), true
+}
+
+// isPair says whether the value of name, starting with v, may be a name and
+// a secret, as "credentials" often are, without quotes around them.
+func isPair(name, v string) bool {
+	name = strings.ToLower(name)
+	if !strings.HasSuffix(name, "credential") && !strings.HasSuffix(name, "credentials") {
+		return false
+	}
+	// What is hidden already stays as it is when cleaned again.
+	return v != "" && !strings.ContainsRune(`"'\`, rune(v[0])) && !strings.HasPrefix(v, hidden)
+}
+
+// pairEnd is where such a pair ends: with its line, but before a last word
+// that says what became of it.
+func pairEnd(rest string) int {
+	line := rest
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	line = strings.TrimRight(line, " \t")
+	if i := strings.LastIndexAny(line, " \t"); i >= 0 && slices.Contains(outcomes, plainWord(line[i+1:])) {
+		line = strings.TrimRight(line[:i], " \t")
+	}
+	return len(line)
 }
 
 // afterScheme is where the credentials start when v, the value of name,
@@ -261,6 +354,9 @@ func headerValue(name, before, rest string) (int, int) {
 	// A file's path, as in "open /run/secrets/db_password: …".
 	if strings.HasSuffix(before, "/") {
 		return 0, 0
+	}
+	if from, to, ok := escapedValue(rest); ok {
+		return from, to
 	}
 	v := wordValue.FindString(rest)
 	// authPattern has seen to these.
@@ -281,7 +377,11 @@ func shortValue(name, before, rest string) (int, int) {
 	if strings.HasPrefix(rest, "-----BEGIN") {
 		return 0, len(rest)
 	}
-	return headerValue(name, before, rest)
+	from, to := headerValue(name, before, rest)
+	if from != to && isPair(name, rest) {
+		return 0, pairEnd(rest)
+	}
+	return from, to
 }
 
 func hideCredential(match string) string {

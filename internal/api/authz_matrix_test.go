@@ -86,7 +86,12 @@ func TestAuthorizationMatrix(t *testing.T) {
 			if strings.EqualFold(pol.OperationID, "logout") && tc.c == user {
 				continue
 			}
-			res := tc.c.do(method, path, "{}")
+			var res response
+			if path == BasePath+"/events" {
+				res = tc.c.streamStart(path)
+			} else {
+				res = tc.c.do(method, path, "{}")
+			}
 			if tc.want == ok {
 				if res.status == 401 || (res.status == 403 && isAuthzCode(res.problem(t).Code)) {
 					t.Errorf("%s %s as %s: refused (%d %s)", method, path, tc.who, res.status, res.body)

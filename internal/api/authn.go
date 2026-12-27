@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -188,45 +189,43 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 
 // authorize enforces an operation's policy from the spec, then validates
 // the request against the spec, refusing text with NUL characters the
-// database can't store. It runs on the API subrouter and finds the
-// route itself, so it decides before the generated code parses parameters
-// or the body: an unauthorised caller learns nothing about them.
-func (s *Server) authorize(routes chi.Routes) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			rc := chi.NewRouteContext()
-			pattern := routes.Find(rc, r.Method, strings.TrimPrefix(r.URL.Path, BasePath))
-			pol := s.policies.lookup(r.Method, BasePath+pattern)
-			if pattern == "" || pol == nil {
-				// Not an operation (404, 405, the spec document): routing
-				// answers.
-				next.ServeHTTP(w, r)
+// database can't store. It wraps each route's handler, so it runs once the
+// router has matched: the policy is that of the route about to run, never
+// of another reading of the path. It still decides before the generated
+// code parses parameters or the body: an unauthorised caller learns nothing
+// about them. A route without a policy is refused.
+func (s *Server) authorize(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := chi.RouteContext(r.Context())
+		pol := s.policies.lookup(r.Method, rc.RoutePattern())
+		if pol == nil {
+			s.deps.Log.ErrorContext(r.Context(), "route without a policy", "method", r.Method, "route", rc.RoutePattern())
+			writeProblem(w, r, NewProblem(http.StatusInternalServerError, CodeInternal, ""))
+			return
+		}
+		if prob := s.checkAccess(r, pol); prob != nil {
+			writeProblem(w, r, prob)
+			return
+		}
+		if pol.MaxBody > 0 {
+			// Only now, for a caller allowed to call it.
+			raiseBodyLimit(r, pol.MaxBody)
+		}
+		if prob := rejectNUL(r, rc, pol.MaxBody == 0); prob != nil {
+			writeProblem(w, r, prob)
+			return
+		}
+		if err := validateRequest(r, pol, rc); err != nil {
+			var mb *http.MaxBytesError
+			if errors.As(err, &mb) {
+				writeProblem(w, r, NewProblem(http.StatusRequestEntityTooLarge, "too_large", "the request body is over "+strconv.FormatInt(mb.Limit>>10, 10)+" KiB"))
 				return
 			}
-			if prob := s.checkAccess(r, pol); prob != nil {
-				writeProblem(w, r, prob)
-				return
-			}
-			if pol.MaxBody > 0 {
-				// Only now, for a caller allowed to call it.
-				raiseBodyLimit(r, pol.MaxBody)
-			}
-			if prob := rejectNUL(r, rc, pol.MaxBody == 0); prob != nil {
-				writeProblem(w, r, prob)
-				return
-			}
-			if err := validateRequest(r, pol, rc); err != nil {
-				var mb *http.MaxBytesError
-				if errors.As(err, &mb) {
-					writeProblem(w, r, NewProblem(http.StatusRequestEntityTooLarge, "too_large", "the request body is over "+strconv.FormatInt(mb.Limit>>10, 10)+" KiB"))
-					return
-				}
-				writeProblem(w, r, validationProblem(err))
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
+			writeProblem(w, r, validationProblem(err))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) checkAccess(r *http.Request, pol *policy) *Problem {
@@ -276,7 +275,14 @@ func (s *Server) checkAccess(r *http.Request, pol *policy) *Problem {
 func validateRequest(r *http.Request, pol *policy, rc *chi.Context) error {
 	params := make(map[string]string, len(rc.URLParams.Keys))
 	for i, k := range rc.URLParams.Keys {
-		params[k] = rc.URLParams.Values[i]
+		v := rc.URLParams.Values[i]
+		if r.URL.RawPath != "" {
+			// Matched as sent: validate what it stands for.
+			if decoded, err := url.PathUnescape(v); err == nil {
+				v = decoded
+			}
+		}
+		params[k] = v
 	}
 	if pol.MaxBody > 0 {
 		// An upload streams to its handler: the validator must not read

@@ -1166,6 +1166,11 @@ type InsertImportItemsParams struct {
 const libraryEntriesOf = `-- name: LibraryEntriesOf :many
 SELECT w.meta_entry_id FROM library_entries l JOIN works w ON w.id = l.work_id
 WHERE l.user_id = $1 AND w.meta_entry_id = ANY($2::text[])
+UNION
+SELECT o.meta_entry_id FROM work_joins j
+JOIN works o ON o.id IN (j.kept_work_id, j.joined_work_id)
+JOIN library_entries l ON l.work_id IN (j.kept_work_id, j.joined_work_id) AND l.work_id <> o.id
+WHERE j.state <> 'joined' AND l.user_id = $1 AND o.meta_entry_id = ANY($2::text[])
 `
 
 type LibraryEntriesOfParams struct {
@@ -1173,7 +1178,9 @@ type LibraryEntriesOfParams struct {
 	EntryIds []string
 }
 
-// Which of some catalogue entries have a work in the user's library.
+// Which of some catalogue entries have a work in the user's library. A work
+// that waits to be joined with an entry's work counts too: its own entry was
+// merged into that one.
 func (q *Queries) LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, libraryEntriesOf, arg.UserID, arg.EntryIds)
 	if err != nil {
@@ -1192,6 +1199,26 @@ func (q *Queries) LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const libraryWorkWaitingToJoin = `-- name: LibraryWorkWaitingToJoin :one
+SELECT l.work_id FROM work_joins j
+JOIN library_entries l ON l.work_id IN (j.kept_work_id, j.joined_work_id) AND l.work_id <> $1::uuid
+WHERE j.state <> 'joined' AND $1::uuid IN (j.kept_work_id, j.joined_work_id) AND l.user_id = $2
+ORDER BY l.added_at, l.work_id LIMIT 1
+`
+
+type LibraryWorkWaitingToJoinParams struct {
+	WorkID uuid.UUID
+	UserID uuid.UUID
+}
+
+// The work in the user's library that waits to be joined with a work.
+func (q *Queries) LibraryWorkWaitingToJoin(ctx context.Context, arg LibraryWorkWaitingToJoinParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, libraryWorkWaitingToJoin, arg.WorkID, arg.UserID)
+	var work_id uuid.UUID
+	err := row.Scan(&work_id)
+	return work_id, err
 }
 
 const listImportItems = `-- name: ListImportItems :many

@@ -408,7 +408,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 	}
 	inLibrary := false
 	if workID != uuid.Nil {
-		w, err := m.s.lib.Get(ctx, m.v, workID)
+		w, err := m.s.openWork(ctx, m.v, workID)
 		switch {
 		case errors.Is(err, library.ErrNotFound):
 			why, err := m.s.workRefusal(ctx, m.v, workID)
@@ -419,7 +419,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		case err != nil:
 			return matchResult{}, err
 		}
-		res.workID = uuid.NullUUID{UUID: workID, Valid: true}
+		res.workID = uuid.NullUUID{UUID: w.ID, Valid: true}
 		res.entryID = w.MetaEntryID
 		inLibrary = w.InLibrary
 	}

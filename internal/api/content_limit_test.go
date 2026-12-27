@@ -506,3 +506,48 @@ func TestContentLimitImportSaysWhyNothingIsOffered(t *testing.T) {
 		})
 	}
 }
+
+// A work whose entry was merged into that of another work, and that isn't
+// joined with it yet, is still the reader's own: an import adds its reading
+// there while the other one is above the limit.
+func TestContentLimitImportIntoAWorkWaitingToJoin(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixtureOn(t, newHarness(t, withMCP()))
+	admin := f.admin
+	user, _ := f.h.createUser(admin, "grown", map[string]any{"content_rating_ceiling": "pornographic", "may_add": true})
+	for _, id := range []string{"e1", "e2"} {
+		f.meta.SetRating(id, metadatav1.ContentRating_CONTENT_RATING_EROTIC)
+	}
+	call[apigen.LibraryEntry](admin, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+	own := call[apigen.LibraryEntry](user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e2"}, 201)
+	f.meta.AddPair(1, "e1", "e2", 0.95)
+	f.meta.Merge("e2", "e1")
+	call[apigen.ConfirmedDuplicate](admin, http.MethodPost, "/api/v1/system/meta/duplicates/1/confirm", nil, 200)
+	call[apigen.CatalogSettings](admin, http.MethodPut, "/api/v1/system/catalog/settings", map[string]any{"hide_unrated": false, "max_content_rating": "suggestive"}, 200)
+
+	s := f.h.mcpConnect(t, mcpVersions[0], bearer(user.newAPIKey("read", "write")))
+	calls := 0
+	imp := mcpTool[mcpImport](t, s, &calls, "import_start", obj{"name": "Mine"})
+	mcpTool[mcpAdded](t, s, &calls, "import_add_items", obj{"import_id": imp.ID, "items": []obj{
+		{"ref": "by title", "title": "The Lantern Keeper", "authors": []string{"A. Author"}},
+		{"ref": "chosen", "title": "Salt and Iron", "authors": []string{"Somebody Else"}, "entry_id": "e2"},
+	}})
+	mcpTool[mcpImport](t, s, &calls, "import_preview", obj{"import_id": imp.ID})
+	mcpWait(t, s, &calls, imp.ID, "previewing")
+	check := func(when string) {
+		t.Helper()
+		for _, it := range call[apigen.ImportItemPage](user, http.MethodGet, "/api/v1/me/imports/"+imp.ID+"/items", nil, 200).Items {
+			if it.Outcome != apigen.ImportOutcomeInLibrary || it.WorkId == nil || *it.WorkId != own.Work.Id {
+				t.Errorf("%s: %s %v %q", when, it.Outcome, it.WorkId, deref(it.Message))
+			}
+		}
+	}
+	check("preview")
+	now := limitStatus(t, s, &calls, imp.ID)
+	mcpTool[mcpImport](t, s, &calls, "import_apply", obj{"import_id": imp.ID, "counts": now.Counts, "revision": now.Revision})
+	mcpWait(t, s, &calls, imp.ID, "applying")
+	check("applied")
+	if l := call[apigen.LibraryPage](user, http.MethodGet, "/api/v1/library", nil, 200); len(l.Entries) != 1 {
+		t.Errorf("library %+v", l.Entries)
+	}
+}

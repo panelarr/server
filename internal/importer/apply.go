@@ -312,7 +312,7 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 	}
 	inLibrary := false
 	if p.workID.Valid {
-		w, err := s.lib.Get(ctx, m.v, p.workID.UUID)
+		w, err := s.openWork(ctx, m.v, p.workID.UUID)
 		switch {
 		case errors.Is(err, library.ErrNotFound):
 			why, err := s.workRefusal(ctx, m.v, p.workID.UUID)
@@ -323,7 +323,7 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		case err != nil:
 			return prepared{}, err
 		}
-		inLibrary, p.entryID = w.InLibrary, w.MetaEntryID
+		inLibrary, p.entryID, p.workID.UUID = w.InLibrary, w.MetaEntryID, w.ID
 	}
 	if p.entryID == "" {
 		p.outcome, p.message = OutcomeNotFound, ""
@@ -1030,7 +1030,7 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	w, err := s.st.GetWorkByEntry(ctx, r.EntryID)
 	switch {
 	case err == nil:
-		lw, err := s.lib.Get(ctx, v, w.ID)
+		lw, err := s.openWork(ctx, v, w.ID)
 		if errors.Is(err, library.ErrNotFound) {
 			why, err := s.workRefusal(ctx, v, w.ID)
 			if err != nil {
@@ -1041,7 +1041,7 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 		if err != nil {
 			return db.ImportItem{}, err
 		}
-		choice.WorkID, inLibrary = uuid.NullUUID{UUID: w.ID, Valid: true}, lw.InLibrary
+		choice.EntryID, choice.WorkID, inLibrary = lw.MetaEntryID, uuid.NullUUID{UUID: lw.ID, Valid: true}, lw.InLibrary
 	case !errors.Is(err, pgx.ErrNoRows):
 		return db.ImportItem{}, err
 	}

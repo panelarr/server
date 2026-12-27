@@ -73,6 +73,24 @@ func (s *Service) entryRefusal(ctx context.Context, v library.Viewer, entryID st
 	return s.refusal(ctx, v, e.GetId(), rating)
 }
 
+// openWork reads the work of an import's series as v. When they may not, it
+// is the work in their library that is one with it and waits to be joined, if
+// there is one: what was read goes there.
+func (s *Service) openWork(ctx context.Context, v library.Viewer, workID uuid.UUID) (library.Work, error) {
+	w, err := s.lib.Get(ctx, v, workID)
+	if !errors.Is(err, library.ErrNotFound) {
+		return w, err
+	}
+	own, qerr := s.st.LibraryWorkWaitingToJoin(ctx, db.LibraryWorkWaitingToJoinParams{UserID: v.UserID, WorkID: workID})
+	if errors.Is(qerr, pgx.ErrNoRows) {
+		return w, err
+	}
+	if qerr != nil {
+		return w, qerr
+	}
+	return s.lib.Get(ctx, v, own)
+}
+
 // workRefusal is why v may not open a work that is there.
 func (s *Service) workRefusal(ctx context.Context, v library.Viewer, workID uuid.UUID) (string, error) {
 	w, err := s.st.GetWork(ctx, workID)

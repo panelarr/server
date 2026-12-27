@@ -344,10 +344,14 @@ type Querier interface {
 	// The chapters of some works, with when their chosen copy was uploaded
 	// and when a later check found them.
 	LibraryChapters(ctx context.Context, workIds []uuid.UUID) ([]LibraryChaptersRow, error)
-	// Which of some catalogue entries have a work in the user's library.
+	// Which of some catalogue entries have a work in the user's library. A work
+	// that waits to be joined with an entry's work counts too: its own entry was
+	// merged into that one.
 	LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfParams) ([]string, error)
 	LibraryProgress(ctx context.Context, arg LibraryProgressParams) ([]Progress, error)
 	LibraryUserIDs(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error)
+	// The work in the user's library that waits to be joined with a work.
+	LibraryWorkWaitingToJoin(ctx context.Context, arg LibraryWorkWaitingToJoinParams) (uuid.UUID, error)
 	// Every work in a user's library (content filters run in Go).
 	LibraryWorks(ctx context.Context, userID uuid.UUID) ([]Work, error)
 	// Which of these catalogue entries are in a user's library, as which work.

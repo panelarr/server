@@ -162,6 +162,16 @@ func (r *Resolver) Source(sourceID, pluginID, packageID string) Effective {
 	return r.first(levels...)
 }
 
+// AssignsSources reports whether any assignment can give a source a profile.
+func (r *Resolver) AssignsSources() bool {
+	for _, a := range r.byTarget {
+		if a.Kind != KindMeta && a.Kind != KindProvider && a.ProfileID != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Provider is a metadata provider's effective profile: provider, then all
 // of meta, then global.
 func (r *Resolver) Provider(id string) Effective {

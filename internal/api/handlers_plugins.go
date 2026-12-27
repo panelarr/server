@@ -30,6 +30,7 @@ import (
 func pluginError(ctx context.Context, err error) error {
 	var unreachable *plugins.UnreachableError
 	var pe *plugin.Error
+	var notReady *plugins.NotReadyError
 	switch {
 	case err == nil:
 		return nil
@@ -55,6 +56,8 @@ func pluginError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusUnprocessableEntity, "no_packages", "the plugin doesn't install packages")
 	case errors.Is(err, plugins.ErrNoHealthChecks):
 		return NewProblem(http.StatusUnprocessableEntity, "unsupported", "the plugin doesn't run source health checks")
+	case errors.As(err, &notReady):
+		return NewProblem(http.StatusBadGateway, "source_failed", notReady.Reason)
 	case errors.As(err, &pe) && pe.Reason == plugin.ReasonStoreFetchFailed:
 		return NewProblem(http.StatusBadGateway, "store_fetch_failed", pluginDetail(ctx, pe))
 	case errors.As(err, &pe) && pe.Reason == plugin.ReasonStoreInvalid:
@@ -365,7 +368,7 @@ func (s *Server) GetPackageIcon(ctx context.Context, req apigen.GetPackageIconRe
 	}
 	key := "package-icon\x00" + req.PluginId + "\x00" + req.Params.Ref
 	img, err := s.deps.Images.GetFresh(ctx, key, iconMaxAge, func(ctx context.Context) (string, io.Reader, error) {
-		return s.deps.Plugins.Icon(ctx, req.PluginId, req.Params.Ref)
+		return s.deps.Plugins.Icon(ctx, req.PluginId, req.PackageId, req.Params.Ref)
 	})
 	if errors.Is(err, imagecache.ErrNotImage) {
 		return nil, NewProblem(http.StatusNotFound, CodeNotFound, "not a usable image")

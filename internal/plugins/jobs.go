@@ -24,29 +24,27 @@ func HasJobs(info *sourcev1.PluginInfo) bool {
 	return slices.Contains(info.GetCapabilities(), sourcev1.PluginCapability_PLUGIN_CAPABILITY_JOBS)
 }
 
-func (h *Host) jobsClient(ctx context.Context, id string) (client.Client, error) {
+// withJobs checks that a plugin is enabled and has the jobs capability.
+func (h *Host) withJobs(ctx context.Context, id string) error {
 	p, err := h.Get(ctx, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !p.Enabled {
-		return nil, ErrDisabled
+		return ErrDisabled
 	}
 	if !HasJobs(p.Info) {
-		return nil, ErrNoJobs
+		return ErrNoJobs
 	}
-	return h.Client(ctx, id)
+	return nil
 }
 
 // Jobs lists a plugin's jobs.
 func (h *Host) Jobs(ctx context.Context, id string) ([]*jobsv1.Job, error) {
-	c, err := h.jobsClient(ctx, id)
-	if err != nil {
+	if err := h.withJobs(ctx, id); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	res, err := c.ListJobs(ctx, &sourcev1.ListJobsRequest{})
+	res, err := send(ctx, h, id, noSource, callTimeout, client.Client.ListJobs, &sourcev1.ListJobsRequest{})
 	if err != nil {
 		return nil, err
 	}
@@ -55,13 +53,10 @@ func (h *Host) Jobs(ctx context.Context, id string) ([]*jobsv1.Job, error) {
 
 // Job returns one of a plugin's jobs.
 func (h *Host) Job(ctx context.Context, id, job string) (*jobsv1.Job, error) {
-	c, err := h.jobsClient(ctx, id)
-	if err != nil {
+	if err := h.withJobs(ctx, id); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	res, err := c.GetJob(ctx, &sourcev1.GetJobRequest{JobId: job})
+	res, err := send(ctx, h, id, noSource, callTimeout, client.Client.GetJob, &sourcev1.GetJobRequest{JobId: job})
 	if err != nil {
 		return nil, err
 	}
@@ -70,13 +65,10 @@ func (h *Host) Job(ctx context.Context, id, job string) (*jobsv1.Job, error) {
 
 // JobRuns lists a plugin job's runs, newest first.
 func (h *Host) JobRuns(ctx context.Context, id, job string, status jobsv1.JobRunStatus, pageSize int32, token string) ([]*jobsv1.JobRunSummary, string, error) {
-	c, err := h.jobsClient(ctx, id)
-	if err != nil {
+	if err := h.withJobs(ctx, id); err != nil {
 		return nil, "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	res, err := c.ListJobRuns(ctx, &sourcev1.ListJobRunsRequest{JobId: job, PageSize: pageSize, PageToken: token, Status: status})
+	res, err := send(ctx, h, id, noSource, callTimeout, client.Client.ListJobRuns, &sourcev1.ListJobRunsRequest{JobId: job, PageSize: pageSize, PageToken: token, Status: status})
 	if err != nil {
 		return nil, "", err
 	}
@@ -85,13 +77,10 @@ func (h *Host) JobRuns(ctx context.Context, id, job string, status jobsv1.JobRun
 
 // JobRun returns a plugin job's run in full.
 func (h *Host) JobRun(ctx context.Context, id, run string) (*jobsv1.JobRun, error) {
-	c, err := h.jobsClient(ctx, id)
-	if err != nil {
+	if err := h.withJobs(ctx, id); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	res, err := c.GetJobRun(ctx, &sourcev1.GetJobRunRequest{RunId: run})
+	res, err := send(ctx, h, id, noSource, callTimeout, client.Client.GetJobRun, &sourcev1.GetJobRunRequest{RunId: run})
 	if err != nil {
 		return nil, err
 	}
@@ -101,13 +90,10 @@ func (h *Host) JobRun(ctx context.Context, id, run string) (*jobsv1.JobRun, erro
 // RunJob starts a plugin's job now, on behalf of who (recorded by the
 // plugin as who triggered it).
 func (h *Host) RunJob(ctx context.Context, id, job string, params map[string]string, who string) (*jobsv1.JobRunSummary, error) {
-	c, err := h.jobsClient(ctx, id)
-	if err != nil {
+	if err := h.withJobs(ctx, id); err != nil {
 		return nil, err
 	}
-	cctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	res, err := c.RunJob(cctx, &sourcev1.RunJobRequest{JobId: job, Params: params, OnBehalfOf: who})
+	res, err := send(ctx, h, id, anySource, callTimeout, client.Client.RunJob, &sourcev1.RunJobRequest{JobId: job, Params: params, OnBehalfOf: who})
 	if err != nil {
 		return nil, err
 	}
@@ -117,13 +103,10 @@ func (h *Host) RunJob(ctx context.Context, id, job string, params map[string]str
 
 // CancelJobRun cancels a plugin job's running run.
 func (h *Host) CancelJobRun(ctx context.Context, id, run string) (*jobsv1.JobRunSummary, error) {
-	c, err := h.jobsClient(ctx, id)
-	if err != nil {
+	if err := h.withJobs(ctx, id); err != nil {
 		return nil, err
 	}
-	cctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	res, err := c.CancelJobRun(cctx, &sourcev1.CancelJobRunRequest{RunId: run})
+	res, err := send(ctx, h, id, noSource, callTimeout, client.Client.CancelJobRun, &sourcev1.CancelJobRunRequest{RunId: run})
 	if err != nil {
 		return nil, err
 	}

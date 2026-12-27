@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -23,6 +24,12 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
 	if p == nil {
 		writeProblem(w, r, NewProblem(http.StatusUnauthorized, "unauthenticated", "sign in or send an API key"))
+		return
+	}
+	// The stream takes no body. One sent anyway is read first, so it is
+	// timed like any other and the server then notices the client leaving.
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		writeError(s.deps.Log)(w, r, err)
 		return
 	}
 	rc := http.NewResponseController(w)

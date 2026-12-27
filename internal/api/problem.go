@@ -65,6 +65,7 @@ func theirs(p *Problem) *Problem {
 
 // writeProblem writes p as application/problem+json.
 func writeProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
+	p = bodyProblem(w, r, p)
 	body := apigen.Problem{
 		Type:     "about:blank",
 		Title:    http.StatusText(p.Status),

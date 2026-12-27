@@ -5,8 +5,10 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +58,10 @@ func rejectNUL(r *http.Request, rc *chi.Context, checkBody bool) *Problem {
 	}
 	data, err := io.ReadAll(r.Body)
 	_ = r.Body.Close()
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		// Said here: an operation without a body isn't checked further.
+		return NewProblem(http.StatusRequestTimeout, CodeBodyTimeout, bodyTimeoutDetail)
+	}
 	if err != nil {
 		// Too large or unreadable: replay the error so the spec validator
 		// reports it as before.

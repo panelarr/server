@@ -11,7 +11,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/routers"
 
-	"github.com/panelarr/server/internal/api/apigen"
+	"github.com/panelarr/server/api"
 )
 
 // Access levels, from the spec's x-panelarr-access extension.
@@ -46,10 +46,11 @@ type policies map[string]*policy
 
 func policyKey(method, path string) string { return method + " " + path }
 
-// loadPolicies reads every operation's policy from the embedded spec. A
-// missing or unknown access level is a programming error.
+// loadPolicies reads every operation's policy from the spec, the ones
+// served by hand (the event stream) too. A missing or unknown access level
+// is a programming error.
 func loadPolicies() (policies, error) {
-	spec, err := apigen.GetSpec()
+	spec, err := openapi3.NewLoader().LoadFromData(api.Spec)
 	if err != nil {
 		return nil, err
 	}

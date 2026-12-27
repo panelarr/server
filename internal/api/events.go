@@ -18,8 +18,8 @@ const keepAliveEvery = 25 * time.Second
 
 // streamEvents serves the caller's events as server-sent events. It is in
 // the spec (streamEvents) but written by hand, because each event has to
-// be flushed as it happens. Authorization ran already: the router applies
-// the spec's policy.
+// be flushed as it happens. Authorization ran already: authorize applies
+// the spec's policy, as on the generated routes.
 func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(r.Context())
 	if p == nil {

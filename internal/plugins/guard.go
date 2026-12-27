@@ -16,6 +16,7 @@ import (
 	"github.com/panelarr/source-api/sdk/plugin"
 
 	"github.com/panelarr/server/internal/network"
+	"github.com/panelarr/server/internal/store/db"
 )
 
 // Every call to a plugin goes through Host.use (or ask), which makes sure of
@@ -223,17 +224,36 @@ func (h *Host) prepare(ctx context.Context, id string, sc scope) (*session, stri
 	if err != nil {
 		return nil, "", err
 	}
-	var srcs []Source
-	switch {
-	case sc.source != nil && sc.source.Present:
-		srcs = []Source{*sc.source}
-	case sc.every && h.net != nil:
-		if srcs, err = h.presentSources(ctx, id); err != nil {
+	began := time.Now()
+	if !sc.every || h.net == nil {
+		var srcs []Source
+		if sc.source != nil && sc.source.Present {
+			srcs = []Source{*sc.source}
+		}
+		instance, err := h.bring(ctx, p, s, srcs, began)
+		return s, instance, err
+	}
+	// The plugin can list more sources than the last sync saw (a package
+	// installed on its side), so it is asked which it has now.
+	for range 2 {
+		at, err := h.bring(ctx, p, s, nil, began)
+		if err != nil {
 			return nil, "", err
 		}
+		srcs, err := h.listedSources(ctx, p, s, at)
+		if errors.Is(err, errRestarted) {
+			s.forget(at)
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		instance, err := h.bring(ctx, p, s, srcs, began)
+		if err != nil || instance == at {
+			return s, instance, err
+		}
 	}
-	instance, err := h.bring(ctx, p, s, srcs, time.Now())
-	return s, instance, err
+	return nil, "", errRestarting
 }
 
 // bring sets the plugin up, hands it the profiles it lacks for srcs and
@@ -262,6 +282,33 @@ func (h *Host) bring(ctx context.Context, p Plugin, s *session, srcs []Source, b
 		}
 	}
 	return "", errRestarting
+}
+
+// listedSources asks the instance which sources it has now, when any profile
+// is assigned that one of them could need.
+func (h *Host) listedSources(ctx context.Context, p Plugin, s *session, instance string) ([]Source, error) {
+	if _, info, _ := s.state(); !AcceptsProfiles(info) {
+		return nil, nil
+	}
+	res, err := h.net.Resolver(ctx)
+	if err != nil || !res.AssignsSources() {
+		return nil, err
+	}
+	lctx, cancel := context.WithTimeout(client.ExpectInstance(ctx, instance), callTimeout)
+	defer cancel()
+	list, err := s.client.ListSources(lctx, &sourcev1.ListSourcesRequest{})
+	if plugin.IsInstanceChanged(err) {
+		return nil, errRestarted
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Source, 0, len(list.GetSources()))
+	for _, src := range list.GetSources() {
+		row := sourceParams(p.ID, src)
+		out = append(out, Source{Source: db.Source{ID: row.ID, PluginID: p.ID, SourceID: row.SourceID, PackageID: row.PackageID, Present: true}})
+	}
+	return out, nil
 }
 
 // handOver gives the plugin what it lacks for srcs. Callers hold the turn.

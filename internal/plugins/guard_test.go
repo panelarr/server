@@ -43,8 +43,8 @@ type siteWorld struct {
 	runs    atomic.Int64
 	URL     string
 
-	// old leaves out the instance ID; plain takes no profiles.
-	old, plain bool
+	// old leaves out the instance ID; plain takes no profiles; jobs has jobs.
+	old, plain, jobs bool
 	// pushDelay is how long a push takes.
 	pushDelay atomic.Int64
 	// iconTo redirects the icon route.
@@ -111,6 +111,9 @@ func (r *siteRun) GetInfo(ctx context.Context, q *sourcev1.GetInfoRequest) (*sou
 	if r.w.plain && err == nil {
 		res.Info.CommonServices = nil
 	}
+	if r.w.jobs && err == nil {
+		res.Info.Capabilities = append(res.Info.Capabilities, sourcev1.PluginCapability_PLUGIN_CAPABILITY_JOBS)
+	}
 	return res, err
 }
 
@@ -174,10 +177,25 @@ func (r *siteRun) FetchImage(ctx context.Context, q *sourcev1.FetchImageRequest,
 }
 
 func (r *siteRun) ResolveUrl(ctx context.Context, q *sourcev1.ResolveUrlRequest) (*sourcev1.ResolveUrlResponse, error) { //nolint:revive // named after the RPC
-	for _, id := range []string{"1001", "2001"} { // those it lists
-		r.site("resolve", id)
-	}
+	r.all(ctx, "resolve")
 	return r.Fake.ResolveUrl(ctx, q)
+}
+
+// all is a call that goes through every source the plugin lists.
+func (r *siteRun) all(ctx context.Context, call string) {
+	res, err := r.Fake.ListSources(ctx, &sourcev1.ListSourcesRequest{})
+	if err != nil {
+		r.w.t.Error(err)
+	}
+	for _, s := range res.GetSources() {
+		r.site(call, s.GetId())
+	}
+}
+
+// RunJob is a job that goes through every source the plugin has.
+func (r *siteRun) RunJob(ctx context.Context, _ *sourcev1.RunJobRequest) (*sourcev1.RunJobResponse, error) {
+	r.all(ctx, "job")
+	return &sourcev1.RunJobResponse{}, nil
 }
 
 // newSiteWorld registers a restartable plugin, with a VPN profile (behind a
@@ -600,6 +618,55 @@ func TestPushTaskGoesOnAfterAPluginError(t *testing.T) {
 	}
 	if also.Load() != 1 {
 		t.Fatal("the metadata service got nothing")
+	}
+}
+
+// A source the plugin got since the last sync has its profile before a job or
+// a URL lookup, which can use any source, runs.
+func TestSourceListedSinceTheLastSync(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, call := range map[string]func(*plugins.Host, string) error{
+		"job": func(h *plugins.Host, _ string) error {
+			_, err := h.RunJob(ctx, "fake", "source-health", nil, "admin")
+			return err
+		},
+		"URL lookup": func(h *plugins.Host, url string) error {
+			_, err := h.ResolveURL(ctx, admin(), url)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, n, _, w := newSiteWorld(t, func(w *siteWorld) {
+				w.jobs = true
+				w.fake = func() *plugintest.Fake {
+					f := plugintest.New()
+					f.Sources = f.Sources[:1]
+					return f
+				}
+			})
+			assign(t, n, network.KindPlugin, "fake")
+			if _, err := h.Sync(ctx, "fake"); err != nil {
+				t.Fatal(err)
+			}
+			url := w.run.Load().Sources[0].Series[0].Series.GetUrl()
+			// Installed on the plugin's side.
+			w.run.Load().Sources = plugintest.New().Sources
+			w.setRefuse("2001")
+			w.seen()
+			wantNoProfile(t, call(h, url))
+			if reached, _, _ := w.seen(); reached != 0 {
+				t.Fatalf("the site was reached %d times", reached)
+			}
+			w.setRefuse()
+			if err := call(h, url); err != nil {
+				t.Fatal(err)
+			}
+			if reached, direct, pushes := w.seen(); reached != 2 || len(direct) > 0 || pushes["2001"] != 1 {
+				t.Fatalf("reached %d, without a profile %v, pushes %v", reached, direct, pushes)
+			}
+		})
 	}
 }
 

@@ -16,12 +16,18 @@ Panelarr follows the *arr* convention: only what the server needs before it can 
 | `PANELARR_META_URL` | | (empty) | The metadata service, e.g. `http://meta:8901`. Set it (with `PANELARR_META_KEY`) to fix the connection in the environment; leave it empty to connect the service in the first-run wizard instead. |
 | `PANELARR_META_KEY` | | (empty) | An API key of the metadata service with the `admin` scope. |
 | `PANELARR_WEB_DIR` | | (empty) | Serve the web app from this directory (a local build) instead of the one built into the binary. For development. |
-| `PANELARR_TRUSTED_PROXIES` | `--trusted-proxies` | loopback and private networks | Comma-separated networks (or addresses) of reverse proxies whose `X-Forwarded-For` header is believed, or `none`. The client address is used for login limits and the session list. |
+| `PANELARR_TRUSTED_PROXIES` | `--trusted-proxies` | loopback and private networks | Comma-separated networks (or addresses) of reverse proxies whose `X-Forwarded-For` header is believed, or `none`. The client address is used for login limits and the session list; see [trusted proxies](#trusted-proxies) before keeping the default. |
 | `PANELARR_MCP_ENABLED` | `--mcp` | `false` | Serve the MCP endpoint for AI assistants at `/mcp`, to personal API keys. Off, the path answers 404. See [AI assistants (MCP)](mcp.md). |
 | `PANELARR_METRICS_ENABLED` | `--metrics` | `false` | Serve Prometheus metrics. |
 | `PANELARR_METRICS_LISTEN` | `--metrics-listen` | (empty) | Address of a separate metrics listener, e.g. `127.0.0.1:9464`. Empty: `/metrics` is served on the API port, only to API keys with the `metrics:read` scope. |
 
 Flags win over environment variables.
+
+### Trusted proxies
+
+When a connection comes from a trusted address, the server takes the client's address from its `X-Forwarded-For` header. By default every loopback and private address is trusted, so a reverse proxy on the same machine or network works without configuration. The catch: any device on a private network that reaches Panelarr directly is also believed about its address. The limits on wrong sign-ins and wrong setup codes per address then don't hold against it (the limit on wrong passwords per username still does), and the session list and the log can show a wrong address.
+
+With a reverse proxy, set this to the proxy's address as the server sees it (with Docker that can be the network's gateway); without one, set it to `none`. A proxy that isn't listed has its header ignored, so everyone behind it counts as one address: they share the per-address limits, and the session list shows the proxy's address.
 
 Single sign-on has its own settings: see [Single sign-on (OIDC)](#single-sign-on-oidc).
 

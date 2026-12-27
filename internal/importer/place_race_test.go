@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/panelarr/server/internal/importer/mihonbackup/backuptest"
+	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/db"
@@ -157,6 +158,11 @@ func TestApplySurvivesAFailedSecondLook(t *testing.T) {
 	f.exec(t, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'refused'; END $$`)
 	f.exec(t, `CREATE TRIGGER refuse BEFORE UPDATE ON import_items FOR EACH ROW
 		WHEN (OLD.applied_at IS NOT NULL) EXECUTE FUNCTION refuse()`)
+	// The work's match is held back until the retry is due, as a busy machine
+	// may hold it: while it is to come, import.pending only waits.
+	if err := f.n.q.SetPaused(library.KindMatchWork, true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.n.imp.Apply(ctx, f.user, f.imp.ID, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +179,13 @@ func TestApplySurvivesAFailedSecondLook(t *testing.T) {
 		t.Fatalf("retry %+v", retry)
 	}
 	f.exec(t, `DROP TRIGGER refuse ON import_items`)
+	if err := f.n.q.SetPaused(library.KindMatchWork, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the work's match to end", func() bool {
+		live, err := f.st.WorkStartLive(ctx, f.item(t).WorkID.UUID)
+		return err == nil && !live
+	})
 	f.exec(t, `UPDATE tasks SET run_after = now() WHERE id = $1`, retry.ID)
 	f.placedOnce(t)
 }

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -82,9 +83,10 @@ type Host struct {
 	log  *slog.Logger
 	dial Dialer
 
-	mu      sync.RWMutex
-	clients map[string]client.Client
-	limits  *limits.Registry
+	mu sync.RWMutex
+	// sessions are the dialed plugins and what each was given (guard.go).
+	sessions map[string]*session
+	limits   *limits.Registry
 
 	// Recovery of plugins found down (recover.go).
 	rmu        sync.Mutex
@@ -102,12 +104,11 @@ type Host struct {
 	sourcesChanged func(ctx context.Context, sourceIDs []string)
 	// queue runs package tasks (packages.go).
 	queue *queue.Queue
-	// net is where network profiles come from (network.go); pushMu keeps
-	// pushes one at a time; instances are the plugins' last instance IDs.
-	net       *network.Service
-	alsoPush  []func(context.Context) error
-	pushMu    sync.Mutex
-	instances map[string]string
+	// net is where network profiles come from (network.go); profilesGen
+	// counts their changes.
+	net         *network.Service
+	alsoPush    []func(context.Context) error
+	profilesGen atomic.Uint64
 	// Page image retries (retry.go).
 	imu          sync.RWMutex
 	imageRetries []time.Duration
@@ -164,10 +165,10 @@ func NewHost(st *store.Store, box *secret.Box, dial Dialer, log *slog.Logger) *H
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Host{
-		st: st, box: box, dial: dial, log: log, clients: map[string]client.Client{},
+		st: st, box: box, dial: dial, log: log, sessions: map[string]*session{},
 		recheck: slices.Clone(DefaultRecheck), grace: slices.Clone(DefaultStartupGrace), window: DefaultStartupWindow,
 		now: time.Now, sleep: sleepCtx,
-		followUp: slices.Clone(DefaultConfigFollowUp), rechecking: map[string]*chain{}, instances: map[string]string{},
+		followUp: slices.Clone(DefaultConfigFollowUp), rechecking: map[string]*chain{},
 		imageRetries: slices.Clone(DefaultImageRetries),
 	}
 }
@@ -260,18 +261,18 @@ func (h *Host) Register(ctx context.Context, n NewPlugin) (Plugin, error) {
 func (h *Host) setClient(id string, c client.Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if old := h.clients[id]; old != nil {
-		_ = old.Close()
+	if old := h.sessions[id]; old != nil {
+		_ = old.client.Close()
 	}
 	if c == nil {
-		delete(h.clients, id)
+		delete(h.sessions, id)
 		return
 	}
-	h.clients[id] = c
+	h.sessions[id] = newSession(c)
 }
 
-// Load connects to every stored plugin, hands each its configuration and
-// syncs its sources. Failures are recorded, not fatal. ctx is the host's
+// Load connects to every stored plugin and syncs its sources, which hands it
+// its configuration first. Failures are recorded, not fatal. ctx is the host's
 // lifetime: rechecks of plugins found down run until it ends.
 func (h *Host) Load(ctx context.Context) error {
 	h.rmu.Lock()
@@ -313,41 +314,19 @@ func (h *Host) load(ctx context.Context, rows []db.Plugin, start func(context.Co
 	}
 }
 
-// start waits for a plugin to answer, hands it its configuration and syncs
-// its sources.
+// start waits for a plugin to answer, then sets it up and syncs its sources.
 func (h *Host) start(ctx context.Context, p db.Plugin, c client.Client) {
 	_ = h.awaitReachable(ctx, p.ID, c) // still not answering: the sync records it down
-	if err := h.pushConfig(ctx, p); err != nil {
-		h.log.WarnContext(ctx, "plugin config", "plugin", p.ID, "err", err)
-	}
 	if _, err := h.Sync(ctx, p.ID); err != nil {
 		h.log.WarnContext(ctx, "plugin sync", "plugin", p.ID, "err", err)
 	}
 }
 
-// Client returns the client of an enabled plugin.
-func (h *Host) Client(ctx context.Context, id string) (client.Client, error) {
-	p, err := h.st.GetPlugin(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !p.Enabled {
-		return nil, ErrDisabled
-	}
-	if c := h.loaded(id); c != nil {
-		return c, nil
-	}
-	return nil, ErrNotFound
-}
-
-// loaded is the client dialed for a plugin, nil if none.
-func (h *Host) loaded(id string) client.Client {
+// session is the session of a dialed plugin, nil if there is none.
+func (h *Host) session(id string) *session {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.clients[id]
+	return h.sessions[id]
 }
 
 func (h *Host) decode(p db.Plugin, counts map[string]int64) Plugin {
@@ -447,7 +426,7 @@ func (h *Host) Update(ctx context.Context, id string, p Patch) (Plugin, error) {
 		_ = c.Close()
 		return Plugin{}, err
 	}
-	updated, err := h.st.UpdatePlugin(ctx, db.UpdatePluginParams{ID: id, Url: u, ApiKey: sealed, Enabled: enabled})
+	_, err = h.st.UpdatePlugin(ctx, db.UpdatePluginParams{ID: id, Url: u, ApiKey: sealed, Enabled: enabled})
 	if err != nil {
 		_ = c.Close()
 		return Plugin{}, err
@@ -460,9 +439,6 @@ func (h *Host) Update(ctx context.Context, id string, p Patch) (Plugin, error) {
 		}
 	}
 	if enabled && (!cur.Enabled || p.URL != nil || p.APIKey != nil) {
-		if err := h.pushConfig(ctx, updated); err != nil {
-			h.log.WarnContext(ctx, "plugin config", "plugin", id, "err", err)
-		}
 		return h.Sync(ctx, id)
 	}
 	return h.Get(ctx, id)
@@ -494,34 +470,43 @@ func (h *Host) Sync(ctx context.Context, id string) (Plugin, error) {
 }
 
 func (h *Host) sync(ctx context.Context, id string) (Plugin, error) {
-	c, err := h.Client(ctx, id)
+	pl, s, err := h.enabled(ctx, id)
 	if err != nil {
 		return Plugin{}, err
 	}
-	cur, err := h.st.GetPlugin(ctx, id)
-	if err != nil {
-		return Plugin{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-
+	cur := pl.Plugin
 	state := db.SetPluginStateParams{ID: id, Info: cur.Info, Health: "ok"}
-	info, err := c.GetInfo(ctx)
+	ictx, cancel := context.WithTimeout(ctx, callTimeout)
+	info, err := s.client.GetInfo(ictx)
+	cancel()
 	if err != nil {
 		state.Health, state.HealthMessage = "down", errorMessage(err)
 		return h.saveState(ctx, cur, state)
 	}
 	state.Info, _ = protojson.Marshal(info)
-	instance := ""
-	if hr, err := c.Health(ctx); err != nil {
+	// Its configuration comes first: it may decide which sources there are.
+	hr, err := h.meet(ctx, pl, s, info)
+	switch {
+	case err != nil:
 		state.Health, state.HealthMessage = "down", errorMessage(err)
-	} else {
-		instance = hr.GetInstanceId()
-		if hr.GetStatus() != sourcev1.HealthStatus_HEALTH_STATUS_SERVING {
-			state.Health, state.HealthMessage = "degraded", hr.GetMessage()
+	case hr == nil:
+		state.Health, state.HealthMessage = "down", "the plugin doesn't report its health"
+	case hr.GetStatus() != sourcev1.HealthStatus_HEALTH_STATUS_SERVING:
+		state.Health, state.HealthMessage = "degraded", hr.GetMessage()
+	}
+	instance, _, _ := s.state()
+	c := s.client
+	base := ctx
+	ctx, cancel = context.WithTimeout(client.ExpectInstance(base, instance), callTimeout)
+	defer cancel()
+	res, err := c.ListSources(ctx, &sourcev1.ListSourcesRequest{})
+	if plugin.IsInstanceChanged(err) {
+		// Just restarted: once more.
+		if hr, err = h.meet(base, pl, s, nil); err == nil {
+			ctx = client.ExpectInstance(ctx, hr.GetInstanceId())
+			res, err = c.ListSources(ctx, &sourcev1.ListSourcesRequest{})
 		}
 	}
-	res, err := c.ListSources(ctx, &sourcev1.ListSourcesRequest{})
 	if err != nil {
 		state.Health, state.HealthMessage = "down", "listing sources failed: "+errorMessage(err)
 		return h.saveState(ctx, cur, state)
@@ -566,34 +551,33 @@ func (h *Host) sync(ctx context.Context, id string) (Plugin, error) {
 	}
 	p, err := h.saveState(ctx, cur, state)
 	if err == nil && state.Health != "down" {
-		h.afterSync(ctx, cur, instance)
+		h.afterSync(ctx, id)
 	}
 	return p, err
 }
 
-// afterSync re-pushes what a restarted plugin may have lost: its settings
-// when its instance ID changed (coming back from down already does), and
-// its sources' network profiles, all of them on the first sync since the
-// server started, after a restart or after being down, else only changes.
-func (h *Host) afterSync(ctx context.Context, before db.Plugin, instance string) {
-	h.mu.Lock()
-	prev, known := h.instances[before.ID]
-	h.instances[before.ID] = instance
-	h.mu.Unlock()
-	restarted := known && prev != "" && instance != "" && prev != instance
+// meet greets a plugin at a sync (see greet). One that was down may have
+// restarted without its settings, whatever it says.
+func (h *Host) meet(ctx context.Context, p Plugin, s *session, info *sourcev1.PluginInfo) (*sourcev1.HealthResponse, error) {
+	if err := s.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlock()
+	hr, err := h.greet(ctx, p, s, info, p.Health == "down")
+	if errors.Is(err, errRestarted) {
+		hr, err = h.greet(ctx, p, s, nil, true)
+	}
+	return hr, err
+}
+
+// afterSync hands a plugin the network profiles it lacks: all of them on the
+// first sync since the server started, after a restart or after being down,
+// else only changes.
+func (h *Host) afterSync(ctx context.Context, id string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushTimeout)
 	defer cancel()
-	if restarted {
-		h.log.InfoContext(ctx, "plugin restarted", "plugin", before.ID)
-		if before.Health != "down" {
-			if err := h.pushConfig(ctx, before); err != nil {
-				h.log.WarnContext(ctx, "push config to a restarted plugin", "plugin", before.ID, "err", err)
-			}
-		}
-	}
-	force := !known || restarted || before.Health == "down"
-	if _, _, err := h.PushProfiles(ctx, before.ID, force); err != nil {
-		h.log.WarnContext(ctx, "push network profiles", "plugin", before.ID, "err", err)
+	if _, _, err := h.PushProfiles(ctx, id, false); err != nil {
+		h.log.WarnContext(ctx, "push network profiles", "plugin", id, "err", err)
 	}
 }
 
@@ -604,12 +588,6 @@ func (h *Host) saveState(ctx context.Context, before db.Plugin, state db.SetPlug
 	}
 	if before.Health != p.Health {
 		h.log.InfoContext(ctx, "plugin health changed", "plugin", p.ID, "from", before.Health, "to", p.Health, "message", p.HealthMessage)
-		// A plugin coming back may have restarted without its settings.
-		if before.Health == "down" && p.Health != "down" {
-			if err := h.pushConfig(ctx, p); err != nil {
-				h.log.WarnContext(ctx, "plugin config", "plugin", p.ID, "err", err)
-			}
-		}
 	}
 	counts, err := h.counts(ctx)
 	if err != nil {
@@ -736,13 +714,7 @@ func (h *Host) Config(ctx context.Context, id string) (Config, error) {
 	if schema == nil || len(schema.GetFields()) == 0 {
 		return Config{}, ErrNoConfig
 	}
-	c, err := h.Client(ctx, id)
-	if err != nil {
-		return Config{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	values, err := c.GetConfig(ctx)
+	values, err := ask(ctx, h, id, noSource, callTimeout, func(ctx context.Context, c client.Client) (*structpb.Struct, error) { return c.GetConfig(ctx) })
 	if err != nil {
 		return Config{}, err
 	}
@@ -775,13 +747,9 @@ func (h *Host) SetConfig(ctx context.Context, id string, values map[string]any) 
 	if err != nil {
 		return Config{}, fmt.Errorf("%w: %w", ErrBadConfig, err)
 	}
-	c, err := h.Client(ctx, id)
-	if err != nil {
-		return Config{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	shown, err := c.SetConfig(ctx, st)
+	shown, err := ask(ctx, h, id, noSource, callTimeout, func(ctx context.Context, c client.Client) (*structpb.Struct, error) {
+		return c.SetConfig(ctx, st)
+	})
 	if err != nil {
 		return Config{}, err
 	}
@@ -822,13 +790,9 @@ func (h *Host) storedConfig(p db.Plugin) (map[string]any, error) {
 }
 
 // pushConfig hands a plugin its stored configuration.
-func (h *Host) pushConfig(ctx context.Context, p db.Plugin) error {
+func (h *Host) pushConfig(ctx context.Context, p db.Plugin, c client.Client) error {
 	stored, err := h.storedConfig(p)
 	if err != nil || len(stored) == 0 {
-		return err
-	}
-	c, err := h.Client(ctx, p.ID)
-	if err != nil {
 		return err
 	}
 	st, err := structpb.NewStruct(stored)

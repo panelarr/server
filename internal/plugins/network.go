@@ -19,7 +19,8 @@ import (
 // declare the network profile service, without the solver unless they
 // declare the solver service. Only changes are pushed (by hash); after a
 // plugin restarts (its instance ID changes, it comes back from down, or
-// the server starts) everything is pushed again.
+// the server starts) everything is pushed again, and a source isn't used
+// before it has its profile (guard.go).
 
 // KindNetworkPush is the task kind that pushes profiles after a change.
 const KindNetworkPush = "network.push"
@@ -35,6 +36,7 @@ func (h *Host) SetNetwork(n *network.Service, q *queue.Queue, also ...func(conte
 	h.alsoPush = also
 	q.Register(KindNetworkPush, queue.Kind{Handler: h.handleNetworkPush, Concurrency: 1, MaxAttempts: 3})
 	n.SetChanged(func(ctx context.Context) {
+		h.profilesGen.Add(1)
 		// One live task per dedupe key, queued or running: a change made
 		// while a push runs must not join it (it may be past reading the
 		// change). Pushes run one at a time, so of two keys at least one
@@ -76,86 +78,99 @@ func (h *Host) handleNetworkPush(ctx context.Context, _ *queue.Task) (any, error
 	return map[string]int{"pushed": pushed, "failed": failed}, nil
 }
 
-// PushProfiles pushes a plugin's sources' profiles that changed (all of
-// them with force) and keeps the server's own source limits in line with
-// them. It returns how many pushes went and failed; failures are retried
-// at the next sync.
+// PushProfiles pushes a plugin's sources' profiles that changed or that this
+// run of the plugin wasn't given (all of them with force) and keeps the
+// server's own source limits in line with them. It returns how many pushes
+// went and failed; failures are retried at the next sync, and when a source
+// is used.
 func (h *Host) PushProfiles(ctx context.Context, id string, force bool) (pushed, failed int, err error) {
 	if h.net == nil {
 		return 0, 0, nil
 	}
-	h.pushMu.Lock()
-	defer h.pushMu.Unlock()
-	p, err := h.Get(ctx, id)
-	if err != nil {
-		return 0, 0, err
-	}
-	if !p.Enabled {
+	p, s, err := h.enabled(ctx, id)
+	if errors.Is(err, ErrDisabled) {
 		return 0, 0, nil
 	}
-	res, err := h.net.Resolver(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
-	srcs, err := h.Sources(ctx, Viewer{Admin: true}, true)
-	if err != nil {
-		return 0, 0, err
-	}
-	accepts, solver := AcceptsProfiles(p.Info), AcceptsSolver(p.Info)
-	var prev map[string]network.Push
-	if accepts {
-		if prev, err = h.net.Pushes(ctx, network.KindSource); err != nil {
-			return 0, 0, err
-		}
-	}
-	var c client.Client
-	built := map[string]*sourcev1.NetworkProfile{}
-	for _, s := range srcs {
-		if s.PluginID != id || !s.Present {
-			continue
-		}
-		eff := res.Source(s.ID, id, s.PackageID)
-		var prof *sourcev1.NetworkProfile
-		if eff.ProfileID != "" {
-			if prof = built[eff.ProfileID]; prof == nil {
-				if prof, err = h.net.SourceProfile(ctx, eff.ProfileID, solver); err != nil {
-					return pushed, failed, err
-				}
-				built[eff.ProfileID] = prof
-			}
-		}
-		h.limitFromProfile(p, s, prof)
-		if !accepts {
-			continue
-		}
-		hash := network.Hash(prof)
-		last, seen := prev[s.ID]
-		switch {
-		case !seen && hash == network.UnsetHash:
-			continue // never pushed, nothing to push
-		case seen && last.Hash == hash && !force:
-			continue
-		}
-		if c == nil {
-			if c, err = h.Client(ctx, id); err != nil {
-				return pushed, failed, err
-			}
-		}
-		pctx, cancel := context.WithTimeout(ctx, callTimeout)
-		perr := c.SetNetworkProfile(pctx, s.SourceID, prof)
-		cancel()
-		if perr != nil {
-			failed++
-			h.log.WarnContext(ctx, "network profile push failed", "plugin", id, "source", s.ID, "err", errorMessage(perr))
-		} else {
-			pushed++
-		}
-		if err := h.net.RecordPush(ctx, network.KindSource, s.ID, id, hash, wrapPush(perr)); err != nil {
-			return pushed, failed, err
+	for range 2 {
+		var n, f int
+		n, f, err = h.pushProfiles(ctx, p, s, force)
+		pushed, failed = pushed+n, failed+f
+		if !errors.Is(err, errRestarted) {
+			break
 		}
 	}
 	if pushed+failed > 0 {
 		h.log.InfoContext(ctx, "network profiles pushed", "plugin", id, "pushed", pushed, "failed", failed, "all", force)
+	}
+	return pushed, failed, err
+}
+
+func (h *Host) pushProfiles(ctx context.Context, p Plugin, s *session, force bool) (pushed, failed int, err error) {
+	srcs, err := h.presentSources(ctx, p.ID)
+	if err != nil {
+		return 0, 0, err
+	}
+	prev, err := h.net.Pushes(ctx, network.KindSource)
+	if err != nil {
+		return 0, 0, err
+	}
+	// away is why the plugin can't be given anything now.
+	var away error
+	if _, _, ok := s.state(); !ok && AcceptsProfiles(p.Info) {
+		if _, away = h.meet(ctx, p, s, nil); errors.Is(away, errRestarted) {
+			return 0, 0, away
+		}
+	}
+	if _, info, ok := s.state(); ok {
+		p.Info = info
+	}
+	v := h.newProfileView()
+	for _, src := range srcs {
+		if err := ctx.Err(); err != nil {
+			return pushed, failed, err
+		}
+		g, prof, err := v.of(ctx, src, p.Info)
+		if err != nil {
+			return pushed, failed, err
+		}
+		h.limitFromProfile(p, src, prof)
+		if !AcceptsProfiles(p.Info) {
+			continue
+		}
+		last, seen := prev[src.ID]
+		has, ok := s.taken(src.ID)
+		switch {
+		case !seen && g.hash == network.UnsetHash:
+			continue // never pushed, nothing to push
+		case ok && has == g && !force:
+			continue
+		}
+		if away != nil {
+			if seen && last.Hash == g.hash {
+				continue // it had this one: the next sync gives it again
+			}
+			failed++
+			if err := h.net.RecordPush(ctx, network.KindSource, src.ID, p.ID, g.hash, wrapPush(away)); err != nil {
+				return pushed, failed, err
+			}
+			continue
+		}
+		if err := s.lock(ctx); err != nil {
+			return pushed, failed, err
+		}
+		err = h.pushProfile(ctx, p.ID, s, src, v)
+		s.unlock()
+		switch {
+		case errors.Is(err, errRestarted):
+			return pushed, failed, err
+		case err != nil:
+			failed++
+		default:
+			pushed++
+		}
 	}
 	return pushed, failed, nil
 }
@@ -197,15 +212,11 @@ func (h *Host) Applied(ctx context.Context, sourceID string) (string, string, er
 	if err != nil {
 		return "", "", err
 	}
-	c, err := h.Client(ctx, s.PluginID)
+	res, err := ask(ctx, h, s.PluginID, noSource, callTimeout, func(ctx context.Context, c client.Client) (*sourcev1.GetNetworkProfileResponse, error) {
+		return c.GetNetworkProfile(ctx, s.SourceID)
+	})
 	if err != nil {
-		return "unknown", "", nil //nolint:nilerr // a plugin turned off can't say
-	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	res, err := c.GetNetworkProfile(ctx, s.SourceID)
-	if err != nil {
-		return "unknown", "", nil //nolint:nilerr // optional for plugins
+		return "unknown", "", nil //nolint:nilerr // optional for plugins, and one turned off can't say
 	}
 	switch res.GetOrigin() {
 	case sourcev1.NetworkProfileOrigin_NETWORK_PROFILE_ORIGIN_PUSHED:

@@ -26,8 +26,9 @@ import (
 // run of the plugin; otherwise it is handed over first, and the source isn't
 // used when that fails.
 //
-// A call hands over only the profiles of the sources it can touch, so the
-// first one after a restart doesn't wait for all the others. The next sync
+// A profile edited since counts as not given until the plugin has taken the
+// new version. A call hands over only the profiles of the sources it can
+// touch, so the first one after a restart doesn't wait for all the others. The next sync
 // brings those.
 
 // NotReadyError says why a call didn't reach a plugin that answers: it would
@@ -60,7 +61,7 @@ type session struct {
 	failures map[string]failure
 }
 
-// given is a profile a source's plugin took.
+// given is a profile, as of one version, that a source's plugin took.
 type given struct{ profileID, hash string }
 
 // failure is the last failed setup ("") or push (by source ID). Calls that
@@ -231,18 +232,24 @@ func (h *Host) prepare(ctx context.Context, id string, sc scope) (*session, stri
 			return nil, "", err
 		}
 	}
-	began := time.Now()
+	instance, err := h.bring(ctx, p, s, srcs, time.Now())
+	return s, instance, err
+}
+
+// bring sets the plugin up, hands it the profiles it lacks for srcs and
+// returns the instance that has them.
+func (h *Host) bring(ctx context.Context, p Plugin, s *session, srcs []Source, began time.Time) (string, error) {
 	if instance, _, ok := s.state(); ok {
 		missing, err := h.withoutProfile(ctx, p, s, srcs)
 		if err != nil {
-			return nil, "", err
+			return "", err
 		}
 		if len(missing) == 0 {
-			return s, instance, nil
+			return instance, nil
 		}
 	}
 	if err := s.lock(ctx); err != nil {
-		return nil, "", err
+		return "", err
 	}
 	defer s.unlock()
 	// Others can be waiting for the same: go on when this caller gives up.
@@ -251,10 +258,10 @@ func (h *Host) prepare(ctx context.Context, id string, sc scope) (*session, stri
 	for range 2 {
 		instance, err := h.handOver(bg, p, s, srcs, began)
 		if !errors.Is(err, errRestarted) {
-			return s, instance, err
+			return instance, err
 		}
 	}
-	return nil, "", errRestarting
+	return "", errRestarting
 }
 
 // handOver gives the plugin what it lacks for srcs. Callers hold the turn.
@@ -347,7 +354,8 @@ func (h *Host) presentSources(ctx context.Context, id string) ([]Source, error) 
 }
 
 // withoutProfile lists the sources that have a profile assigned which this run
-// of the plugin wasn't given. Sources without one are never held up.
+// of the plugin wasn't given, or was given an older version of. Sources
+// without one are never held up.
 func (h *Host) withoutProfile(ctx context.Context, p Plugin, s *session, srcs []Source) ([]Source, error) {
 	_, info, _ := s.state()
 	if len(srcs) == 0 || h.net == nil || !AcceptsProfiles(info) {
@@ -360,20 +368,74 @@ func (h *Host) withoutProfile(ctx context.Context, p Plugin, s *session, srcs []
 	var out []Source
 	for _, src := range srcs {
 		want := res.Source(src.ID, p.ID, src.PackageID).ProfileID
-		if g, ok := s.taken(src.ID); want != "" && (!ok || g.profileID != want) {
-			out = append(out, src)
+		if want == "" {
+			continue
 		}
+		if g, ok := s.taken(src.ID); ok && g.profileID == want {
+			// One that can't be built counts as not taken: handing it
+			// over fails, and the source isn't used.
+			if _, hash, err := h.builtProfile(ctx, want, AcceptsSolver(info)); err == nil && g.hash == hash {
+				continue
+			}
+		}
+		out = append(out, src)
 	}
 	return out, nil
 }
 
-// profileView is the profiles in force, read again when they change.
+// builtProfiles keeps the profiles as plugins get them until one changes, so
+// that a call can compare what its source's plugin took without reading the
+// profile again.
+type builtProfiles struct {
+	mu  sync.Mutex
+	gen uint64
+	m   map[builtKey]builtProfile
+}
+
+type builtKey struct {
+	id     string
+	solver bool
+}
+
+type builtProfile struct {
+	profile *sourcev1.NetworkProfile
+	hash    string
+}
+
+// builtProfile returns a profile as plugins get it, and its hash. The
+// profile is shared: don't change it.
+func (h *Host) builtProfile(ctx context.Context, id string, withSolver bool) (*sourcev1.NetworkProfile, string, error) {
+	k := builtKey{id, withSolver}
+	// Read before the profile: one changed while it is built is built again.
+	gen := h.profilesGen.Load()
+	h.built.mu.Lock()
+	if h.built.gen < gen || h.built.m == nil {
+		h.built.gen, h.built.m = gen, map[builtKey]builtProfile{}
+	}
+	b, ok := h.built.m[k]
+	h.built.mu.Unlock()
+	if ok {
+		return b.profile, b.hash, nil
+	}
+	prof, err := h.net.SourceProfile(ctx, id, withSolver)
+	if err != nil {
+		return nil, "", err
+	}
+	b = builtProfile{prof, network.Hash(prof)}
+	h.built.mu.Lock()
+	if h.built.gen == gen {
+		h.built.m[k] = b
+	}
+	h.built.mu.Unlock()
+	return b.profile, b.hash, nil
+}
+
+// profileView is the assignments in force, read again when they change.
 type profileView struct {
-	h     *Host
-	read  bool
-	gen   uint64
-	res   *network.Resolver
-	built map[string]*sourcev1.NetworkProfile
+	h    *Host
+	read bool
+	gen  uint64
+	res  *network.Resolver
 }
 
 func (h *Host) newProfileView() *profileView { return &profileView{h: h} }
@@ -385,21 +447,17 @@ func (v *profileView) of(ctx context.Context, src Source, info *sourcev1.PluginI
 		if err != nil {
 			return given{}, nil, err
 		}
-		v.read, v.gen, v.res, v.built = true, gen, res, map[string]*sourcev1.NetworkProfile{}
+		v.read, v.gen, v.res = true, gen, res
 	}
 	id := v.res.Source(src.ID, src.PluginID, src.PackageID).ProfileID
 	if id == "" {
 		return given{hash: network.UnsetHash}, nil, nil
 	}
-	prof := v.built[id]
-	if prof == nil {
-		var err error
-		if prof, err = v.h.net.SourceProfile(ctx, id, AcceptsSolver(info)); err != nil {
-			return given{}, nil, err
-		}
-		v.built[id] = prof
+	prof, hash, err := v.h.builtProfile(ctx, id, AcceptsSolver(info))
+	if err != nil {
+		return given{}, nil, err
 	}
-	return given{id, network.Hash(prof)}, prof, nil
+	return given{id, hash}, prof, nil
 }
 
 // pushProfile hands the plugin the profile a source has now and records how it

@@ -5,6 +5,7 @@ package plugins
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
@@ -60,20 +61,26 @@ func (h *Host) handleNetworkPush(ctx context.Context, _ *queue.Task) (any, error
 		return nil, err
 	}
 	pushed, failed := 0, 0
+	// One plugin's error doesn't keep the others, or the metadata service,
+	// from theirs; the task still fails and is tried again.
+	var errs []error
 	for _, p := range rows {
 		if !p.Enabled {
 			continue
 		}
 		n, f, err := h.PushProfiles(ctx, p.ID, false)
 		if err != nil {
-			return nil, err
+			errs = append(errs, fmt.Errorf("plugin %s: %w", p.ID, err))
 		}
 		pushed, failed = pushed+n, failed+f
 	}
 	for _, fn := range h.alsoPush {
 		if err := fn(ctx); err != nil {
-			return nil, err
+			errs = append(errs, err)
 		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
 	}
 	return map[string]int{"pushed": pushed, "failed": failed}, nil
 }

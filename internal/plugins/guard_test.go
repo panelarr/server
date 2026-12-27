@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +55,8 @@ type siteWorld struct {
 	pushes  map[string]int
 	direct  []string // calls without a profile
 	reached int
+	// versions is the X-Version header of the profile at each call.
+	versions []string
 }
 
 func (w *siteWorld) restart() {
@@ -97,6 +100,7 @@ func (r *siteRun) site(call, source string) {
 	r.w.mu.Lock()
 	defer r.w.mu.Unlock()
 	r.w.reached++
+	r.w.versions = append(r.w.versions, r.Profile(source).GetHeaders()["X-Version"])
 	if r.Profile(source) == nil {
 		r.w.direct = append(r.w.direct, call+" "+source)
 	}
@@ -187,16 +191,7 @@ func newSiteWorld(t *testing.T, change func(*siteWorld)) (*plugins.Host, *networ
 	if change != nil {
 		change(w)
 	}
-	w.restart()
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		(*w.handler.Load()).ServeHTTP(rw, r)
-	}))
-	srv.Config.Protocols = new(http.Protocols)
-	srv.Config.Protocols.SetHTTP1(true)
-	srv.Config.Protocols.SetUnencryptedHTTP2(true)
-	srv.Start()
-	t.Cleanup(srv.Close)
-	w.URL = srv.URL
+	w.serve()
 	if _, err := h.Register(ctx, plugins.NewPlugin{URL: w.URL, APIKey: key}); err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +202,20 @@ func newSiteWorld(t *testing.T, change func(*siteWorld)) (*plugins.Host, *networ
 		t.Fatal(err)
 	}
 	return h, n, e, w
+}
+
+// serve starts the plugin at an address of its own.
+func (w *siteWorld) serve() {
+	w.restart()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		(*w.handler.Load()).ServeHTTP(rw, r)
+	}))
+	srv.Config.Protocols = new(http.Protocols)
+	srv.Config.Protocols.SetHTTP1(true)
+	srv.Config.Protocols.SetUnencryptedHTTP2(true)
+	srv.Start()
+	w.t.Cleanup(srv.Close)
+	w.URL = srv.URL
 }
 
 func withNetwork(h *plugins.Host, e env) *network.Service {
@@ -497,6 +506,100 @@ func TestPluginThatKeepsRestarting(t *testing.T) {
 	w.handler.Store(&inner)
 	if _, err := h.Popular(ctx, admin(), "fake:1001", 1); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A profile edited while in use reaches the plugin before the source's next
+// call, not only with the push that follows the change.
+func TestEditedProfileIsHandedOverBeforeUse(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h, n, _, w := newSiteWorld(t, nil)
+	assign(t, n, network.KindPlugin, "fake")
+	if _, err := h.Sync(ctx, "fake"); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(version string) {
+		t.Helper()
+		// The push this queues doesn't run: the test's queue isn't started.
+		if _, err := n.ReplaceProfile(ctx, "vpn", network.Profile{
+			ID: "vpn", Name: "VPN", ProxyID: "nl", Headers: map[string]string{"X-Version": version},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calledWith := func() []string {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		v := w.versions
+		w.versions = nil
+		return v
+	}
+	calledWith()
+	w.seen()
+	edit("2")
+	for range 2 {
+		if err := popular(h, "fake:1001"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := calledWith(); !slices.Equal(v, []string{"2", "2"}) {
+		t.Fatalf("called with versions %q", v)
+	}
+	if _, _, pushes := w.seen(); pushes["1001"] != 1 || pushes["2001"] != 0 {
+		t.Fatalf("pushes %v", pushes)
+	}
+
+	// Not taking the new version is not having the profile.
+	w.setRefuse("1001")
+	edit("3")
+	wantNoProfile(t, popular(h, "fake:1001"))
+	if reached, _, _ := w.seen(); reached != 0 {
+		t.Fatal("the site was reached with the old version")
+	}
+	w.setRefuse()
+	calledWith()
+	if err := popular(h, "fake:1001"); err != nil {
+		t.Fatal(err)
+	}
+	if v := calledWith(); !slices.Equal(v, []string{"3"}) {
+		t.Fatalf("called with versions %q", v)
+	}
+}
+
+func TestPushTaskGoesOnAfterAPluginError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h, n, e, w := newSiteWorld(t, nil)
+	other := &siteWorld{t: t, fake: plugintest.New, pushes: map[string]int{}}
+	other.serve()
+	if _, err := h.Register(ctx, plugins.NewPlugin{ID: "zeta", URL: other.URL, APIKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	var also atomic.Int64
+	h.SetNetwork(n, queue.New(e.st, nil, nil, nil, nil), func(context.Context) error {
+		also.Add(1)
+		return nil
+	})
+	// The first plugin looks restarted at every push.
+	inner := *w.handler.Load()
+	var flapping http.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/SetNetworkProfile") {
+			r.Header.Set(plugin.ExpectInstanceHeader, "gone")
+		}
+		inner.ServeHTTP(rw, r)
+	})
+	w.handler.Store(&flapping)
+	assign(t, n, network.KindGlobal, "")
+	other.seen()
+	if err := h.RunNetworkPush(ctx); err == nil || !strings.Contains(err.Error(), "plugin fake") {
+		t.Fatalf("got %v", err)
+	}
+	if _, _, pushes := other.seen(); pushes["1001"] != 1 || pushes["2001"] != 1 {
+		t.Fatalf("the second plugin got %v", pushes)
+	}
+	if also.Load() != 1 {
+		t.Fatal("the metadata service got nothing")
 	}
 }
 

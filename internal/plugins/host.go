@@ -109,6 +109,7 @@ type Host struct {
 	net         *network.Service
 	alsoPush    []func(context.Context) error
 	profilesGen atomic.Uint64
+	built       builtProfiles
 	// Page image retries (retry.go).
 	imu          sync.RWMutex
 	imageRetries []time.Duration

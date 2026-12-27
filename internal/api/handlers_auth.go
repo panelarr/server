@@ -4,9 +4,6 @@ package api
 
 import (
 	"context"
-	"errors"
-	"math"
-	"strconv"
 	"time"
 
 	"github.com/panelarr/server/internal/api/apigen"
@@ -17,13 +14,8 @@ import (
 // Login signs a user in with a password.
 func (s *Server) Login(ctx context.Context, req apigen.LoginRequestObject) (apigen.LoginResponseObject, error) {
 	u, sess, err := s.deps.Auth.Login(ctx, req.Body.Username, req.Body.Password, s.clientInfo(ctx))
-	var rl *auth.RateLimitedError
-	if errors.As(err, &rl) {
-		if w := responseWriter(ctx); w != nil {
-			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(rl.RetryAfter.Seconds()))))
-		}
-	}
 	if err != nil {
+		setRetryAfter(ctx, err)
 		return nil, domainError(err)
 	}
 	s.setSessionCookies(ctx, sess)

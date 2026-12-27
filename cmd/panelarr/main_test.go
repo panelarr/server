@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,60 @@ func TestServeEndToEnd(t *testing.T) {
 	out.Reset()
 	if err := run(context.Background(), []string{"migrate", "down"}, &out, io.Discard, e); err != nil || !strings.Contains(out.String(), "rolled back") {
 		t.Fatalf("down: %v %s", err, out.String())
+	}
+}
+
+// startOnce runs the server until it listens, stops it and returns its log.
+func startOnce(t *testing.T, vars map[string]string) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan []string, 1)
+	done := make(chan error, 1)
+	var logs bytes.Buffer
+	go func() { done <- serve(ctx, []string{"--listen", "127.0.0.1:0"}, &logs, io.Discard, env(vars), ready) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("serve stopped: %v\n%s", err, logs.String())
+	case <-time.After(60 * time.Second):
+		t.Fatal("serve did not start")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	return logs.String()
+}
+
+func TestServeLogsSetupCode(t *testing.T) {
+	dir := t.TempDir()
+	vars := map[string]string{
+		config.EnvDatabaseURL: storetest.URL(t),
+		config.EnvConfigDir:   dir + "/config",
+		config.EnvDataDir:     dir + "/data",
+		// The code shows at every log level.
+		config.EnvLogLevel: "error",
+	}
+	line := regexp.MustCompile(`first-run setup code: ([A-Z0-9]{4}(-[A-Z0-9]{4}){3}) \(open Panelarr in your browser`)
+	first := line.FindAllStringSubmatch(startOnce(t, vars), -1)
+	second := line.FindAllStringSubmatch(startOnce(t, vars), -1)
+	if len(first) != 1 || len(second) != 1 || first[0][1] == second[0][1] {
+		t.Fatalf("one new code per start: %v %v", first, second)
+	}
+
+	vars[config.EnvSetupCode] = "Chosen-Code-1234"
+	vars[config.EnvBaseURL] = "https://panelarr.example.com"
+	logs := startOnce(t, vars)
+	if !strings.Contains(logs, "first-run setup code is set by PANELARR_SETUP_CODE (open https://panelarr.example.com in your browser") ||
+		strings.Contains(strings.ToLower(logs), "chosen") {
+		t.Fatalf("chosen code:\n%s", logs)
+	}
+
+	vars[config.EnvSetupCode] = "short"
+	err := run(context.Background(), []string{"serve", "--listen", "127.0.0.1:0"}, io.Discard, io.Discard, env(vars))
+	if err == nil || !strings.Contains(err.Error(), config.EnvSetupCode) {
+		t.Fatalf("short code: %v", err)
 	}
 }
 

@@ -21,6 +21,14 @@ Every operation in the spec declares who may call it (`x-panelarr-access`: `publ
 
 Until the first account exists, every endpoint except `GET /system/info`, `GET /setup` and `POST /setup/admin` answers `409 setup_required`. `GET /system/info` tells clients whether setup is needed (`setup_required`).
 
+Creating that account takes a **setup code**, so that only someone who can read the server's log or configuration can set up a new install. `GET /setup` says so (`setup_code_required`), and `POST /setup/admin` takes it as `setup_code`; see [first-run setup](configuration.md#first-run-setup) for where to find it. Without it, or with a wrong one, the answer is `403 setup_code_invalid`; after 10 wrong codes from one client address within a minute it is `429 rate_limited` with a `Retry-After` header. Letter case, spaces and dashes don't matter.
+
+```sh
+curl -X POST https://panelarr.example.com/api/v1/setup/admin \
+  -H 'Content-Type: application/json' \
+  -d '{"setup_code":"<code>","username":"admin","password":"choose a good one"}'
+```
+
 ## The catalogue
 
 `/catalog/search`, `/catalog/browse` and `/catalog/entries/{id}` show the metadata service's catalogue, limited to the caller's content-rating ceiling (entries above it answer `404` like missing ones). Covers come from `/catalog/entries/{id}/cover`, served by Panelarr, never from the metadata sites. Text comes in the `lang` parameter's language, else the `Accept-Language` header's.
@@ -79,7 +87,9 @@ or turns `automatic` on, and **a join can't be undone**: back up the database be
 
 ## Changes within v1
 
-Endpoints and fields are only added within v1, with one deliberate exception:
+Endpoints and fields are only added within v1, with two deliberate exceptions:
+
+- **Setup code.** `POST /setup/admin` needs the [setup code](#first-run) while no account exists. Scripts that create the first admin have to send it (or set it with `PANELARR_SETUP_CODE`); installs that have an account notice nothing.
 
 - **Admin-only sources.** `GET /sources` and the source browsing endpoints (`/sources/{source_id}/popular`, `/latest`, `/search`, `/filters`, `/series`, `/chapters`) used to be open to every user and now answer `403 forbidden` to non-admins. Sources are managed and browsed by admins only; users reach them through their works (see [Sources](#sources)).
 

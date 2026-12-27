@@ -59,7 +59,7 @@ func TestFirstAdminRace(t *testing.T) {
 		wg.Go(func() {
 			c := h.client()
 			codes[i] = c.do(http.MethodPost, "/api/v1/setup/admin",
-				map[string]string{"username": "admin" + strconv.Itoa(i), "password": adminPassword}).status
+				map[string]string{"username": "admin" + strconv.Itoa(i), "password": adminPassword, "setup_code": setupCode}).status
 		})
 	}
 	wg.Wait()

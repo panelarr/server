@@ -1170,7 +1170,7 @@ UNION
 SELECT o.meta_entry_id FROM work_joins j
 JOIN works o ON o.id IN (j.kept_work_id, j.joined_work_id)
 JOIN library_entries l ON l.work_id IN (j.kept_work_id, j.joined_work_id) AND l.work_id <> o.id
-WHERE j.state <> 'joined' AND l.user_id = $1 AND o.meta_entry_id = ANY($2::text[])
+WHERE j.state IN ('found', 'asked') AND l.user_id = $1 AND o.meta_entry_id = ANY($2::text[])
 `
 
 type LibraryEntriesOfParams struct {
@@ -1180,7 +1180,7 @@ type LibraryEntriesOfParams struct {
 
 // Which of some catalogue entries have a work in the user's library. A work
 // that waits to be joined with an entry's work counts too: its own entry was
-// merged into that one.
+// merged into that one. Works an admin keeps apart don't wait.
 func (q *Queries) LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, libraryEntriesOf, arg.UserID, arg.EntryIds)
 	if err != nil {
@@ -1204,7 +1204,7 @@ func (q *Queries) LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfPara
 const libraryWorkWaitingToJoin = `-- name: LibraryWorkWaitingToJoin :one
 SELECT l.work_id FROM work_joins j
 JOIN library_entries l ON l.work_id IN (j.kept_work_id, j.joined_work_id) AND l.work_id <> $1::uuid
-WHERE j.state <> 'joined' AND $1::uuid IN (j.kept_work_id, j.joined_work_id) AND l.user_id = $2
+WHERE j.state IN ('found', 'asked') AND $1::uuid IN (j.kept_work_id, j.joined_work_id) AND l.user_id = $2
 ORDER BY l.added_at, l.work_id LIMIT 1
 `
 

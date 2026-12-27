@@ -16,6 +16,8 @@ import (
 
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
+	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
+	"github.com/panelarr/source-api/sdk/plugintest"
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/meta/metatest"
@@ -549,6 +551,64 @@ func TestContentLimitImportIntoAWorkWaitingToJoin(t *testing.T) {
 	check("applied")
 	if l := call[apigen.LibraryPage](user, http.MethodGet, "/api/v1/library", nil, 200); len(l.Entries) != 1 {
 		t.Errorf("library %+v", l.Entries)
+	}
+}
+
+// Works an admin keeps apart don't wait to be joined, though their entries
+// were merged: what was read of one isn't marked in the other.
+func TestContentLimitImportKeptApart(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixtureOn(t, newHarness(t, withMCP()))
+	admin := f.admin
+	user, _ := f.h.createUser(admin, "grown", map[string]any{"content_rating_ceiling": "pornographic", "may_add": true})
+	for _, id := range []string{"e1", "e2"} {
+		f.meta.SetRating(id, metadatav1.ContentRating_CONTENT_RATING_EROTIC)
+	}
+	// The source's "Salt and Iron" is e2, so that work has chapters to mark.
+	f.plugin.Sources[0].Series[1].Series.Authors = []string{"Somebody Else"}
+	call[apigen.LibraryEntry](admin, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+	own := call[apigen.LibraryEntry](user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e2"}, 201)
+	work := "/api/v1/works/" + own.Work.Id.String()
+	waitChapters(t, user, own.Work.Id.String(), func(cs []apigen.UnifiedChapter) bool { return len(cs) > 0 })
+	waitWorkMatched(t, user, own.Work.Id.String())
+	f.meta.AddPair(1, "e1", "e2", 0.95)
+	f.meta.Merge("e2", "e1")
+	call[apigen.ConfirmedDuplicate](admin, http.MethodPost, "/api/v1/system/meta/duplicates/1/confirm", nil, 200)
+	pairs := call[apigen.WorkJoinList](admin, http.MethodGet, "/api/v1/system/joins", nil, 200)
+	if len(pairs.Joins) != 1 {
+		t.Fatalf("pairs %+v", pairs.Joins)
+	}
+	call[struct{}](admin, http.MethodPut, "/api/v1/system/joins/"+pairs.Joins[0].Id.String()+"/apart", nil, 204)
+	call[apigen.CatalogSettings](admin, http.MethodPut, "/api/v1/system/catalog/settings", map[string]any{"hide_unrated": false, "max_content_rating": "suggestive"}, 200)
+
+	s := f.h.mcpConnect(t, mcpVersions[0], bearer(user.newAPIKey("read", "write")))
+	calls := 0
+	imp := mcpTool[mcpImport](t, s, &calls, "import_start", obj{"name": "Mine"})
+	mcpTool[mcpAdded](t, s, &calls, "import_add_items", obj{"import_id": imp.ID, "items": []obj{
+		{"ref": "other", "title": "The Lantern Keeper", "authors": []string{"A. Author"}, "read_through": 3},
+		{"ref": "own", "title": "Salt and Iron", "authors": []string{"Somebody Else"}, "entry_id": "e2"},
+	}})
+	mcpTool[mcpImport](t, s, &calls, "import_preview", obj{"import_id": imp.ID})
+	mcpWait(t, s, &calls, imp.ID, "previewing")
+	now := limitStatus(t, s, &calls, imp.ID)
+	mcpTool[mcpImport](t, s, &calls, "import_apply", obj{"import_id": imp.ID, "counts": now.Counts, "revision": now.Revision})
+	mcpWait(t, s, &calls, imp.ID, "applying")
+
+	items := call[apigen.ImportItemPage](user, http.MethodGet, "/api/v1/me/imports/"+imp.ID+"/items", nil, 200).Items
+	if it := items[0]; it.Outcome != apigen.ImportOutcomeNotAllowed || it.WorkId != nil {
+		t.Errorf("other: %s %v %q", it.Outcome, it.WorkId, deref(it.Message))
+	}
+	if p := call[apigen.WorkProgress](user, http.MethodGet, work+"/progress", nil, 200); len(p.Chapters) != 0 {
+		t.Errorf("marked read in the other work: %+v", p.Chapters)
+	}
+	// Adding from a source doesn't offer the other work either: a second
+	// series of it, attached to nothing.
+	f.plugin.Sources[0].Series = append(f.plugin.Sources[0].Series, &plugintest.Series{Series: &sourcev1.Series{
+		Key: "/series/7", Title: "The Lantern Keeper", Authors: []string{"A. Author"},
+	}})
+	res := call[apigen.AddFromSourceResult](user, http.MethodPost, "/api/v1/library/from-source", map[string]string{"source_id": "fake:1001", "key": "/series/7"}, 200)
+	if res.Entry != nil || slices.ContainsFunc(res.Candidates, func(c apigen.EntryCandidate) bool { return c.Entry.Id == "e1" }) {
+		t.Errorf("from source %+v", res)
 	}
 }
 

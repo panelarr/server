@@ -346,7 +346,7 @@ type Querier interface {
 	LibraryChapters(ctx context.Context, workIds []uuid.UUID) ([]LibraryChaptersRow, error)
 	// Which of some catalogue entries have a work in the user's library. A work
 	// that waits to be joined with an entry's work counts too: its own entry was
-	// merged into that one.
+	// merged into that one. Works an admin keeps apart don't wait.
 	LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfParams) ([]string, error)
 	LibraryProgress(ctx context.Context, arg LibraryProgressParams) ([]Progress, error)
 	LibraryUserIDs(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error)

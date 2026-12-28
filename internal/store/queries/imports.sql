@@ -153,9 +153,11 @@ WHERE id = @id AND user_id = @user_id AND state IN ('previewing', 'applying')
 RETURNING *;
 
 -- name: ImportItemsToApply :many
--- The next series apply hasn't gone through yet, in file order.
+-- The next series apply hasn't gone through yet, in file order: those in
+-- late, or those not in it.
 SELECT * FROM import_items
 WHERE import_id = @import_id AND applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing') AND idx > @after
+    AND (idx = ANY(@late::int[])) = @is_late::boolean
 ORDER BY idx LIMIT @lim;
 
 -- name: ImportApplyProgress :one

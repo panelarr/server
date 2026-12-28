@@ -216,9 +216,11 @@ source's other series are matched by the backup's title, and those left open say
 an apply they are imported without being attached, and say so. What was counted is kept with the import, so a
 restart goes on from there; the next run starts anew.
 
+Series that were asked for in vain, by the preview or an apply, come last in the next run, so ones that always hang
+don't keep the source's other series from being asked: an apply takes them after the others.
+
 **Match again** (`POST …/rematch` with `needs_choice`) asks about the series a preview left open because of their
-source, and only those of a backup's. Series that were asked for in vain come last, so ones that always hang don't
-keep the others from being asked. It can't revisit a series an apply imported without attaching it: that one is
+source, and only those of a backup's. It can't revisit a series an apply imported without attaching it: that one is
 attached by hand on its work, if matching the work doesn't find it.
 
 Choosing an entry on an import that was applied already has somebody waiting: it answers `429 source_busy` after a few
@@ -283,7 +285,8 @@ entry. So an import has a `revision`, a short hash over each series' outcome, ch
 the apply. A choice locks the import's row while it is written, so it is made before that comparison or refused.
 
 `POST /me/imports/{id}/apply` moves an import to `applying` and queues the task `import.apply`. The task goes through
-each series that is `ready`, `in_library` or `source_missing` and hasn't been applied or skipped, in file order. A
+each series that is `ready`, `in_library` or `source_missing` and hasn't been applied or skipped, in file order, those
+[their source didn't answer for](#a-source-that-doesnt-answer) before after the others. A
 restart therefore resumes after the last series applied, and a cancel (`POST …/cancel`) stops between two series.
 What was applied stays, and the rest keeps its preview outcome.
 

@@ -696,18 +696,28 @@ func (q *Queries) ImportHasPendingItems(ctx context.Context, importID uuid.UUID)
 const importItemsToApply = `-- name: ImportItemsToApply :many
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list, added, read_numbers, read_marked FROM import_items
 WHERE import_id = $1 AND applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing') AND idx > $2
-ORDER BY idx LIMIT $3
+    AND (idx = ANY($3::int[])) = $4::boolean
+ORDER BY idx LIMIT $5
 `
 
 type ImportItemsToApplyParams struct {
 	ImportID uuid.UUID
 	After    int32
+	Late     []int32
+	IsLate   bool
 	Lim      int32
 }
 
-// The next series apply hasn't gone through yet, in file order.
+// The next series apply hasn't gone through yet, in file order: those in
+// late, or those not in it.
 func (q *Queries) ImportItemsToApply(ctx context.Context, arg ImportItemsToApplyParams) ([]ImportItem, error) {
-	rows, err := q.db.Query(ctx, importItemsToApply, arg.ImportID, arg.After, arg.Lim)
+	rows, err := q.db.Query(ctx, importItemsToApply,
+		arg.ImportID,
+		arg.After,
+		arg.Late,
+		arg.IsLate,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}

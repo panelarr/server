@@ -261,3 +261,28 @@ func TestManyChoicesOtherSourceGoesOn(t *testing.T) {
 		}
 	})
 }
+
+// Series the preview noted as hanging are applied last, so they don't keep
+// the source's other series from being attached.
+func TestApplyAsksForHangingSeriesLast(t *testing.T) {
+	t.Parallel()
+	f, r := readImportFixture(t, oneSlot(), func(d *Deps) { d.Library.SetQueuedCallTimeout(2 * time.Second) })
+	pauseMatching(t, f.h)
+	b := backupOf(seriesOn(1001, "/bad/", 3), []backuptest.Series{
+		{SourceID: 1001, URL: "/series/1", Title: "The Lantern Keeper", Author: "A. Author"},
+	})
+	for i := range 3 {
+		b.Series[i].Title, b.Series[i].Author = "The Lantern Keeper", "A. Author"
+	}
+	r.bad = "/bad/"
+	r.answer(0, true, nil)
+	imp := waitImport(t, f.user, f.user.uploadImport(b.File(), 202).Id)
+	path := "/api/v1/me/imports/" + imp.Id.String()
+	call[apigen.Import](f.user, http.MethodPost, path+"/apply", nil, 202)
+	eventually(t, func() bool {
+		return call[apigen.Import](f.user, http.MethodGet, path, nil, 200).State == apigen.ImportStateDone
+	})
+	if it := importItems(t, f.user, imp.Id, "")[3]; deref(it.SourceId) != "fake:1001" {
+		t.Errorf("the series that answers: %+v %q", it.SourceId, deref(it.Message))
+	}
+}

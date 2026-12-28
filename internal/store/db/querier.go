@@ -306,7 +306,8 @@ type Querier interface {
 	ImportBookmarks(ctx context.Context, arg ImportBookmarksParams) (int64, error)
 	// Whether a preview still has items to match.
 	ImportHasPendingItems(ctx context.Context, importID uuid.UUID) (bool, error)
-	// The next series apply hasn't gone through yet, in file order.
+	// The next series apply hasn't gone through yet, in file order: those in
+	// late, or those not in it.
 	ImportItemsToApply(ctx context.Context, arg ImportItemsToApplyParams) ([]ImportItem, error)
 	// The categories of a list's items with how many items each has.
 	ImportListCategories(ctx context.Context, importID uuid.UUID) ([]ImportListCategoriesRow, error)

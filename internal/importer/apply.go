@@ -220,35 +220,41 @@ func (s *Service) apply(ctx context.Context, t *queue.Task, imp db.Import) error
 	report(true)
 	m := s.newMatcher(v)
 	m.read = s.patient(imp.ID, internalOf(imp).Streaks, m.read)
-	after := int32(-1)
-	for {
-		// Stop when the import was cancelled or deleted meanwhile.
-		cur, err := s.st.GetImportByID(ctx, imp.ID)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.State != StateApplying) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		rows, err := s.st.ImportItemsToApply(ctx, db.ImportItemsToApplyParams{ImportID: imp.ID, After: after, Lim: 20})
-		if err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			break
-		}
-		for _, it := range rows {
-			if err := ctx.Err(); err != nil {
-				return err // cancelled, or the server stops
+	// Series a source didn't answer for before come last, as in the preview:
+	// apply stops asking a source after a few that hang, and those would
+	// otherwise take the others with them.
+	late := append([]int32{}, internalOf(imp).Unanswered...)
+	for _, isLate := range []bool{false, true} {
+		after := int32(-1)
+		for {
+			// Stop when the import was cancelled or deleted meanwhile.
+			cur, err := s.st.GetImportByID(ctx, imp.ID)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.State != StateApplying) {
+				return nil
 			}
-			after = it.Idx
-			if err := s.applyItem(ctx, m, imp, it); err != nil {
+			if err != nil {
 				return err
 			}
-			done++
-			report(false)
-			if s.afterApplyItem != nil {
-				s.afterApplyItem(it.Idx)
+			rows, err := s.st.ImportItemsToApply(ctx, db.ImportItemsToApplyParams{ImportID: imp.ID, After: after, Late: late, IsLate: isLate, Lim: 20})
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, it := range rows {
+				if err := ctx.Err(); err != nil {
+					return err // cancelled, or the server stops
+				}
+				after = it.Idx
+				if err := s.applyItem(ctx, m, imp, it); err != nil {
+					return err
+				}
+				done++
+				report(false)
+				if s.afterApplyItem != nil {
+					s.afterApplyItem(it.Idx)
+				}
 			}
 		}
 	}
@@ -411,6 +417,9 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		read := func(ctx context.Context, pv plugins.Viewer, ref library.SourceRef) (*sourcev1.Series, error) {
 			se, err := m.read(ctx, pv, ref)
 			givenUp = errors.Is(err, errGivenUp)
+			if err != nil && !givenUp && !noSuchSeries(err) && ctx.Err() == nil {
+				s.noteUnanswered(ctx, it.ImportID, it.Idx)
+			}
 			return se, err
 		}
 		state, err := s.lib.AttachImported(ctx, m.v, p.workID.UUID, si.usable.ID, it.SeriesKey, read)

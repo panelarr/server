@@ -78,6 +78,10 @@ func importError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusConflict, "too_many_imports", "you keep "+strconv.Itoa(importer.MaxImports)+" imports already: delete one first")
 	case errors.Is(err, importer.ErrState):
 		return NewProblem(http.StatusConflict, "import_state", "only an import whose preview finished can be applied: in preview, or cancelled or failed after it")
+	case errors.Is(err, importer.ErrAttachState):
+		return NewProblem(http.StatusConflict, "import_state", "only an applied import can ask its sources again: apply it first, to the end")
+	case errors.Is(err, importer.ErrNothingToAttach):
+		return NewProblem(http.StatusConflict, "import_nothing_to_attach", "no series of this import is without its source for want of an answer")
 	case errors.Is(err, importer.ErrChanged):
 		return NewProblem(http.StatusConflict, "import_changed", "the import changed since you looked at it: read it again before applying")
 	case errors.Is(err, importer.ErrNotRunning):
@@ -132,6 +136,11 @@ func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, er
 		return apigen.Import{}, err
 	}
 	out.Waiting = toImportWaiting(waiting)
+	without, err := s.deps.Importer.WithoutSource(ctx, imp.ID)
+	if err != nil {
+		return apigen.Import{}, err
+	}
+	out.WithoutSource = &without
 	counts, err := s.deps.Importer.Counts(ctx, imp.ID)
 	if err != nil {
 		return apigen.Import{}, err
@@ -235,6 +244,20 @@ func (s *Server) ApplyMyImport(ctx context.Context, req apigen.ApplyMyImportRequ
 		return nil, err
 	}
 	return apigen.ApplyMyImport202JSONResponse(out), nil
+}
+
+// AttachMyImport asks again for the series of an applied import that were
+// imported without their source.
+func (s *Server) AttachMyImport(ctx context.Context, req apigen.AttachMyImportRequestObject) (apigen.AttachMyImportResponseObject, error) {
+	imp, err := s.deps.Importer.Attach(ctx, callerID(ctx), req.Id)
+	if err != nil {
+		return nil, importError(ctx, err)
+	}
+	out, err := s.toImport(ctx, imp)
+	if err != nil {
+		return nil, err
+	}
+	return apigen.AttachMyImport202JSONResponse(out), nil
 }
 
 // CancelMyImport stops one of the caller's imports while it runs.
@@ -601,6 +624,9 @@ func toImportItem(it db.ListImportItemsRow, inLibrary map[string]bool) (apigen.I
 	if it.Result != "" {
 		item.Result = ptr(apigen.ImportResult(it.Result))
 		item.Added = &it.Added
+	}
+	if it.Attach != "" && it.WorkID.Valid {
+		item.WithoutSource = ptr(true)
 	}
 	if it.HighestChapter >= 0 {
 		item.HighestChapter = &it.HighestChapter

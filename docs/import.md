@@ -213,13 +213,15 @@ is an answer):
 So a silent source costs a run at most about 15 minutes, however many series it has (6 when its plugin gives up
 after two), and a hiccup shorter than a minute and a half never ends it. The other sources go on. In a preview the
 source's other series are matched by the backup's title, and those left open say that the source wasn't asked. In
-an apply they are imported without being attached, and say so. What was counted is kept with the import, so a
+an apply they are imported without being attached, and say so ([they can be asked for again](#applying-importapply)). What was counted is kept with the import, so a
 restart goes on from there; the next run starts anew.
 
+Series that were asked for in vain, by the preview or an apply, come last in the next run, so ones that always hang
+don't keep the source's other series from being asked: an apply takes them after the others.
+
 **Match again** (`POST …/rematch` with `needs_choice`) asks about the series a preview left open because of their
-source, and only those of a backup's. Series that were asked for in vain come last, so ones that always hang don't
-keep the others from being asked. It can't revisit a series an apply imported without attaching it: that one is
-attached by hand on its work, if matching the work doesn't find it.
+source, and only those of a backup's. It doesn't revisit a series an apply imported without attaching it:
+[attaching again](#applying-importapply) does.
 
 Choosing an entry on an import that was applied already has somebody waiting: it answers `429 source_busy` after a few
 seconds, or `502 source_failed` when the source doesn't answer, and changes nothing. Many choices in one call don't
@@ -283,7 +285,8 @@ entry. So an import has a `revision`, a short hash over each series' outcome, ch
 the apply. A choice locks the import's row while it is written, so it is made before that comparison or refused.
 
 `POST /me/imports/{id}/apply` moves an import to `applying` and queues the task `import.apply`. The task goes through
-each series that is `ready`, `in_library` or `source_missing` and hasn't been applied or skipped, in file order. A
+each series that is `ready`, `in_library` or `source_missing` and hasn't been applied or skipped, in file order, those
+[their source didn't answer for](#a-source-that-doesnt-answer) before after the others. A
 restart therefore resumes after the last series applied, and a cancel (`POST …/cancel`) stops between two series.
 What was applied stays, and the rest keeps its preview outcome.
 
@@ -317,6 +320,21 @@ The last row follows the manual paths: attaching a series by hand (`POST /works/
 `may_manage_matches`, and adding a work with a source (`POST /library`) needs `may_add`. An import never lets a user
 change a shared work in a way neither would allow. Their own reading is still imported, and the series' message says
 the series isn't attached.
+
+**Asking a source again.** A series whose source didn't answer is imported without being attached, and applying
+doesn't come back to it. The import counts these series (`without_source`) and each of their items says so.
+`POST /me/imports/{id}/attach` does, on an applied import: it runs as `applying` over those
+series only, asks each source again (those asked in vain last), and attaches by the rules above. It adds no work and
+places no chapter twice. What it adds is the reading only the source's own chapters can take: chapters without a
+number, and waiting chapters that were given up on meanwhile. For a series applied before attaching again existed,
+those given up on were only counted: it takes back the numbered ones the work has no chapter for. The others are left
+as they are, since they may have been placed and marked unread since. It needs `may_add` or `may_manage_matches`. A series
+whose work is gone, or out of the user's library, is dropped from what can be asked again; one whose source still
+doesn't answer, or isn't usable now, stays. A source that stopped listing itself (its language was turned off, say)
+answers for a series as for one it doesn't have, so before believing that, the source's list is refreshed.
+
+Attaching a series by hand on its work (`POST /works/{id}/series`) is the other way, and needs
+`may_manage_matches`: an account that may only add works can ask the source again, but can't attach by hand.
 
 **Placing chapters.** Each chapter with something to import goes on one of the work's chapters:
 
@@ -385,7 +403,13 @@ chapter the user marks unread later stays unread.
 - Before apply, the series then waits for apply with the others.
 - After apply (`done`, `failed` or `cancelled`), it is applied at once, chapters and all, without uploading the
   backup again.
+- A choice that fails, or is refused, leaves the series as it was: not found, waiting for a choice or skipped. It can
+  be made again.
 - An applied series can't be resolved again: what it imported is the user's own to change.
+- A series that goes to a work without a [metadata entry](matching.md#works-without-a-metadata-entry) takes an entry in place of it in one step,
+  while it isn't applied or skipped. Skipping it first would lose that work: no choice can name it. A refused choice
+  (a busy or silent source, an entry the user may not add, an import that runs) leaves the series and its work as
+  they were, also when the import was applied already and applying the choice is what failed.
 
 ## Importing a list
 

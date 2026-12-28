@@ -143,6 +143,7 @@ type ImportItem struct {
 	Added           bool
 	ReadNumbers     []float64
 	ReadMarked      bool
+	Attach          string
 }
 
 type Invite struct {

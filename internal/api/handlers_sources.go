@@ -149,20 +149,35 @@ func page(p *int) uint32 {
 	return uint32(*p) //nolint:gosec // bounded by the spec
 }
 
+// browse makes one of an admin's requests to a source, in the source's limit.
+func browse[T any](ctx context.Context, s *Server, sourceID, need string, f func(context.Context, plugins.Viewer) (T, error)) (T, error) {
+	v := s.browseViewer(ctx)
+	var out T
+	err := s.deps.Library.CallSource(ctx, callerID(ctx), v, sourceID, need, func(ctx context.Context) (err error) {
+		out, err = f(ctx, v)
+		return err
+	})
+	return out, err
+}
+
 // SourcePopular lists a source's popular series.
 func (s *Server) SourcePopular(ctx context.Context, req apigen.SourcePopularRequestObject) (apigen.SourcePopularResponseObject, error) {
-	p, err := s.deps.Plugins.Popular(ctx, s.browseViewer(ctx), req.SourceId, page(req.Params.Page))
+	p, err := browse(ctx, s, req.SourceId, "", func(ctx context.Context, v plugins.Viewer) (plugins.Page, error) {
+		return s.deps.Plugins.Popular(ctx, v, req.SourceId, page(req.Params.Page))
+	})
 	if err != nil {
-		return nil, pluginError(ctx, err)
+		return nil, searchError(ctx, err)
 	}
 	return apigen.SourcePopular200JSONResponse(s.toPage(req.SourceId, p)), nil
 }
 
 // SourceLatest lists a source's latest updates.
 func (s *Server) SourceLatest(ctx context.Context, req apigen.SourceLatestRequestObject) (apigen.SourceLatestResponseObject, error) {
-	p, err := s.deps.Plugins.Latest(ctx, s.browseViewer(ctx), req.SourceId, page(req.Params.Page))
+	p, err := browse(ctx, s, req.SourceId, "latest", func(ctx context.Context, v plugins.Viewer) (plugins.Page, error) {
+		return s.deps.Plugins.Latest(ctx, v, req.SourceId, page(req.Params.Page))
+	})
 	if err != nil {
-		return nil, pluginError(ctx, err)
+		return nil, searchError(ctx, err)
 	}
 	return apigen.SourceLatest200JSONResponse(s.toPage(req.SourceId, p)), nil
 }
@@ -173,11 +188,21 @@ func (s *Server) SourceSearch(ctx context.Context, req apigen.SourceSearchReques
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.deps.Plugins.Search(ctx, s.browseViewer(ctx), req.SourceId, query, page(req.Body.Page), filters)
+	p, err := browse(ctx, s, req.SourceId, searchNeeds(query), func(ctx context.Context, v plugins.Viewer) (plugins.Page, error) {
+		return s.deps.Plugins.Search(ctx, v, req.SourceId, query, page(req.Body.Page), filters)
+	})
 	if err != nil {
-		return nil, pluginError(ctx, err)
+		return nil, searchError(ctx, err)
 	}
 	return apigen.SourceSearch200JSONResponse(s.toPage(req.SourceId, p)), nil
+}
+
+// searchNeeds is the capability a search takes (see plugins.Host.Search).
+func searchNeeds(query string) string {
+	if query == "" {
+		return "filters"
+	}
+	return "search"
 }
 
 // searchRequest reads a source search's query and filters.
@@ -204,9 +229,11 @@ func searchRequest(b *apigen.SourceSearchRequest) (string, []*sourcev1.FilterVal
 
 // SourceFilters returns a source's filters in the contract's JSON form.
 func (s *Server) SourceFilters(ctx context.Context, req apigen.SourceFiltersRequestObject) (apigen.SourceFiltersResponseObject, error) {
-	res, err := s.deps.Plugins.Filters(ctx, s.browseViewer(ctx), req.SourceId)
+	res, err := browse(ctx, s, req.SourceId, "filters", func(ctx context.Context, v plugins.Viewer) (*sourcev1.GetFiltersResponse, error) {
+		return s.deps.Plugins.Filters(ctx, v, req.SourceId)
+	})
 	if err != nil {
-		return nil, pluginError(ctx, err)
+		return nil, searchError(ctx, err)
 	}
 	raw, err := protojson.Marshal(res)
 	if err != nil {
@@ -224,18 +251,22 @@ func (s *Server) SourceFilters(ctx context.Context, req apigen.SourceFiltersRequ
 
 // SourceSeries returns a series' details.
 func (s *Server) SourceSeries(ctx context.Context, req apigen.SourceSeriesRequestObject) (apigen.SourceSeriesResponseObject, error) {
-	se, err := s.deps.Plugins.Series(ctx, s.browseViewer(ctx), req.SourceId, req.Params.Key)
+	se, err := browse(ctx, s, req.SourceId, "", func(ctx context.Context, v plugins.Viewer) (*sourcev1.Series, error) {
+		return s.deps.Plugins.Series(ctx, v, req.SourceId, req.Params.Key)
+	})
 	if err != nil {
-		return nil, pluginError(ctx, err)
+		return nil, searchError(ctx, err)
 	}
 	return apigen.SourceSeries200JSONResponse(s.toSeries(req.SourceId, se)), nil
 }
 
 // SourceChapters lists a series' chapters.
 func (s *Server) SourceChapters(ctx context.Context, req apigen.SourceChaptersRequestObject) (apigen.SourceChaptersResponseObject, error) {
-	chs, err := s.deps.Plugins.Chapters(ctx, s.browseViewer(ctx), req.SourceId, req.Params.Key)
+	chs, err := browse(ctx, s, req.SourceId, "", func(ctx context.Context, v plugins.Viewer) ([]*sourcev1.Chapter, error) {
+		return s.deps.Plugins.Chapters(ctx, v, req.SourceId, req.Params.Key)
+	})
 	if err != nil {
-		return nil, pluginError(ctx, err)
+		return nil, searchError(ctx, err)
 	}
 	return apigen.SourceChapters200JSONResponse{Chapters: toChapters(chs)}, nil
 }

@@ -47,6 +47,8 @@ func libraryError(ctx context.Context, err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, library.ErrSourceBusy), errors.Is(err, library.ErrSourceSilent):
+		return searchError(ctx, err)
 	case errors.Is(err, library.ErrNotFound):
 		return NewProblem(http.StatusNotFound, CodeNotFound, "no such work")
 	case errors.Is(err, library.ErrSeriesRefused):

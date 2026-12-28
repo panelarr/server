@@ -88,6 +88,8 @@ func importError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusConflict, "import_item_state", "the series can't be resolved that way in its state")
 	case errors.Is(err, importer.ErrNoSuchEntry):
 		return fieldProblem("entry_id", "no such catalogue entry")
+	case errors.Is(err, library.ErrSourceBusy):
+		return searchError(ctx, err)
 	case errors.Is(err, importer.ErrBusy):
 		if w := responseWriter(ctx); w != nil {
 			w.Header().Set("Retry-After", strconv.Itoa(importBusyRetry))
@@ -272,6 +274,10 @@ func (s *Server) ResolveMyImportItems(ctx context.Context, req apigen.ResolveMyI
 			p = NewProblem(http.StatusInternalServerError, CodeInternal, "something went wrong; try this one again")
 		}
 		r.Code, r.Message = &p.Code, nonEmpty(p.Detail)
+		// Said for one choice, not for the answer to the call.
+		if w := responseWriter(ctx); w != nil {
+			w.Header().Del("Retry-After")
+		}
 	}
 	var choices []importer.Choice
 	var at []int // the position of each choice in the call

@@ -68,14 +68,11 @@ func (s *Service) addWithoutEntry(ctx context.Context, v Viewer, ref SourceRef, 
 		// The person asked for it without metadata: no reason to wait.
 		s.log.WarnContext(ctx, "add from a source: the catalogue couldn't be asked", "source", ref.SourceID, "err", err)
 	case m.Strong != nil:
-		added, err := s.Add(ctx, v, m.Strong.Entry.GetId(), &ref)
+		added, err := s.addRead(ctx, v, m.Strong.Entry.GetId(), ref.SourceID, se)
 		if err != nil {
 			return FromSource{}, err
 		}
 		return FromSource{Added: &added}, nil
-	}
-	if se.GetKey() == "" {
-		se.Key = ref.Key
 	}
 	added, err := s.addUnmatched(ctx, v, ref.SourceID, se, !hidden)
 	if err != nil {

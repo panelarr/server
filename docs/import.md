@@ -189,6 +189,11 @@ where it stopped. It finds the work in this order:
    found on a source).
 3. **The backup's own title and people**, when the source isn't usable or doesn't answer.
 
+Reading a series takes its turn in the source's [limits](matching.md#searching-the-sources), as queued work: the
+preview and apply wait for it as long as it takes and stay in their state meanwhile. A busy source makes an import
+slower; it is never taken for a source that didn't answer. Choosing an entry on an import that was applied already has
+somebody waiting: it answers `429 source_busy` after a few seconds and changes nothing.
+
 Matching never guesses. A work counts as clear only with exactly one catalogue entry that has the exact title and a
 shared author; anything else is a set of candidates. The catalogue is searched past the user's content rating limit,
 so a series above the limit is reported as such instead of "not found". Entries above the limit are never offered as

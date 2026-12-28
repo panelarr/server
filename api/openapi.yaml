@@ -3026,6 +3026,7 @@ paths:
       summary: A source's popular series
       description: |
         Errors from the source answer `502` with code `source_failed` (the detail says why, e.g. a challenge page or the site being down; see docs/api.md), or `429` with code `rate_limited`.
+        It waits for its turn in the source's limits, like a user's search: `429 source_busy` with `Retry-After` when that doesn't come in a few seconds.
         Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
       x-panelarr-access: admin
       parameters:
@@ -3048,6 +3049,7 @@ paths:
       summary: A source's latest updates
       description: |
         `422`, code `unsupported`, when the source has no latest list.
+        It waits for its turn in the source's limits, like a user's search: `429 source_busy` with `Retry-After` when that doesn't come in a few seconds.
         Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
       x-panelarr-access: admin
       parameters:
@@ -3070,6 +3072,7 @@ paths:
       summary: Search a source
       description: |
         A POST because filter values are structured; it only reads, so an API key needs `read` (and `admin`), not `write`.
+        It waits for its turn in the source's limits, like a user's search: `429 source_busy` with `Retry-After` when that doesn't come in a few seconds.
         Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
       x-panelarr-access: admin
       x-panelarr-read-only: true
@@ -3096,7 +3099,9 @@ paths:
       operationId: sourceFilters
       tags: [sources]
       summary: A source's search filters
-      description: Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
+      description: |
+        It waits for its turn in the source's limits, like a user's search: `429 source_busy` with `Retry-After` when that doesn't come in a few seconds.
+        Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
       x-panelarr-access: admin
       parameters:
         - $ref: "#/components/parameters/SourceId"
@@ -3115,7 +3120,9 @@ paths:
       operationId: sourceSeries
       tags: [sources]
       summary: A series on a source, in full
-      description: Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
+      description: |
+        It waits for its turn in the source's limits, like a user's search: `429 source_busy` with `Retry-After` when that doesn't come in a few seconds.
+        Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
       x-panelarr-access: admin
       parameters:
         - $ref: "#/components/parameters/SourceId"
@@ -3135,7 +3142,9 @@ paths:
       operationId: sourceChapters
       tags: [sources]
       summary: A series' chapters exactly as the source lists them
-      description: Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
+      description: |
+        It waits for its turn in the source's limits, like a user's search: `429 source_busy` with `Retry-After` when that doesn't come in a few seconds.
+        Admins only since v1's admin-only sources change (users see sources only on a work; see docs/api.md).
       x-panelarr-access: admin
       parameters:
         - $ref: "#/components/parameters/SourceId"
@@ -3800,6 +3809,10 @@ paths:
         `source`, that series is attached to the work (e.g. when you picked
         the entry after adding from a source). Needs the `may_add` grant
         (`403`, code `grant_required`).
+
+        Reading `source` waits for its turn in the source's limits: when
+        that doesn't come in a few seconds the answer is `429 source_busy`
+        with `Retry-After`, and nothing is added.
       x-panelarr-access: user
       requestBody:
         required: true
@@ -3842,6 +3855,10 @@ paths:
         of a second one. Such a work has no content rating, so it is
         treated like every other unrated one. `series_refused` (403): you
         can't have the series this way.
+
+        Reading the series waits for its turn in the source's limits: when
+        that doesn't come in a few seconds the answer is `429 source_busy`
+        with `Retry-After`, and nothing is added.
 
         Stays open to users although browsing sources is for admins: the
         caller's grants and `may_add` still apply, and admins add from
@@ -4130,7 +4147,7 @@ paths:
       operationId: attachSeries
       tags: [library]
       summary: Attach a series to the work by source and key, or by its URL
-      description: The series becomes the work's series on its source (the one attached before becomes a candidate). A URL no plugin recognises answers `404`. Needs `may_manage_matches`.
+      description: The series becomes the work's series on its source (the one attached before becomes a candidate). A URL no plugin recognises answers `404`. Needs `may_manage_matches`. By source and key, reading the series waits for its turn in the source's limits (`429 source_busy` with `Retry-After`, nothing attached); by URL the source isn't known before the plugins are asked.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/WorkId"
@@ -4163,6 +4180,8 @@ paths:
         already knows that series (attached, candidate or rejected); any
         result can be attached with `POST /works/{work_id}/series` and its
         `key`. A POST because filter values are structured; it only reads.
+        It waits for its turn in the source's limits: `429 source_busy`
+        with `Retry-After` when that doesn't come in a few seconds.
       x-panelarr-access: user
       x-panelarr-read-only: true
       parameters:
@@ -5414,6 +5433,10 @@ paths:
         added to your library and the series' reading is placed, without
         uploading the backup again. An entry you may not see answers `400`
         on `entry_id`; one you may not add, `422`, code `not_allowed`.
+        Applying right away reads the series at its source, which waits for
+        its turn in the source's limits: `429 source_busy` with
+        `Retry-After` when that doesn't come in a few seconds, and nothing
+        changes.
 
         `{"skip": true}` leaves out a series that hasn't been applied.
 

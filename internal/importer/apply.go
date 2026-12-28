@@ -15,9 +15,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
+
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/meta"
+	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store/db"
 )
@@ -398,7 +401,7 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		return p, nil
 	}
 	if si.usable != nil {
-		state, err := s.lib.AttachImported(ctx, m.v, p.workID.UUID, si.usable.ID, it.SeriesKey)
+		state, err := s.lib.AttachImported(ctx, m.v, p.workID.UUID, si.usable.ID, it.SeriesKey, m.read)
 		if err != nil {
 			return prepared{}, err
 		}
@@ -1066,6 +1069,15 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 		return db.ImportItem{}, &NotAllowedError{whySource}
 	default:
 		choice.Outcome = si.clearOutcome()
+	}
+	if imp.State != StatePreview && si.usable != nil && mayAttach(v) {
+		// Applying now reads the series at its source, for somebody who is
+		// waiting: first, so that a busy source leaves the item as it was.
+		se, err := s.lib.PersonSeries(ctx, v, library.SourceRef{SourceID: si.usable.ID, Key: it.SeriesKey})
+		if errors.Is(err, library.ErrSourceBusy) || ctx.Err() != nil {
+			return db.ImportItem{}, err
+		}
+		m.read = func(context.Context, plugins.Viewer, library.SourceRef) (*sourcev1.Series, error) { return se, err }
 	}
 	if err := s.setChoice(ctx, choice); err != nil {
 		return db.ImportItem{}, err

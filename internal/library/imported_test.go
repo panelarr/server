@@ -33,7 +33,7 @@ func TestAttachImported(t *testing.T) {
 	}
 	attach := func(key, want string) {
 		t.Helper()
-		got, err := f.lib.AttachImported(ctx, f.user, w, "fake:1001", key)
+		got, err := f.lib.AttachImported(ctx, f.user, w, "fake:1001", key, f.lib.QueuedSeries)
 		if err != nil || got != want {
 			t.Fatalf("attach %s: %q %v, want %q", key, got, err, want)
 		}
@@ -62,7 +62,7 @@ func TestAttachImported(t *testing.T) {
 		t.Fatalf("attached: %+v", se)
 	}
 	// A series the source doesn't have isn't attached.
-	got, err := f.lib.AttachImported(ctx, f.user, w, "fake:2001", "/no/such/series")
+	got, err := f.lib.AttachImported(ctx, f.user, w, "fake:2001", "/no/such/series", f.lib.QueuedSeries)
 	if err != nil || got != library.ImportUnavailable {
 		t.Fatalf("unknown series: %q %v", got, err)
 	}

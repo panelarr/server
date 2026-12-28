@@ -11,6 +11,7 @@ import (
 
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 
+	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/store/db"
 )
 
@@ -35,18 +36,18 @@ const (
 // shared, so it never replaces a series that is attached already: it
 // attaches only when the work has none on that source, and never one
 // that was rejected for the work. The series' details come from the
-// source; when the source doesn't answer, nothing is attached.
-func (s *Service) AttachImported(ctx context.Context, v Viewer, workID uuid.UUID, sourceID, key string) (string, error) {
-	se, err := s.host.Series(ctx, v.plugins(), sourceID, key)
+// source, by read (QueuedSeries in queued work); when the source doesn't
+// answer, nothing is attached.
+func (s *Service) AttachImported(ctx context.Context, v Viewer, workID uuid.UUID, sourceID, key string,
+	read func(context.Context, plugins.Viewer, SourceRef) (*sourcev1.Series, error),
+) (string, error) {
+	se, err := read(ctx, v.plugins(), SourceRef{SourceID: sourceID, Key: key})
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		s.log.InfoContext(ctx, "import: series unavailable, not attached", "work", workID, "source", sourceID, "err", err)
 		return ImportUnavailable, nil
-	}
-	if se.GetKey() == "" {
-		se.Key = key
 	}
 	state, out, err := s.attachImported(ctx, workID, sourceID, se)
 	if isUniqueViolation(err) {

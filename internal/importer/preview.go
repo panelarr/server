@@ -16,6 +16,8 @@ import (
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
 
+	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
+
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/library"
@@ -201,12 +203,14 @@ type matcher struct {
 	s       *Service
 	v       library.Viewer
 	sources map[string]sourceInfo
+	// read reads a series at its source, in the source's limit.
+	read func(context.Context, plugins.Viewer, library.SourceRef) (*sourcev1.Series, error)
 	// timeouts in a row looking up IDs, by site.
 	timeouts map[string]int
 }
 
 func (s *Service) newMatcher(v library.Viewer) *matcher {
-	return &matcher{s: s, v: v, sources: map[string]sourceInfo{}, timeouts: map[string]int{}}
+	return &matcher{s: s, v: v, read: s.lib.QueuedSeries, sources: map[string]sourceInfo{}, timeouts: map[string]int{}}
 }
 
 type matchResult struct {
@@ -371,7 +375,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 	if list == nil && workID == uuid.Nil {
 		names, people := []string{it.Title}, append(splitPeople(it.Author), splitPeople(it.Artist)...)
 		if si.usable != nil {
-			if se, err := m.s.host.Series(ctx, m.v.Plugins(), si.usable.ID, it.SeriesKey); err == nil {
+			if se, err := m.read(ctx, m.v.Plugins(), library.SourceRef{SourceID: si.usable.ID, Key: it.SeriesKey}); err == nil {
 				names = append([]string{se.GetTitle()}, se.GetAltTitles()...)
 				if it.Title != "" && !slices.Contains(names, it.Title) {
 					names = append(names, it.Title)

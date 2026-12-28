@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -246,11 +247,13 @@ func toChapters(chs []*sourcev1.Chapter) []apigen.SourceChapter {
 			Key: c.GetKey(), Name: c.GetName(), Volume: nonEmpty(c.GetVolume()), Scanlator: nonEmpty(c.GetScanlator()),
 			Lang: nonEmpty(c.GetLang()), Url: nonEmpty(c.GetUrl()),
 		}
-		if c.Number != nil {
-			ch.Number = ptr(float32(c.GetNumber()))
+		// A source may send a number or a date that JSON can't carry: it is
+		// left out and the chapter kept.
+		if n := c.GetNumber(); c.Number != nil && !math.IsNaN(n) && math.Abs(n) <= math.MaxFloat32 {
+			ch.Number = ptr(float32(n))
 		}
-		if c.GetUploadedAt() != nil {
-			t := c.GetUploadedAt().AsTime()
+		if at := c.GetUploadedAt(); at != nil && at.CheckValid() == nil {
+			t := at.AsTime()
 			ch.UploadedAt = &t
 		}
 		out[i] = ch

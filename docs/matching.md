@@ -34,8 +34,8 @@ People who may add series (`may_add`, and admins) look for something to add by s
 
 - **Which sources.** Those that are on, can search, and that the user's source grants and rating ceiling allow. What a source returns carries no rating, so where the instance hides unrated works only sources rated safe are searched, by admins too.
 - **Marks.** A result that is already a work carries its ID and whether it is in the user's library. A work the user may not see leaves no mark.
-- **Limits.** Every request to the source takes part in its rate and concurrency limits, together with matching, update checks and reading. A person waits at most 10 seconds for a turn, then gets `429 source_busy`. Each user has one search or series read at a source at a time, so one person can't take all of it. A source has a minute to answer.
-- **What a source says** is cut like what is kept of an unmatched work; at most 200 results of a page and 10,000 chapters of a series are passed on.
+- **Limits.** Every request to the source takes part in its rate and concurrency limits, together with matching, update checks and reading. A person waits at most 10 seconds for a turn, then gets `429 source_busy` with `Retry-After`. Queued work of a source (update checks, matching, downloads) that found all its slots taken gets a slot before the next person does, and after it the next person goes: they take turns, so neither shuts the other out. Each user has one search or series read at a source at a time, so one person can't take all of it. A source has a minute to answer.
+- **What a source says** is cut like what is kept of an unmatched work; at most 200 results of a page and 10,000 chapters of a series are passed on. A result without a key or with one over 2,000 characters is left out, as is a second result with the same key; a chapter number or upload date that can't be written is left out of its chapter.
 
 ## Adding from a source
 

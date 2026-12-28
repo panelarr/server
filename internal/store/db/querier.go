@@ -178,6 +178,8 @@ type Querier interface {
 	DropResolvedJoin(ctx context.Context, joinedWorkID uuid.UUID) error
 	// The same pair found the other way round.
 	DropReversedJoin(ctx context.Context, arg DropReversedJoinParams) error
+	// Which of the keys have a due task of the given kinds.
+	DueLimitKeys(ctx context.Context, arg DueLimitKeysParams) ([]string, error)
 	// Pairs of the same "join all" with one of the two works: this join, asked for
 	// along with them, doesn't count as a change of them.
 	ExpectJoin(ctx context.Context, arg ExpectJoinParams) error

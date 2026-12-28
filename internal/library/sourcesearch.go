@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -26,6 +27,13 @@ import (
 // ErrSourceBusy: the source's limit didn't let the call through in time.
 var ErrSourceBusy = errors.New("library: the source is busy")
 
+// BusyError is an ErrSourceBusy from the source's rate, which says when the
+// next request may go.
+type BusyError struct{ After time.Duration }
+
+func (e *BusyError) Error() string { return ErrSourceBusy.Error() }
+func (e *BusyError) Unwrap() error { return ErrSourceBusy }
+
 const (
 	// DefaultSearchWait is how long a person's call waits for its turn.
 	DefaultSearchWait = 10 * time.Second
@@ -36,13 +44,17 @@ const (
 	// How much of one answer is passed on.
 	maxResults  = 200
 	maxChapters = 10_000
+	// maxSearchKey is the longest series key the API takes back, in
+	// characters.
+	maxSearchKey = 2000
 )
 
 // searches is the state of people's searches.
 type searches struct {
-	mu    sync.Mutex
-	wait  time.Duration
-	users map[userSource]*userTurn
+	mu          sync.Mutex
+	wait        time.Duration
+	callTimeout time.Duration
+	users       map[userSource]*userTurn
 }
 
 type userSource struct {
@@ -63,6 +75,23 @@ func (s *Service) SetSearchWait(d time.Duration) {
 	s.searches.mu.Lock()
 	defer s.searches.mu.Unlock()
 	s.searches.wait = d
+}
+
+// SetSearchCallTimeout changes how long a source has to answer a person's
+// call.
+func (s *Service) SetSearchCallTimeout(d time.Duration) {
+	s.searches.mu.Lock()
+	defer s.searches.mu.Unlock()
+	s.searches.callTimeout = d
+}
+
+func (q *searches) answerWithin() time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.callTimeout > 0 {
+		return q.callTimeout
+	}
+	return searchCallTimeout
 }
 
 func (q *searches) enter(k userSource) (*userTurn, time.Duration) {
@@ -130,17 +159,22 @@ func (s *Service) inTurn(ctx context.Context, v Viewer, sourceID string, f func(
 		}
 		next = nil
 		if key.Wait(pctx) != nil {
-			return busy()
+			if err := busy(); !errors.Is(err, ErrSourceBusy) {
+				return err
+			}
+			return &BusyError{After: key.Delay()}
 		}
 		return nil
 	})
 }
 
 // searchable reports whether v may search the source and read its series: a
-// source they may use that is turned on. Where the instance hides unrated
-// works, only sources rated safe, as what a source returns carries no rating.
+// source they may use that is turned on and can search. Where the instance
+// hides unrated works, only sources rated safe, as what a source returns
+// carries no rating.
 func (v Viewer) searchable(src plugins.Source) bool {
-	return v.plugins().Visible(src) && (!v.HideUnknown || src.ContentRating == "safe")
+	return v.plugins().Visible(src) && (!v.HideUnknown || src.ContentRating == "safe") &&
+		slices.Contains(src.Capabilities, "search")
 }
 
 // SearchableSources lists the sources v may search.
@@ -151,25 +185,25 @@ func (s *Service) SearchableSources(ctx context.Context, v Viewer) ([]plugins.So
 	}
 	out := make([]plugins.Source, 0, len(all))
 	for _, src := range all {
-		if v.searchable(src) && slices.Contains(src.Capabilities, "search") {
+		if v.searchable(src) {
 			out = append(out, src)
 		}
 	}
 	return out, nil
 }
 
-// searchSource is one source v may search, or plugins.ErrNotFound. It is
-// checked before waiting for a turn, so a source v may not search never
+// searchSource answers plugins.ErrNotFound unless v may search the source.
+// It is checked before waiting for a turn, so a source v may not search never
 // answers that it is busy.
-func (s *Service) searchSource(ctx context.Context, v Viewer, sourceID string) (plugins.Source, error) {
+func (s *Service) searchSource(ctx context.Context, v Viewer, sourceID string) error {
 	src, err := s.host.Source(ctx, sourceID, v.plugins())
 	if err != nil {
-		return plugins.Source{}, err
+		return err
 	}
 	if !v.searchable(src) {
-		return plugins.Source{}, plugins.ErrNotFound
+		return plugins.ErrNotFound
 	}
-	return src, nil
+	return nil
 }
 
 // WorkMark says that a series on a source is already a work here.
@@ -193,19 +227,15 @@ type FoundSeries struct {
 
 // FindOnSource searches one source v may search.
 func (s *Service) FindOnSource(ctx context.Context, v Viewer, sourceID, query string, page uint32) (FoundPage, error) {
-	src, err := s.searchSource(ctx, v, sourceID)
-	if err != nil {
+	if err := s.searchSource(ctx, v, sourceID); err != nil {
 		return FoundPage{}, err
 	}
-	if !slices.Contains(src.Capabilities, "search") {
-		return FoundPage{}, plugins.ErrUnsupported
-	}
 	var found plugins.Page
-	err = s.inTurn(ctx, v, sourceID, func(ctx context.Context, pace func() error) error {
+	err := s.inTurn(ctx, v, sourceID, func(ctx context.Context, pace func() error) error {
 		if err := pace(); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(ctx, searchCallTimeout)
+		ctx, cancel := context.WithTimeout(ctx, s.searches.answerWithin())
 		defer cancel()
 		var err error
 		found, err = s.host.Search(ctx, v.plugins(), sourceID, query, page, nil)
@@ -220,9 +250,11 @@ func (s *Service) FindOnSource(ctx context.Context, v Viewer, sourceID, query st
 		if len(out.Series) == maxResults {
 			break
 		}
-		// A series without a key can't be read or added; one with a NUL
-		// can't be stored.
-		if se.GetKey() == "" || strings.ContainsRune(se.GetKey(), 0) {
+		// A series without a key, or with one too long to ask for, can't be
+		// read or added; one with a NUL can't be stored. A key listed twice
+		// is one series.
+		k := se.GetKey()
+		if k == "" || utf8.RuneCountInString(k) > maxSearchKey || strings.ContainsRune(k, 0) || slices.Contains(keys, k) {
 			continue
 		}
 		out.Series = append(out.Series, storable(se))
@@ -234,7 +266,7 @@ func (s *Service) FindOnSource(ctx context.Context, v Viewer, sourceID, query st
 
 // ReadOnSource reads one series, with its chapters, of a source v may search.
 func (s *Service) ReadOnSource(ctx context.Context, v Viewer, sourceID, key string) (FoundSeries, error) {
-	if _, err := s.searchSource(ctx, v, sourceID); err != nil {
+	if err := s.searchSource(ctx, v, sourceID); err != nil {
 		return FoundSeries{}, err
 	}
 	var (
@@ -246,7 +278,7 @@ func (s *Service) ReadOnSource(ctx context.Context, v Viewer, sourceID, key stri
 			if err := pace(); err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(ctx, searchCallTimeout)
+			ctx, cancel := context.WithTimeout(ctx, s.searches.answerWithin())
 			defer cancel()
 			return f(ctx)
 		}

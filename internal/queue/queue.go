@@ -185,12 +185,14 @@ func New(st *store.Store, hub *events.Hub, lim *limits.Registry, m *metrics.Metr
 	if lim == nil {
 		lim = limits.NewRegistry()
 	}
-	return &Queue{
+	q := &Queue{
 		st: st, hub: hub, limits: lim, metrics: m, log: log,
 		Workers: 8, Lease: 5 * time.Minute, Poll: 2 * time.Second, Backoff: DefaultBackoff,
 		kinds: map[string]Kind{}, paused: map[string]bool{}, running: map[uuid.UUID]*running{}, held: map[uuid.UUID]bool{},
 		byKind: map[string]int{}, wake: make(chan struct{}, 1),
 	}
+	lim.OnQueued(q.poke)
+	return q
 }
 
 // DefaultBackoff waits 30s, 1m, 2m, … up to an hour, with jitter.
@@ -319,6 +321,7 @@ func (q *Queue) Run(ctx context.Context) error {
 			q.stopping = true
 			q.mu.Unlock()
 			q.wg.Wait()
+			q.limits.SetQueued(nil) // nothing will take a slot kept for us
 			return nil
 		case <-t.C:
 		case <-q.wake:
@@ -406,12 +409,17 @@ func (q *Queue) claim(ctx context.Context) error {
 	}
 	q.mu.Unlock()
 	if free <= 0 || len(kinds) == 0 {
+		// No slot is kept while no worker could use it.
+		q.limits.SetQueued(nil)
 		return nil
 	}
-	var started []claimed
+	var (
+		started []claimed
+		full    []string
+	)
 	err := q.st.InTx(ctx, func(dbq *db.Queries, _ pgx.Tx) error {
 		var err error
-		started, err = q.claimIn(ctx, dbq, kinds, free)
+		started, full, err = q.claimIn(ctx, dbq, slices.Clone(kinds), free)
 		return err
 	})
 	if err != nil {
@@ -420,12 +428,25 @@ func (q *Queue) claim(ctx context.Context) error {
 				c.key.Release()
 			}
 		}
+		q.limits.SetQueued(nil)
 		return err
 	}
 	for _, c := range started {
 		q.start(c.task, c.key)
 	}
-	return nil
+	return q.passedOver(ctx, kinds, full)
+}
+
+// passedOver tells the limits which of the full keys have due work, so that
+// they get a turn against those who wait for a slot (see limits.Key).
+func (q *Queue) passedOver(ctx context.Context, kinds, full []string) error {
+	var keys []string
+	var err error
+	if len(full) > 0 {
+		keys, err = q.st.DueLimitKeys(ctx, db.DueLimitKeysParams{Kinds: kinds, Keys: full})
+	}
+	q.limits.SetQueued(keys)
+	return err
 }
 
 // claimIn marks up to free due tasks of kinds as running, best first. A kind
@@ -433,27 +454,28 @@ func (q *Queue) claim(ctx context.Context) error {
 // so it queries again without them until the workers are taken or nothing
 // else is due. What was full once stays out for the rest of the claim, even
 // if a slot frees meanwhile: a later task must not overtake an earlier one.
-// On an error it still returns what it started, to release their keys.
-func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int) ([]claimed, error) {
-	var started []claimed
+// It also returns the keys it found full. On an error it still returns what
+// it started, to release their keys.
+func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int) (started []claimed, full []string, err error) {
 	perKind := map[string]int{}
 	fullKinds, fullKeys := map[string]bool{}, map[string]bool{}
+	defer func() { full = slices.Collect(maps.Keys(fullKeys)) }()
 	for {
 		for _, k := range q.limits.Full() {
 			fullKeys[k] = true
 		}
 		kinds = slices.DeleteFunc(kinds, func(k string) bool { return fullKinds[k] })
 		if len(kinds) == 0 {
-			return started, nil
+			return started, nil, nil
 		}
 		keys := slices.AppendSeq([]string{}, maps.Keys(fullKeys))
 		cands, err := dbq.ClaimCandidates(ctx, db.ClaimCandidatesParams{Kinds: kinds, FullKeys: keys, Lim: claimBatch})
 		if err != nil {
-			return started, err
+			return started, nil, err
 		}
 		for _, c := range cands {
 			if len(started) >= free {
-				return started, nil
+				return started, nil, nil
 			}
 			if fullKinds[c.Kind] || fullKeys[c.LimitKey] {
 				continue
@@ -478,13 +500,13 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 				if key != nil {
 					key.Release()
 				}
-				return started, err
+				return started, nil, err
 			}
 			perKind[c.Kind]++
 			started = append(started, claimed{task: t, key: key})
 		}
 		if len(cands) < claimBatch {
-			return started, nil
+			return started, nil, nil
 		}
 	}
 }

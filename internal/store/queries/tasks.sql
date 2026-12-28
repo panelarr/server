@@ -23,6 +23,12 @@ ORDER BY priority DESC, run_after, created_at
 LIMIT @lim
 FOR UPDATE SKIP LOCKED;
 
+-- name: DueLimitKeys :many
+-- Which of the keys have a due task of the given kinds.
+SELECT k::text FROM unnest(@keys::text[]) AS k
+WHERE EXISTS (SELECT 1 FROM tasks
+    WHERE state = 'queued' AND run_after <= now() AND kind = ANY(@kinds::text[]) AND limit_key = k);
+
 -- name: StartTask :one
 -- Leases are written and compared by the database's clock, so that of the
 -- machine running the task doesn't matter.

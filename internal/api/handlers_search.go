@@ -5,8 +5,11 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/library"
@@ -15,14 +18,19 @@ import (
 // Searching the sources as a user, for whoever may add series. The admin's
 // view of the sources is in handlers_sources.go.
 
-// busyRetryAfter is when a client may ask a busy source again, in seconds.
-const busyRetryAfter = "5"
+// busyRetryAfter is when a client may ask a busy source again, unless the
+// source's rate says later.
+const busyRetryAfter = 5 * time.Second
 
 func searchError(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, library.ErrSourceBusy):
+		after := busyRetryAfter
+		if busy := (*library.BusyError)(nil); errors.As(err, &busy) {
+			after = max(after, busy.After)
+		}
 		if w := responseWriter(ctx); w != nil {
-			w.Header().Set("Retry-After", busyRetryAfter)
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(after.Seconds()))))
 		}
 		return NewProblem(http.StatusTooManyRequests, "source_busy", "the source is busy; try again shortly")
 	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:

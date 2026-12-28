@@ -93,15 +93,15 @@ WHERE import_id = @import_id AND (sqlc.narg(outcome)::text IS NULL OR outcome = 
   AND (sqlc.narg(result)::text IS NULL OR result = sqlc.narg(result)) AND idx > @after
 ORDER BY idx LIMIT @lim;
 
--- name: AttachedSeriesByKey :one
--- A work that has the series (by key) attached on one of the sources,
+-- name: AttachedSeriesByKey :many
+-- The works that have the series (by key) attached on one of the sources:
 -- preferring the sources in the order given, then a work in the user's
 -- library, then one the catalogue knows.
 SELECT s.work_id, s.source_id FROM source_series s
 JOIN works w ON w.id = s.work_id
 LEFT JOIN library_entries l ON l.work_id = s.work_id AND l.user_id = @user_id
 WHERE s.source_id = ANY(@source_ids::text[]) AND s.key = @key AND s.state = 'attached'
-ORDER BY array_position(@source_ids::text[], s.source_id), (l.user_id IS NULL), (w.meta_entry_id IS NULL), w.created_at, w.id LIMIT 1;
+ORDER BY array_position(@source_ids::text[], s.source_id), (l.user_id IS NULL), (w.meta_entry_id IS NULL), w.created_at, w.id;
 
 -- name: FailStaleImports :execrows
 -- Imports whose task ended without finishing them (an admin cancelled it,

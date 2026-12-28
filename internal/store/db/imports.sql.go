@@ -47,12 +47,12 @@ func (q *Queries) AddImportDroppedDates(ctx context.Context, arg AddImportDroppe
 	return err
 }
 
-const attachedSeriesByKey = `-- name: AttachedSeriesByKey :one
+const attachedSeriesByKey = `-- name: AttachedSeriesByKey :many
 SELECT s.work_id, s.source_id FROM source_series s
 JOIN works w ON w.id = s.work_id
 LEFT JOIN library_entries l ON l.work_id = s.work_id AND l.user_id = $1
 WHERE s.source_id = ANY($2::text[]) AND s.key = $3 AND s.state = 'attached'
-ORDER BY array_position($2::text[], s.source_id), (l.user_id IS NULL), (w.meta_entry_id IS NULL), w.created_at, w.id LIMIT 1
+ORDER BY array_position($2::text[], s.source_id), (l.user_id IS NULL), (w.meta_entry_id IS NULL), w.created_at, w.id
 `
 
 type AttachedSeriesByKeyParams struct {
@@ -66,14 +66,27 @@ type AttachedSeriesByKeyRow struct {
 	SourceID string
 }
 
-// A work that has the series (by key) attached on one of the sources,
+// The works that have the series (by key) attached on one of the sources:
 // preferring the sources in the order given, then a work in the user's
 // library, then one the catalogue knows.
-func (q *Queries) AttachedSeriesByKey(ctx context.Context, arg AttachedSeriesByKeyParams) (AttachedSeriesByKeyRow, error) {
-	row := q.db.QueryRow(ctx, attachedSeriesByKey, arg.UserID, arg.SourceIds, arg.Key)
-	var i AttachedSeriesByKeyRow
-	err := row.Scan(&i.WorkID, &i.SourceID)
-	return i, err
+func (q *Queries) AttachedSeriesByKey(ctx context.Context, arg AttachedSeriesByKeyParams) ([]AttachedSeriesByKeyRow, error) {
+	rows, err := q.db.Query(ctx, attachedSeriesByKey, arg.UserID, arg.SourceIds, arg.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AttachedSeriesByKeyRow{}
+	for rows.Next() {
+		var i AttachedSeriesByKeyRow
+		if err := rows.Scan(&i.WorkID, &i.SourceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const cancelImport = `-- name: CancelImport :one

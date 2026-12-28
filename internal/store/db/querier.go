@@ -36,10 +36,10 @@ type Querier interface {
 	AskSafeJoins(ctx context.Context, arg AskSafeJoinsParams) (int64, error)
 	AssignVariants(ctx context.Context, arg AssignVariantsParams) error
 	AttachedOnSource(ctx context.Context, arg AttachedOnSourceParams) (SourceSeries, error)
-	// A work that has the series (by key) attached on one of the sources,
+	// The works that have the series (by key) attached on one of the sources:
 	// preferring the sources in the order given, then a work in the user's
 	// library, then one the catalogue knows.
-	AttachedSeriesByKey(ctx context.Context, arg AttachedSeriesByKeyParams) (AttachedSeriesByKeyRow, error)
+	AttachedSeriesByKey(ctx context.Context, arg AttachedSeriesByKeyParams) ([]AttachedSeriesByKeyRow, error)
 	// Attached series of works someone follows: what scheduled update checks
 	// look at.
 	AttachedSeriesOfFollowedWorks(ctx context.Context) ([]SourceSeries, error)

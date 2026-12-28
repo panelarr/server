@@ -58,3 +58,24 @@ func TestImportFindsUnmatchedWork(t *testing.T) {
 		t.Errorf("the matched work has %d chapters read", n)
 	}
 }
+
+// TestImportPassesAHiddenWork: the series is on a work the user may not see
+// and on one they may. The import takes that one, as adding it does.
+func TestImportPassesAHiddenWork(t *testing.T) {
+	t.Parallel()
+	f := newImportFixture(t, true)
+	work := addOrbit(t, f.user).Work.Id
+	waitChapters(t, f.user, work.String(), threeChapters)
+	// e4 is rated above the reader's ceiling.
+	call[apigen.LibraryEntry](f.admin, http.MethodPost, "/api/v1/library", map[string]any{
+		"entry_id": "e4", "source": map[string]string{"source_id": "fake:1001", "key": "/series/3"}}, 201)
+	young, _ := f.h.createUser(f.admin, "young", map[string]any{"content_rating_ceiling": "safe"})
+	imp := waitImport(t, young, young.uploadImport(backuptest.Backup{
+		Series: []backuptest.Series{{SourceID: 1001, URL: "/series/3", Title: "A Quiet Orbit"}},
+		Sources: []backuptest.Source{{ID: 1001, Name: "Example"}},
+	}.File(), 202).Id)
+	items := importItems(t, young, imp.Id, "")
+	if len(items) != 1 || string(items[0].Outcome) != "ready" || items[0].WorkId == nil || *items[0].WorkId != work {
+		t.Errorf("%+v", items)
+	}
+}

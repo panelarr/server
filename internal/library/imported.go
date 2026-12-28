@@ -36,11 +36,16 @@ const (
 // shared, so it never replaces a series that is attached already: it
 // attaches only when the work has none on that source, and never one
 // that was rejected for the work. The series' details come from the
-// source, by read (QueuedSeries in queued work); when the source doesn't
-// answer, nothing is attached.
+// source, by read (QueuedSeries in queued work), unless it is attached
+// already; when the source doesn't answer, nothing is attached.
 func (s *Service) AttachImported(ctx context.Context, v Viewer, workID uuid.UUID, sourceID, key string,
 	read func(context.Context, plugins.Viewer, SourceRef) (*sourcev1.Series, error),
 ) (string, error) {
+	if attached, err := s.AttachedAlready(ctx, workID, sourceID, key); err != nil {
+		return "", err
+	} else if attached {
+		return ImportAttachedBefore, nil
+	}
 	se, err := read(ctx, v.plugins(), SourceRef{SourceID: sourceID, Key: key})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -65,6 +70,16 @@ func (s *Service) AttachImported(ctx context.Context, v Viewer, workID uuid.UUID
 		s.notify(ctx, workID)
 	}
 	return state, nil
+}
+
+// AttachedAlready reports whether the series with key is the one attached to
+// the work on its source.
+func (s *Service) AttachedAlready(ctx context.Context, workID uuid.UUID, sourceID, key string) (bool, error) {
+	cur, err := s.st.AttachedOnSource(ctx, db.AttachedOnSourceParams{WorkID: workID, SourceID: sourceID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && cur.Key == key, err
 }
 
 func (s *Service) attachImported(ctx context.Context, workID uuid.UUID, sourceID string, se *sourcev1.Series) (string, db.SourceSeries, error) {

@@ -84,6 +84,7 @@ const (
 	whyKeptOther    = "kept the series already attached on this source; chapters are placed by number"
 	whyRejected     = "the series was detached from this work before, so it isn't attached again; chapters are placed by number"
 	whyUnavailable  = "the source didn't answer, so the series isn't attached; chapters are placed by number"
+	whyNotAsked     = "the source didn't answer in time, so only the backup's title was looked up: choose the work"
 	whyMayNotAttach = "reading imported; the series isn't attached: your account may not add works or fix matches, so chapters are placed by number"
 	whyNotPlacedFmt = "%d chapters couldn't be placed: Panelarr has no such chapters"
 )
@@ -970,6 +971,14 @@ type Resolution struct {
 // chosen: nothing was applied yet, and the preview can go on. A series that
 // isn't matched yet can't be skipped either: the preview would match it.
 func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution) (db.ImportItem, error) {
+	return s.resolve(ctx, userID, id, idx, r, nil)
+}
+
+// resolve is Resolve. mayRead, if any, is asked before the series is read at
+// its source and refuses the choice by returning an error.
+func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution,
+	mayRead func(sourceID string) error,
+) (db.ImportItem, error) {
 	// Read before the state: once nothing is pending, it stays so.
 	pending, err := s.st.ImportHasPendingItems(ctx, id)
 	if err != nil {
@@ -1072,12 +1081,29 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	}
 	if imp.State != StatePreview && si.usable != nil && mayAttach(v) {
 		// Applying now reads the series at its source, for somebody who is
-		// waiting: first, so that a busy source leaves the item as it was.
-		se, err := s.lib.PersonSeries(ctx, v, library.SourceRef{SourceID: si.usable.ID, Key: it.SeriesKey})
-		if errors.Is(err, library.ErrSourceBusy) || ctx.Err() != nil {
-			return db.ImportItem{}, err
+		// waiting: first, so that a source that is busy or doesn't answer
+		// leaves the item as it was.
+		m.read = func(ctx context.Context, _ plugins.Viewer, ref library.SourceRef) (*sourcev1.Series, error) {
+			return s.lib.PersonSeries(ctx, v, ref)
 		}
-		m.read = func(context.Context, plugins.Viewer, library.SourceRef) (*sourcev1.Series, error) { return se, err }
+		attached := false
+		if choice.WorkID.Valid {
+			if attached, err = s.lib.AttachedAlready(ctx, choice.WorkID.UUID, si.usable.ID, it.SeriesKey); err != nil {
+				return db.ImportItem{}, err
+			}
+		}
+		if !attached {
+			if mayRead != nil {
+				if err := mayRead(si.usable.ID); err != nil {
+					return db.ImportItem{}, err
+				}
+			}
+			se, err := m.read(ctx, v.Plugins(), library.SourceRef{SourceID: si.usable.ID, Key: it.SeriesKey})
+			if errors.Is(err, library.ErrSourceBusy) || errors.Is(err, library.ErrSourceSilent) || ctx.Err() != nil {
+				return db.ImportItem{}, err
+			}
+			m.read = func(context.Context, plugins.Viewer, library.SourceRef) (*sourcev1.Series, error) { return se, err }
+		}
 	}
 	if err := s.setChoice(ctx, choice); err != nil {
 		return db.ImportItem{}, err

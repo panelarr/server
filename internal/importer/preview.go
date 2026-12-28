@@ -372,6 +372,9 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			}
 		}
 	}
+	// unanswered: the source didn't answer in time, so only the backup's own
+	// title was looked up.
+	var unanswered bool
 	if list == nil && workID == uuid.Nil {
 		names, people := []string{it.Title}, append(splitPeople(it.Author), splitPeople(it.Artist)...)
 		if si.usable != nil {
@@ -387,6 +390,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			} else if ctx.Err() != nil {
 				return matchResult{}, ctx.Err()
 			} else {
+				unanswered = errors.Is(err, library.ErrSourceSilent)
 				m.s.log.InfoContext(ctx, "import: series details unavailable, matching by the backup's title", "source", si.usable.ID, "err", err)
 			}
 		}
@@ -439,8 +443,14 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 	case kept != "":
 		// Not "not found": raising the limit and matching again offers them.
 		return m.notAllowed(res, kept), nil
+	case unanswered:
+		// Not "not found": the source may know it by another title.
+		res.outcome = OutcomeNeedsChoice
 	default:
 		res.outcome = OutcomeNotFound
+	}
+	if unanswered && res.outcome == OutcomeNeedsChoice {
+		res.message = whyNotAsked
 	}
 	return res, nil
 }

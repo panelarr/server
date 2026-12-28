@@ -33,7 +33,7 @@ func searchError(ctx context.Context, err error) error {
 			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(after.Seconds()))))
 		}
 		return NewProblem(http.StatusTooManyRequests, "source_busy", "the source is busy; try again shortly")
-	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+	case errors.Is(err, library.ErrSourceSilent), errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
 		return NewProblem(http.StatusBadGateway, "source_failed", "the source didn't answer in time")
 	}
 	return pluginError(ctx, err)

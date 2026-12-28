@@ -88,8 +88,10 @@ func importError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusConflict, "import_item_state", "the series can't be resolved that way in its state")
 	case errors.Is(err, importer.ErrNoSuchEntry):
 		return fieldProblem("entry_id", "no such catalogue entry")
-	case errors.Is(err, library.ErrSourceBusy):
+	case errors.Is(err, library.ErrSourceBusy), errors.Is(err, library.ErrSourceSilent):
 		return searchError(ctx, err)
+	case errors.Is(err, importer.ErrChoicesTooLong):
+		return NewProblem(http.StatusTooManyRequests, "source_busy", "not made: the choices took too long; send this one again")
 	case errors.Is(err, importer.ErrBusy):
 		if w := responseWriter(ctx); w != nil {
 			w.Header().Set("Retry-After", strconv.Itoa(importBusyRetry))

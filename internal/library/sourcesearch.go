@@ -54,7 +54,9 @@ type searches struct {
 	mu          sync.Mutex
 	wait        time.Duration
 	callTimeout time.Duration
-	users       map[userSource]*userTurn
+	// queuedTimeout replaces queuedCallTimeout.
+	queuedTimeout time.Duration
+	users         map[userSource]*userTurn
 }
 
 type userSource struct {
@@ -83,6 +85,22 @@ func (s *Service) SetSearchCallTimeout(d time.Duration) {
 	s.searches.mu.Lock()
 	defer s.searches.mu.Unlock()
 	s.searches.callTimeout = d
+}
+
+// SetQueuedCallTimeout changes how long a source has to answer queued work.
+func (s *Service) SetQueuedCallTimeout(d time.Duration) {
+	s.searches.mu.Lock()
+	defer s.searches.mu.Unlock()
+	s.searches.queuedTimeout = d
+}
+
+func (q *searches) queuedAnswerWithin() time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.queuedTimeout > 0 {
+		return q.queuedTimeout
+	}
+	return queuedCallTimeout
 }
 
 func (q *searches) answerWithin() time.Duration {

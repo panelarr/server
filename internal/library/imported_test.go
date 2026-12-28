@@ -4,9 +4,13 @@ package library_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
+
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/store/db"
 )
 
@@ -38,8 +42,14 @@ func TestAttachImported(t *testing.T) {
 			t.Fatalf("attach %s: %q %v, want %q", key, got, err, want)
 		}
 	}
-	// The same series: nothing to do.
-	attach("/series/1", library.ImportAttachedBefore)
+	// The same series: nothing to do, and the source isn't asked.
+	if got, err := f.lib.AttachImported(ctx, f.user, w, "fake:1001", "/series/1",
+		func(context.Context, plugins.Viewer, library.SourceRef) (*sourcev1.Series, error) {
+			t.Error("read a series that is attached already")
+			return nil, errors.New("not read")
+		}); err != nil || got != library.ImportAttachedBefore {
+		t.Fatalf("attached before: %q %v", got, err)
+	}
 	// Another series: the attached one stays, the import's is a candidate.
 	attach("/series/3", library.ImportKeptOther)
 	if se := series("/series/1"); se.State != library.StateAttached || se.Origin != library.OriginManual {

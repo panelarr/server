@@ -5388,7 +5388,13 @@ paths:
         code `duplicate_choice`.
 
         After the import was applied, each choice is applied right away, so
-        a call may take several seconds.
+        a call may take some time. Choices that need a source are not all
+        made at any price: once a source gave one of them no turn
+        (`source_busy`) or no answer (`source_failed`), the later ones for
+        that source are refused the same way without asking it, and after
+        about 30 seconds every further choice that needs a source is refused,
+        code `source_busy`. Skips and the other choices still go through. A
+        refused choice changes nothing: send it again.
 
         While an import of yours runs, `409`, code `import_running`, for the
         whole call.
@@ -5435,7 +5441,8 @@ paths:
         on `entry_id`; one you may not add, `422`, code `not_allowed`.
         Applying right away reads the series at its source, which waits for
         its turn in the source's limits: `429 source_busy` with
-        `Retry-After` when that doesn't come in a few seconds, and nothing
+        `Retry-After` when that doesn't come in a few seconds, and `502
+        source_failed` when the source doesn't answer in time; then nothing
         changes.
 
         `{"skip": true}` leaves out a series that hasn't been applied.

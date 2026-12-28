@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
+	"github.com/panelarr/source-api/sdk/plugin"
 
 	"github.com/panelarr/server/internal/plugins"
 )
@@ -20,8 +23,25 @@ import (
 // takes (QueuedSeries). Neither may be called while the caller holds a slot of
 // the source, a lock on a work or a database transaction.
 
-// ErrSourceSilent: the source didn't answer a person's call in time.
+// ErrSourceSilent: the source didn't answer a call in time.
 var ErrSourceSilent = errors.New("library: the source didn't answer in time")
+
+// queuedCallTimeout is how long a source has to answer queued work. Nobody
+// waits for it, and a plugin may take two minutes for a call (to solve a
+// challenge first, say), so it only ends calls that will never be answered.
+const queuedCallTimeout = 5 * time.Minute
+
+// silent marks err as ErrSourceSilent when the source didn't answer in time:
+// within cctx, the limit of this call, or within the plugin's own.
+func silent(ctx, cctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if errors.Is(cctx.Err(), context.DeadlineExceeded) || plugin.ErrorCode(err) == connect.CodeDeadlineExceeded {
+		return fmt.Errorf("%w: %w", ErrSourceSilent, err)
+	}
+	return err
+}
 
 // CallSource makes one request to a source for a person, in the same turns as
 // their searches: ErrSourceBusy when its turn doesn't come in time. f gets a
@@ -45,11 +65,7 @@ func (s *Service) CallSource(ctx context.Context, userID uuid.UUID, pv plugins.V
 		}
 		cctx, cancel := context.WithTimeout(ctx, s.searches.answerWithin())
 		defer cancel()
-		err := f(cctx)
-		if err != nil && ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%w: %w", ErrSourceSilent, err)
-		}
-		return err
+		return silent(ctx, cctx, f(cctx))
 	})
 }
 
@@ -68,7 +84,8 @@ func (s *Service) PersonSeries(ctx context.Context, v Viewer, ref SourceRef) (*s
 }
 
 // QueuedSeries is PersonSeries for queued work, which waits for its turn as
-// long as it takes: a busy source never fails it. The task must not run under
+// long as it takes: a busy source never fails it. The source has
+// queuedCallTimeout to answer, then it is ErrSourceSilent. The task must not run under
 // the source's limit key, as it would then wait for a second slot.
 func (s *Service) QueuedSeries(ctx context.Context, v plugins.Viewer, ref SourceRef) (*sourcev1.Series, error) {
 	if _, err := s.host.Source(ctx, ref.SourceID, v); err != nil {
@@ -82,11 +99,11 @@ func (s *Service) QueuedSeries(ctx context.Context, v plugins.Viewer, ref Source
 	if err := key.Wait(ctx); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.searches.answerWithin())
+	cctx, cancel := context.WithTimeout(ctx, s.searches.queuedAnswerWithin())
 	defer cancel()
-	se, err := s.host.Series(ctx, v, ref.SourceID, ref.Key)
+	se, err := s.host.Series(cctx, v, ref.SourceID, ref.Key)
 	if err != nil {
-		return nil, err
+		return nil, silent(ctx, cctx, err)
 	}
 	return keyed(se, ref.Key), nil
 }

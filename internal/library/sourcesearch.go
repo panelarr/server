@@ -15,6 +15,7 @@ import (
 
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 
+	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/store/db"
 )
@@ -179,7 +180,7 @@ func (s *Service) inTurn(ctx context.Context, v Viewer, sourceID string, f func(
 		return busy()
 	}
 	key := s.limits.For("source:" + sourceID)
-	if key.Acquire(slot) != nil {
+	if key.Acquire(slot, limits.Person) != nil {
 		return busy()
 	}
 	defer key.Release()
@@ -194,7 +195,7 @@ func (s *Service) inTurn(ctx context.Context, v Viewer, sourceID string, f func(
 			defer cancel()
 		}
 		next = nil
-		if key.Wait(pctx) != nil {
+		if key.Wait(pctx, limits.Person) != nil {
 			if err := busy(); !errors.Is(err, ErrSourceBusy) {
 				return err
 			}

@@ -13,7 +13,7 @@ A storage is checked (write, read back, delete a probe) before it is saved. One 
 
 ## Downloading
 
-Users with the `may_download` grant (and admins) download chapters of a work: chosen chapters, all, or all unread. A chapter already downloaded or queued by anyone isn't queued again. Each download is a task: it fetches the pages of the chapter's chosen copy through the source's plugin, within the source's limits across all users, and writes a CBZ:
+Users with the `may_download` grant (and admins) download chapters of a work: chosen chapters, all, or all unread. A chapter already downloaded or queued by anyone isn't queued again. Each download is a task: it fetches the pages of the chapter's chosen copy through the source's plugin, within the source's limits across all users and [after people](matching.md#who-goes-first-at-a-source), and writes a CBZ:
 
 - pages stored uncompressed as `0001.jpg`, `0002.png`, …;
 - `ComicInfo.xml` with series, number, volume, title, writer, artist, summary, genres, language, link, reading direction (`YesAndRightToLeft` for manga), age rating and Panelarr's IDs in `Notes`;

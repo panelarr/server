@@ -62,6 +62,8 @@ type harness struct {
 	dataDir string
 	// gate is the harness' backup read gate.
 	gate *importer.ReadGate
+	// limits are the sources' limits.
+	limits *limits.Registry
 	// release lets the demo job finish.
 	release chan struct{}
 }
@@ -217,7 +219,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &harness{t: t, st: st, auth: a, users: u, meta: m, metrics: deps.Metrics, queue: q, chs: chs, jobs: jm, hub: hub, srv: srv, release: release, dataDir: dataDir, gate: gate}
+	return &harness{t: t, st: st, auth: a, users: u, meta: m, metrics: deps.Metrics, queue: q, chs: chs, jobs: jm, hub: hub, srv: srv, release: release, dataDir: dataDir, gate: gate, limits: lim}
 }
 
 // client is an API client that keeps cookies, sends the CSRF token it was

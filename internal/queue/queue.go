@@ -456,24 +456,56 @@ func (q *Queue) keep(keys []*limits.Key) {
 // if a slot frees meanwhile: a later task must not overtake an earlier one.
 //
 // A task whose turn it is, but whose key's slots are taken by callers outside
-// the queue (searches), gets the next slot and keeps its worker and its place
-// in the kind free until then. Given to another task, they could be taken
+// the queue (searches, imports), has one kept for it when its turn among them
+// comes (see limits.Key.Keep), and keeps its worker and its place in the kind
+// free until then. Given to another task, they could be taken
 // each time a slot frees, and the task would wait for as long as people
 // search. At most one task per key waits like this, and the next claim
 // decides anew: a task that is due before it takes the worker.
 //
+// So that a few slow sources can't stop everyone else's work, tasks that wait
+// hold at most half of the workers and half of a kind's places. More of them
+// wait only where nothing else is due: the claim for a task that comes later
+// gives it their place. Half of one is one: a single worker, or the only place
+// of a kind, does stay free for a task that waits, as otherwise any long task
+// could take it before each time.
+//
 // It also returns the keys with a slot kept. On an error it still returns
 // both, to let go of them.
 func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int) (started []claimed, kept []*limits.Key, err error) {
-	perKind := map[string]int{}
+	type waiting struct {
+		kind string
+		key  *limits.Key
+	}
+	var (
+		perKind, keptOf = map[string]int{}, map[string]int{}
+		behind          []waiting // those over the half
+	)
+	fits := func(kind string) bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return q.byKind[kind]+perKind[kind] < q.kinds[kind].Concurrency
+	}
+	overHalf := func(kind string) bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return len(kept) >= max(1, q.Workers/2) || keptOf[kind] >= max(1, q.kinds[kind].Concurrency/2)
+	}
+	keep := func(w waiting) {
+		if w.key.Keep() {
+			kept = append(kept, w.key)
+			perKind[w.kind]++
+			keptOf[w.kind]++
+		}
+	}
 	fullKinds, fullKeys := map[string]bool{}, map[string]bool{}
-	for {
+	for more := true; more; {
 		for _, k := range q.limits.Full() {
 			fullKeys[k] = true
 		}
 		kinds = slices.DeleteFunc(kinds, func(k string) bool { return fullKinds[k] })
 		if len(kinds) == 0 {
-			return started, kept, nil
+			break
 		}
 		keys := slices.AppendSeq([]string{}, maps.Keys(fullKeys))
 		cands, err := dbq.ClaimCandidates(ctx, db.ClaimCandidatesParams{Kinds: kinds, FullKeys: keys, Lim: claimBatch})
@@ -487,10 +519,7 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			if fullKinds[c.Kind] || fullKeys[c.LimitKey] {
 				continue
 			}
-			q.mu.Lock()
-			fits := q.byKind[c.Kind]+perKind[c.Kind] < q.kinds[c.Kind].Concurrency
-			q.mu.Unlock()
-			if !fits {
+			if !fits(c.Kind) {
 				fullKinds[c.Kind] = true
 				continue
 			}
@@ -499,9 +528,10 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 				key = q.limits.For(c.LimitKey)
 				if !key.TryAcquire() {
 					fullKeys[c.LimitKey] = true
-					if key.Keep() {
-						kept = append(kept, key)
-						perKind[c.Kind]++
+					if w := (waiting{c.Kind, key}); overHalf(c.Kind) {
+						behind = append(behind, w)
+					} else {
+						keep(w)
 					}
 					continue
 				}
@@ -516,10 +546,14 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			perKind[c.Kind]++
 			started = append(started, claimed{task: t, key: key})
 		}
-		if len(cands) < claimBatch {
-			return started, kept, nil
+		more = len(cands) == claimBatch
+	}
+	for _, w := range behind {
+		if len(started)+len(kept) < free && fits(w.kind) {
+			keep(w)
 		}
 	}
+	return started, kept, nil
 }
 
 func (q *Queue) start(t db.Task, key *limits.Key) {

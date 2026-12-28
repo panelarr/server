@@ -14,7 +14,9 @@ import (
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 
 	"github.com/panelarr/server/internal/events"
+	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/meta"
+	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/store/db"
 	"github.com/panelarr/server/internal/textmatch"
 )
@@ -49,6 +51,45 @@ func (s *Service) SourceDetails(ctx context.Context, workID uuid.UUID) (db.WorkS
 // whoever may see the work.
 func (s *Service) CoverImage(ctx context.Context, sourceID, ref string) (contentType string, data []byte, err error) {
 	return s.host.Image(ctx, adminViewer.plugins(), sourceID, ref)
+}
+
+// CoverTurn waits until a cover may be fetched through a source, within the
+// source's image limits and after the pages people read. done gives the turn
+// back. ErrSourceBusy when it doesn't come before ctx's deadline.
+func (s *Service) CoverTurn(ctx context.Context, sourceID string) (done func(), err error) {
+	// A source that can't be used says so now, not after a wait.
+	if _, err := s.host.Source(ctx, sourceID, adminViewer.plugins()); err != nil {
+		return nil, err
+	}
+	name := plugins.ImageKey(sourceID)
+	if _, ok := s.limits.Limit(name); !ok {
+		return func() {}, nil // its plugin hasn't said what they are yet
+	}
+	busy := func(err error) error {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+		return ErrSourceBusy
+	}
+	// The rate first, then the slot: a cover that holds a slot while it waits
+	// for the rate would keep a page from it. One cover at a time does both, or
+	// many could have their turn at the rate, wait for a slot, and then go at
+	// once.
+	front := "cover:" + sourceID
+	s.limits.Set(front, limits.Limit{Concurrency: 1})
+	first := s.limits.For(front)
+	if err := first.Acquire(ctx, limits.Background); err != nil {
+		return nil, busy(err)
+	}
+	defer first.Release()
+	key := s.limits.For(name)
+	if err := key.Wait(ctx, limits.Background); err != nil {
+		return nil, busy(err)
+	}
+	if err := key.Acquire(ctx, limits.Background); err != nil {
+		return nil, busy(err)
+	}
+	return key.Release, nil
 }
 
 // addWithoutEntry is AddFromSource for a person who wants the series also

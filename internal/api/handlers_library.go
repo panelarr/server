@@ -316,13 +316,18 @@ func (s *Server) workCoverImage(ctx context.Context, w db.Work) (imagecache.Imag
 	if err != nil {
 		return imagecache.Image{}, err
 	}
-	return s.deps.Images.GetWith(ctx, "source\x00"+d.SourceID+"\x00"+w.CoverUrl, func(ctx context.Context) (string, io.Reader, error) {
+	return s.deps.Images.GetInTurn(ctx, "source\x00"+d.SourceID+"\x00"+w.CoverUrl, s.coverTurn(d.SourceID), func(ctx context.Context) (string, io.Reader, error) {
 		ct, data, err := s.deps.Library.CoverImage(ctx, d.SourceID, w.CoverUrl)
 		if err != nil {
 			return "", nil, err
 		}
 		return ct, bytes.NewReader(data), nil
 	})
+}
+
+// coverTurn has a cover wait for its turn in its source's image limits.
+func (s *Server) coverTurn(sourceID string) imagecache.Turn {
+	return func(ctx context.Context) (func(), error) { return s.deps.Library.CoverTurn(ctx, sourceID) }
 }
 
 // MatchWork queues matching of a work.

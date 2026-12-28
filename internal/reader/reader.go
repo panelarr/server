@@ -197,7 +197,7 @@ func (s *Service) sourcePages(ctx context.Context, v library.Viewer, vv chapters
 	if pages, ok := s.pages.get(vv.ID); ok {
 		return pages, nil
 	}
-	if err := s.limits.For("source:" + vv.SourceID).Wait(ctx); err != nil {
+	if err := s.limits.For("source:"+vv.SourceID).Wait(ctx, limits.Person); err != nil {
 		return nil, err
 	}
 	list, err := s.host.Pages(ctx, v.Plugins(), vv.SourceID, vv.Key)
@@ -382,15 +382,17 @@ func (s *Service) Page(ctx context.Context, v library.Viewer, chapterID uuid.UUI
 		return "", nil, ErrPageNotFound
 	}
 	// Images have their own budget (the plugin's image limits, or the
-	// network profile's).
+	// network profile's). In it, somebody reading goes before covers and
+	// downloads.
 	key := s.limits.For(plugins.ImageKey(vv.SourceID))
-	if err := key.Acquire(ctx); err != nil {
+	if err := key.Acquire(ctx, limits.Person); err != nil {
 		return "", nil, err
 	}
 	defer key.Release()
 	// Errors that may pass are tried again, each attempt paced by the
 	// budget.
-	ct, data, err := s.host.PageImage(ctx, v.Plugins(), vv.SourceID, pages[index].ref, key.Wait)
+	wait := func(ctx context.Context) error { return key.Wait(ctx, limits.Person) }
+	ct, data, err := s.host.PageImage(ctx, v.Plugins(), vv.SourceID, pages[index].ref, wait)
 	if err != nil {
 		// The page list may be stale (expired links): list again next time.
 		s.pages.drop(vv.ID)

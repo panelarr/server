@@ -207,7 +207,7 @@ is an answer):
 
 | | When | Why |
 |---|---|---|
-| It hangs | 3 reads failed that each took 30 seconds or more, or ran out of time | Each one holds the import, one of the source's slots and one of the two preview places for minutes |
+| It hangs | 3 reads failed that each took 30 seconds or more, or ran out of time | Each one holds the import, one of the source's slots and one of the two places for backups' previews for minutes |
 | It refuses | 20 reads in a row failed, over at least 2 minutes | A refusal costs next to nothing, and the source may only be restarting or have asked us to slow down |
 
 So a silent source costs a run at most about 15 minutes, however many series it has (6 when its plugin gives up
@@ -261,7 +261,7 @@ user's imports are read, so a dead import never blocks a new one.
 
 | State | Means | Goes to |
 |---|---|---|
-| `previewing` | `import.preview` matches the series | `preview`; `cancelled` (`POST …/cancel`); `failed` |
+| `previewing` | `import.preview` (a list's: `import.preview_list`) matches the series | `preview`; `cancelled` (`POST …/cancel`); `failed` |
 | `preview` | Every series is matched; nothing changed yet | `applying` (`POST …/apply`) |
 | `applying` | `import.apply` goes through the series | `done`; `cancelled`; `failed` |
 | `done` | Every series was gone through | (resolving a series applies it, the state stays) |
@@ -681,8 +681,9 @@ suggested. The catalogue is searched with the first 500 bytes of a title and com
 
 #### What a preview asks of the metadata service
 
-Items are matched one after another, so an import has one call in flight at any time, and at most two previews run at once
-on a server. There is no pause between items: the next call waits for the last one's answer, so a slow service is asked less.
+Items are matched one after another, so an import has one call in flight at any time, and at most four previews run at once
+on a server: two of backups and two of lists. A list asks no source, so it doesn't wait for a place behind backups, which
+may wait long for theirs. There is no pause between items: the next call waits for the last one's answer, so a slow service is asked less.
 
 | Item | Calls |
 |---|---|

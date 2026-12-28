@@ -34,10 +34,27 @@ People who may add series (`may_add`, and admins) look for something to add by s
 
 - **Which sources.** Those that are on, can search, and that the user's source grants and rating ceiling allow. What a source returns carries no rating, so where the instance hides unrated works only sources rated safe are searched, by admins too.
 - **Marks.** A result that is already a work carries its ID and whether it is in the user's library. A work the user may not see leaves no mark.
-- **Limits.** Every request to the source takes part in its limits (see below), together with matching, update checks and reading. A person waits at most 10 seconds for a turn, then gets `429 source_busy` with `Retry-After`. Queued work of a source (update checks, matching, downloads) that is due while searches take its slots gets the next free one, before the people waiting; once queued work has all the slots, the next one goes to who waits longest. So they take turns and neither shuts the other out (see [Background work](configuration.md#background-work)). Each user has one request at a source at a time, so one person can't take all of it. A source has a minute to answer. A series read is two requests (the series, then its chapters), each with its own minute, so a source that hangs can hold its slot a little over two minutes, the waits included.
-- **Everything else that asks a source** takes the same turns. Adding a series from a source (`POST /library/from-source`, or `POST /library` with `source`), attaching one by source and key, searching a work's source by hand, choosing an entry on an applied import, and the admins' browsing (popular, latest, search, filters, series, chapters) are a person waiting: `429 source_busy` after 10 seconds, `502 source_failed` when the source doesn't answer, and nothing is half added. An import's preview and apply read series as queued work: they wait for their turn as long as it takes, so a busy source makes an import slower and never fails one of its series, and the source has 5 minutes to answer (more than a plugin may take for a call).
-- **What doesn't.** Attaching by URL asks the plugins which source the URL belongs to, so there is no source to take a turn at. The reader's list of a chapter's pages keeps the source's rate but takes no slot, so reading never waits behind searches. Page images, read or downloaded, have the source's image limits (those its plugin or network profile declares). Covers that the server fetches through a source aren't limited yet.
+- **Limits.** Every request to the source takes part in its limits (see below), together with matching, update checks and reading. A person waits at most 10 seconds for a turn, then gets `429 source_busy` with `Retry-After`. Who goes next is in [Who goes first](#who-goes-first-at-a-source). Each user has one request at a source at a time, so one person can't take all of it. A source has a minute to answer. A series read is two requests (the series, then its chapters), each with its own minute, so a source that hangs can hold its slot a little over two minutes, the waits included.
+- **Everything else that asks a source** takes the same turns. Adding a series from a source (`POST /library/from-source`, or `POST /library` with `source`), attaching one by source and key, searching a work's source by hand, choosing an entry on an applied import, and the admins' browsing (popular, latest, search, filters, series, chapters) are a person waiting: `429 source_busy` after 10 seconds, `502 source_failed` when the source doesn't answer, and nothing is half added. An import's preview and apply read series as background work: they wait for their turn, after people, as long as it takes, so a busy source makes an import slower and never fails one of its series, and the source has 5 minutes to answer (more than a plugin may take for a call).
+- **What doesn't.** Attaching by URL asks the plugins which source the URL belongs to, so there is no source to take a turn at. The reader's list of a chapter's pages keeps the source's rate but takes no slot, so reading never waits behind searches. Page images, read or downloaded, have the source's image limits (those its plugin or network profile declares). So do covers that the server fetches through a source, whoever asks for them.
 - **What a source says** is cut like what is kept of an unmatched work; at most 200 results of a page and 10,000 chapters of a series are passed on. A result without a key or with one over 2,000 characters is left out, as is a second result with the same key; a chapter number or upload date that can't be written is left out of its chapter.
+
+### Who goes first at a source
+
+Everything that waits at a source stands in one line, for a slot as for the source's rate, and the same goes for its image limits. There are two classes:
+
+| | A person is waiting | Background work |
+|---|---|---|
+| The source's slots and rate | searches, browsing, adding, attaching, choosing on an applied import, a chapter's list of pages | imports, matching, update checks, downloads |
+| Its image slots and rate | the page images people read | covers, downloaded pages |
+
+- **People go first**, each class in the order they came. A call that is going on is never cut short, so with one slot a person waits for that one to end.
+- **Background work isn't shut out:** while it waits, it gets a turn after every four people, however many more come.
+- **Tasks and imports take turns** among the background work. A task holds no slot while it waits; one is kept for it when its turn comes (see [Background work](configuration.md#background-work)).
+- **Covers wait for the rate first and take a slot only then**, one cover at a time, so a cover that waits doesn't keep a slot from a page.
+- **Who gives up leaves the line** without using a turn: a person after 10 seconds, a cover after 30, and a cover nobody's browser waits for any more at once. A wait for the rate that can't end in time isn't begun. A cover without a turn answers `429 source_busy` (a work's own cover `502 image_unavailable`), and the next request for it tries again.
+
+What this doesn't do: a download keeps its slot at the source for the whole chapter, so where a source has only one, people may find it busy during a download. Downloaded pages keep the image rate but take no image slot.
 
 ## Adding from a source
 
@@ -71,7 +88,7 @@ Where the server asks the catalogue about a work:
 | Finding the work of an entry, marking catalogue results as in the library | Never found by an entry |
 | Matching on the other sources | Not by itself. When someone with `may_manage_matches` runs it, the source's titles and people are used |
 | Scoring a pasted URL that was a guess | The source's titles |
-| Cover | Fetched through the source's plugin and cached; never from the address directly |
+| Cover | Fetched through the source's plugin, within its image limits, and cached; never from the address directly |
 | ComicInfo of downloads | People, genres and description from the source; no entry in the notes |
 | Imports | Found by its series, added for a user who doesn't have it, and its reading placed; without asking the catalogue about it |
 

@@ -3244,6 +3244,10 @@ paths:
         Only image links the server handed out work (they are signed); the
         image is fetched through the source's plugin and cached. Stays open
         to users: a work's series carry these links for their covers.
+
+        A cover takes part in the source's image limits, after the pages
+        people read: `429 source_busy` with `Retry-After` when its turn
+        doesn't come within 30 seconds.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/SourceId"
@@ -5216,7 +5220,7 @@ paths:
       summary: Preview your draft
       description: |
         Closes a draft and starts matching its items (task
-        `import.preview`): `202` with the import in state `previewing`.
+        `import.preview_list`): `202` with the import in state `previewing`.
         Progress is reported by `import.progress` and `import.finished` on
         your event stream, and by `GET /me/imports/{id}`. Items can't be
         added any more.

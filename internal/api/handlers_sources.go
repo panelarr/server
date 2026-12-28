@@ -21,6 +21,7 @@ import (
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/imagecache"
+	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/users"
 )
@@ -325,7 +326,7 @@ func (s *Server) SourceImage(ctx context.Context, req apigen.SourceImageRequestO
 			return s.deps.Plugins.SourceIcon(ctx, v, req.SourceId, req.Params.Ref)
 		})
 	} else {
-		img, err = s.deps.Images.GetWith(ctx, "source\x00"+req.SourceId+"\x00"+req.Params.Ref, func(ctx context.Context) (string, io.Reader, error) {
+		img, err = s.deps.Images.GetInTurn(ctx, "source\x00"+req.SourceId+"\x00"+req.Params.Ref, s.coverTurn(req.SourceId), func(ctx context.Context) (string, io.Reader, error) {
 			ct, data, err := s.deps.Plugins.Image(ctx, v, req.SourceId, req.Params.Ref)
 			if err != nil {
 				return "", nil, err
@@ -335,6 +336,12 @@ func (s *Server) SourceImage(ctx context.Context, req apigen.SourceImageRequestO
 	}
 	if errors.Is(err, imagecache.ErrNotImage) {
 		return nil, NewProblem(http.StatusNotFound, CodeNotFound, "not a usable image")
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err() // nobody waits for it any more
+	}
+	if errors.Is(err, library.ErrSourceBusy) {
+		return nil, searchError(ctx, err)
 	}
 	if err != nil {
 		return nil, s.imageError(ctx, err, icon, "source", req.SourceId)

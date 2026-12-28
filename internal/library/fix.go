@@ -138,12 +138,9 @@ func (s *Service) AttachRef(ctx context.Context, v Viewer, workID uuid.UUID, ref
 	if _, err := s.Get(ctx, v, workID); err != nil {
 		return db.SourceSeries{}, err
 	}
-	se, err := s.host.Series(ctx, v.plugins(), ref.SourceID, ref.Key)
+	se, err := s.PersonSeries(ctx, v, ref)
 	if err != nil {
 		return db.SourceSeries{}, err
-	}
-	if se.GetKey() == "" {
-		se.Key = ref.Key
 	}
 	return s.attachSeries(ctx, v, workID, ref.SourceID, se, origin, Evidence{MatchedTitle: se.GetTitle(), TitleScore: 1})
 }
@@ -244,7 +241,8 @@ type FromSource struct {
 // catalogue doesn't answer, withoutEntry adds the series as a work without an
 // entry (see addUnmatched) instead of offering entries.
 func (s *Service) AddFromSource(ctx context.Context, v Viewer, ref SourceRef, withoutEntry bool) (FromSource, error) {
-	se, err := s.host.Series(ctx, v.plugins(), ref.SourceID, ref.Key)
+	// Read once: what is added below doesn't ask the source again.
+	se, err := s.PersonSeries(ctx, v, ref)
 	if err != nil {
 		return FromSource{}, err
 	}
@@ -258,7 +256,7 @@ func (s *Service) AddFromSource(ctx context.Context, v Viewer, ref SourceRef, wi
 		return FromSource{}, err
 	}
 	if m.Strong != nil {
-		added, err := s.Add(ctx, v, m.Strong.Entry.GetId(), &ref)
+		added, err := s.addRead(ctx, v, m.Strong.Entry.GetId(), ref.SourceID, se)
 		if err != nil {
 			return FromSource{}, err
 		}
@@ -464,7 +462,15 @@ func (s *Service) SearchSource(ctx context.Context, v Viewer, workID uuid.UUID, 
 	if _, err := s.Get(ctx, v, workID); err != nil {
 		return SourceSearch{}, err
 	}
-	p, err := s.host.Search(ctx, v.plugins(), sourceID, query, page, filters)
+	need := "search"
+	if query == "" {
+		need = "filters" // a search by filters alone (see plugins.Host.Search)
+	}
+	var p plugins.Page
+	err := s.CallSource(ctx, v.UserID, v.plugins(), sourceID, need, func(ctx context.Context) (err error) {
+		p, err = s.host.Search(ctx, v.plugins(), sourceID, query, page, filters)
+		return err
+	})
 	if err != nil {
 		return SourceSearch{}, err
 	}

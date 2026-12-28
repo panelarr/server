@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
+	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/events"
@@ -290,7 +292,25 @@ func (s *Service) Add(ctx context.Context, v Viewer, entryID string, attach *Sou
 
 // AddWith is Add with options.
 func (s *Service) AddWith(ctx context.Context, v Viewer, entryID string, attach *SourceRef, opts AddOptions) (Added, error) {
-	return again(func() (Added, error) { return s.addEntry(ctx, v, entryID, attach, opts) })
+	var from *toAttach
+	if attach != nil {
+		ref := *attach
+		// Read once, however often the add runs.
+		from = &toAttach{ref.SourceID, sync.OnceValues(func() (*sourcev1.Series, error) { return s.PersonSeries(ctx, v, ref) })}
+	}
+	return again(func() (Added, error) { return s.addEntry(ctx, v, entryID, from, opts) })
+}
+
+// addRead is Add with a series that was read from its source already.
+func (s *Service) addRead(ctx context.Context, v Viewer, entryID, sourceID string, se *sourcev1.Series) (Added, error) {
+	from := &toAttach{sourceID, func() (*sourcev1.Series, error) { return se, nil }}
+	return again(func() (Added, error) { return s.addEntry(ctx, v, entryID, from, AddOptions{}) })
+}
+
+// toAttach is a series to attach to a work that is being added.
+type toAttach struct {
+	sourceID string
+	read     func() (*sourcev1.Series, error)
 }
 
 // again runs an add that met its work changing over: it lost its entry again
@@ -304,10 +324,18 @@ func again(add func() (Added, error)) (Added, error) {
 	return add()
 }
 
-func (s *Service) addEntry(ctx context.Context, v Viewer, entryID string, attach *SourceRef, opts AddOptions) (Added, error) {
+func (s *Service) addEntry(ctx context.Context, v Viewer, entryID string, attach *toAttach, opts AddOptions) (Added, error) {
 	e, err := s.meta.GetEntry(ctx, entryID, "", v.meta())
 	if err != nil {
 		return Added{}, err
+	}
+	// Before anything is written: a source that is busy or fails leaves
+	// nothing half added.
+	var se *sourcev1.Series
+	if attach != nil {
+		if se, err = attach.read(); err != nil {
+			return Added{}, err
+		}
 	}
 	row, err := s.st.UpsertWork(ctx, workParams(e))
 	if err != nil {
@@ -315,7 +343,11 @@ func (s *Service) addEntry(ctx context.Context, v Viewer, entryID string, attach
 	}
 	w := workOf(row)
 	if attach != nil {
-		if _, err := s.AttachRef(ctx, v, w.ID, *attach, OriginManual); err != nil {
+		if _, err := s.Get(ctx, v, w.ID); err != nil {
+			return Added{}, err
+		}
+		ev := Evidence{MatchedTitle: se.GetTitle(), TitleScore: 1}
+		if _, err := s.attachSeries(ctx, v, w.ID, attach.sourceID, se, OriginManual, ev); err != nil {
 			return Added{}, err
 		}
 	}

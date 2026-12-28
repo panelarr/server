@@ -4,9 +4,13 @@ package library_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
+
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/store/db"
 )
 
@@ -33,13 +37,19 @@ func TestAttachImported(t *testing.T) {
 	}
 	attach := func(key, want string) {
 		t.Helper()
-		got, err := f.lib.AttachImported(ctx, f.user, w, "fake:1001", key)
+		got, err := f.lib.AttachImported(ctx, f.user, w, "fake:1001", key, f.lib.QueuedSeries)
 		if err != nil || got != want {
 			t.Fatalf("attach %s: %q %v, want %q", key, got, err, want)
 		}
 	}
-	// The same series: nothing to do.
-	attach("/series/1", library.ImportAttachedBefore)
+	// The same series: nothing to do, and the source isn't asked.
+	if got, err := f.lib.AttachImported(ctx, f.user, w, "fake:1001", "/series/1",
+		func(context.Context, plugins.Viewer, library.SourceRef) (*sourcev1.Series, error) {
+			t.Error("read a series that is attached already")
+			return nil, errors.New("not read")
+		}); err != nil || got != library.ImportAttachedBefore {
+		t.Fatalf("attached before: %q %v", got, err)
+	}
 	// Another series: the attached one stays, the import's is a candidate.
 	attach("/series/3", library.ImportKeptOther)
 	if se := series("/series/1"); se.State != library.StateAttached || se.Origin != library.OriginManual {
@@ -62,7 +72,7 @@ func TestAttachImported(t *testing.T) {
 		t.Fatalf("attached: %+v", se)
 	}
 	// A series the source doesn't have isn't attached.
-	got, err := f.lib.AttachImported(ctx, f.user, w, "fake:2001", "/no/such/series")
+	got, err := f.lib.AttachImported(ctx, f.user, w, "fake:2001", "/no/such/series", f.lib.QueuedSeries)
 	if err != nil || got != library.ImportUnavailable {
 		t.Fatalf("unknown series: %q %v", got, err)
 	}

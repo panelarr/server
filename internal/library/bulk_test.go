@@ -83,7 +83,7 @@ func TestBulkAddsWait(t *testing.T) {
 			first = added.Work.ID
 		}
 	}
-	if got, err := f.lib.AttachImported(ctx, f.user, first, "fake:1001", "/series/1"); err != nil || got != library.ImportAttached {
+	if got, err := f.lib.AttachImported(ctx, f.user, first, "fake:1001", "/series/1", f.lib.QueuedSeries); err != nil || got != library.ImportAttached {
 		t.Fatalf("attach: %q %v", got, err)
 	}
 

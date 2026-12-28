@@ -189,6 +189,22 @@ where it stopped. It finds the work in this order:
    found on a source).
 3. **The backup's own title and people**, when the source isn't usable or doesn't answer.
 
+Reading a series takes its turn in the source's [limits](matching.md#searching-the-sources), as queued work: the
+preview and apply wait for it as long as it takes and stay in their state meanwhile. A busy source makes an import
+slower; it is never taken for a source that didn't answer. So a large import from one source takes a while, in the
+background: at the default limits (2 requests at once, 2 a second) 1,000 series take roughly 10 minutes to preview and
+30 to apply, where the first matching and chapter checks of the new works share the source's rate.
+
+A source has 5 minutes to answer (a plugin may take two for one call). A series it doesn't answer for is never
+`not_found`: unless the backup's own title finds the work for certain, it is `needs_choice`, with a message that says
+so. A series that is attached to its work already isn't read again.
+
+Choosing an entry on an import that was applied already has somebody waiting: it answers `429 source_busy` after a few
+seconds, or `502 source_failed` when the source doesn't answer, and changes nothing. Many choices in one call don't
+wait for that over and over: after a source gave one of them no turn or no answer, the later ones for it are refused
+without asking, and after 30 seconds so is every further choice that needs a source. The others go through, and the
+refused ones can be sent again.
+
 Matching never guesses. A work counts as clear only with exactly one catalogue entry that has the exact title and a
 shared author; anything else is a set of candidates. The catalogue is searched past the user's content rating limit,
 so a series above the limit is reported as such instead of "not found". Entries above the limit are never offered as

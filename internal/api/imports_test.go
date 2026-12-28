@@ -145,7 +145,12 @@ type importFixture struct {
 // names are made up.
 func newImportFixture(t *testing.T, sources bool, wrap ...func(*plugintest.Fake) plugin.Plugin) importFixture {
 	t.Helper()
-	h := newHarness(t)
+	return newImportFixtureOn(t, newHarness(t), sources, wrap...)
+}
+
+// newImportFixtureOn is newImportFixture on a harness of the caller's.
+func newImportFixtureOn(t *testing.T, h *harness, sources bool, wrap ...func(*plugintest.Fake) plugin.Plugin) importFixture {
+	t.Helper()
 	admin, _ := h.setupAdmin()
 	fake := metatest.New(t)
 	fake.SetProviders(map[string]int64{"books": 4})

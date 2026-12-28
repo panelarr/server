@@ -5,15 +5,25 @@ package importer
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/meta"
 	"github.com/panelarr/server/internal/store/db"
 )
 
 // MaxChoices is how many choices one call makes.
 const MaxChoices = 100
+
+// DefaultChoicesTime is how long one call of many choices goes on reading
+// series at their sources. A choice under way is finished; the later ones
+// that need a source are refused with ErrChoicesTooLong.
+const DefaultChoicesTime = 30 * time.Second
+
+// ErrChoicesTooLong: the call had taken too long to make this choice too.
+var ErrChoicesTooLong = errors.New("importer: the call had taken too long to make this choice too")
 
 // ErrChoiceTwice: an earlier choice of the same call is for the same item.
 var ErrChoiceTwice = errors.New("importer: an earlier choice of this call is for the same series")
@@ -31,10 +41,18 @@ type Chosen struct {
 	Err  error
 }
 
+// SetChoicesTime changes DefaultChoicesTime, before the server serves.
+func (s *Service) SetChoicesTime(d time.Duration) { s.choicesTime = d }
+
 // ResolveMany makes choices one after another, as Resolve does, and answers
 // for each: one that is refused doesn't stop the others. A choice that was
 // made before (a repeated call) counts as made. The error is for the whole
 // call: no such import, or it runs.
+//
+// So that somebody gets their answer, choices that need a source which gave
+// this call no turn or no answer are refused without asking it again, and
+// after DefaultChoicesTime so is every choice that needs a source. A refused
+// choice changes nothing and can be sent again.
 func (s *Service) ResolveMany(ctx context.Context, userID, id uuid.UUID, choices []Choice) ([]Chosen, error) {
 	imp, err := s.Get(ctx, userID, id)
 	if err != nil {
@@ -46,6 +64,19 @@ func (s *Service) ResolveMany(ctx context.Context, userID, id uuid.UUID, choices
 	out := make([]Chosen, len(choices))
 	seen := make(map[int32]bool, len(choices))
 	var unreachable error
+	began, within := s.now(), s.choicesTime
+	refused := map[string]error{} // by source
+	var asked string              // the source the choice at hand reads from
+	mayRead := func(sourceID string) error {
+		if err := refused[sourceID]; err != nil {
+			return err
+		}
+		if s.now().Sub(began) >= within {
+			return ErrChoicesTooLong
+		}
+		asked = sourceID
+		return nil
+	}
 	for i, c := range choices {
 		if seen[c.Idx] {
 			out[i].Err = ErrChoiceTwice
@@ -56,7 +87,8 @@ func (s *Service) ResolveMany(ctx context.Context, userID, id uuid.UUID, choices
 			out[i].Err = unreachable // don't wait for a timeout a hundred times
 			continue
 		}
-		out[i].Item, out[i].Err = s.Resolve(ctx, userID, id, c.Idx, c.Resolution)
+		asked = ""
+		out[i].Item, out[i].Err = s.resolve(ctx, userID, id, c.Idx, c.Resolution, mayRead)
 		if errors.Is(out[i].Err, ErrItemState) {
 			if it, ok := s.chosenBefore(ctx, id, c); ok {
 				out[i] = Chosen{Item: it}
@@ -65,8 +97,12 @@ func (s *Service) ResolveMany(ctx context.Context, userID, id uuid.UUID, choices
 		if err := ctx.Err(); err != nil {
 			return nil, err // the caller is gone; the choices made stay
 		}
-		if meta.Unreachable(out[i].Err) {
-			unreachable = out[i].Err
+		switch err := out[i].Err; {
+		case errors.Is(err, library.ErrSourceBusy), errors.Is(err, library.ErrSourceSilent):
+			// Also when the answer didn't come: not the catalogue's fault.
+			refused[asked] = err
+		case meta.Unreachable(err):
+			unreachable = err
 		}
 	}
 	return out, nil

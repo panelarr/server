@@ -143,6 +143,39 @@ func TestAddWithoutEntry(t *testing.T) {
 	}
 }
 
+// TestAddAgainAfterDetach: the only series of a work without an entry was
+// detached by hand; adding it again attaches it and its chapters are back.
+// Where it was rejected on another work, it stays rejected.
+func TestAddAgainAfterDetach(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixture(t)
+	ctx := context.Background()
+	detach := func(work uuid.UUID) {
+		t.Helper()
+		series, err := f.h.st.ListSourceSeries(ctx, work)
+		if err != nil || len(series) != 1 {
+			t.Fatalf("series %+v (%v)", series, err)
+		}
+		call[apigen.SourceSeries](f.admin, http.MethodPost, fmt.Sprintf("/api/v1/works/%s/series/%s/detach", work, series[0].ID), nil, 200)
+	}
+	other := call[apigen.LibraryEntry](f.user, http.MethodPost, "/api/v1/library", map[string]any{
+		"entry_id": "e1", "source": map[string]string{"source_id": "fake:1001", "key": "/series/3"}}, 201).Work.Id
+	detach(other)
+
+	work := addOrbit(t, f.user).Work.Id
+	waitChapters(t, f.user, work.String(), threeChapters)
+	detach(work)
+	waitChapters(t, f.user, work.String(), func(cs []apigen.UnifiedChapter) bool { return len(cs) == 0 })
+
+	if again := addOrbit(t, f.user); again.Work.Id != work || again.Work.AttachedSources != 1 {
+		t.Errorf("again %+v", again.Work)
+	}
+	waitChapters(t, f.user, work.String(), threeChapters)
+	if series, err := f.h.st.ListSourceSeries(ctx, other); err != nil || len(series) != 1 || series[0].State != "rejected" {
+		t.Errorf("on the other work %+v (%v)", series, err)
+	}
+}
+
 func comicInfoOf(t *testing.T, h *harness, chapter uuid.UUID) string {
 	t.Helper()
 	file, err := h.st.GetChapterFile(context.Background(), chapter)

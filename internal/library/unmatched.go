@@ -151,6 +151,7 @@ func (s *Service) addUnmatched(ctx context.Context, v Viewer, sourceID string, s
 		s.hub.Publish("library.changed", map[string]any{"work_id": out.Work.ID}, events.Audience{Users: []uuid.UUID{v.UserID}})
 	}
 	s.hooks.SeriesAttached(ctx, series, false)
+	s.hooks.WorkChanged(ctx, out.Work.ID)
 	s.notify(ctx, out.Work.ID)
 	return out, nil
 }
@@ -177,6 +178,11 @@ func createUnmatched(ctx context.Context, q *db.Queries, userID uuid.UUID, sourc
 		State: StateAttached, Origin: OriginManual, Score: 1, Evidence: Evidence{MatchedTitle: se.GetTitle(), TitleScore: 1}.json(),
 	})
 	if err != nil {
+		return fail(err)
+	}
+	// The upsert keeps the state of a row that exists, such as one that was
+	// detached by hand.
+	if series, err = q.SetSourceSeriesState(ctx, db.SetSourceSeriesStateParams{ID: series.ID, State: StateAttached, Origin: OriginManual}); err != nil {
 		return fail(err)
 	}
 	if err := q.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{

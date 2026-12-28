@@ -264,3 +264,38 @@ func TestRetryAfterReleaseTakesSlotAgain(t *testing.T) {
 		return left == 0
 	})
 }
+
+// Giving a slot back wakes the queue: a task that is due takes a free slot of
+// the source without waiting for the next poll.
+func TestReleaseSlotWakesQueue(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.q.Poll = time.Hour // only wake-ups
+	f.limits.Set("source:a", limits.Limit{Concurrency: 2})
+	release, started := make(chan struct{}), make(chan struct{}, 2)
+	f.q.Register("demo.download", queue.Kind{Handler: func(ctx context.Context, task *queue.Task) (any, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			task.ReleaseSlot()
+		case <-ctx.Done():
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	next := func(what string) {
+		t.Helper()
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out: " + what)
+		}
+	}
+	insertWaiting(t, f, "demo.download", "source:a", 1)
+	f.start(t)
+	next("the first task")
+	// Due without a wake-up of its own.
+	insertWaiting(t, f, "demo.download", "source:a", 1)
+	release <- struct{}{}
+	next("the second task")
+}

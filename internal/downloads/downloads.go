@@ -243,6 +243,9 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 		return nil, err
 	}
 	pages, err := s.host.Pages(ctx, adminView, v.SourceID, v.SourceChapter.Key)
+	// The images have limits of their own, and fetching them can take long:
+	// people and imports reach the source meanwhile.
+	t.ReleaseSlot()
 	if err != nil {
 		return nil, plugins.TaskError(err, plugin.CodeInvalidArgument)
 	}

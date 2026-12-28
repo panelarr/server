@@ -1,6 +1,6 @@
 # Works and source matching
 
-Panelarr keeps **one work per actual work**, not one per site. A work is created from an entry of the metadata catalogue the first time anyone adds it; everyone who adds the same entry shares that work. Each user's library is the list of works they follow.
+Panelarr keeps **one work per actual work**, not one per site. A work is created from an entry of the metadata catalogue the first time anyone adds it; everyone who adds the same entry shares that work. A series the catalogue doesn't have can be [a work without an entry](#works-without-a-metadata-entry). Each user's library is the list of works they follow.
 
 ## How a work finds its series on the sources
 
@@ -32,9 +32,42 @@ A pasted URL is offered to every enabled plugin that has a source the user may u
 
 A series found while browsing a source (an admin view) can be added directly. The server searches the catalogue with the series' titles; when the entry is clear (an exact title and a shared author, and only one such entry) the work is added with the series attached. Otherwise the likely entries are offered to pick from.
 
+## Works without a metadata entry
+
+A person who wants a series the catalogue doesn't know, or not clearly, adds it from its source with `without_entry` (`POST /library/from-source`). Only that makes such a work: imports, matching and jobs never do. It also works with no metadata provider, and when the metadata service is down or not set up (it gets 15 seconds to answer).
+
+What happens, in order:
+
+1. A clear entry is used, as without `without_entry`.
+2. A work that has this series attached is used: one in the user's library first, then one with an entry, then the oldest, and only one the user may see.
+3. Otherwise a work without an entry is created with the series attached, and what the source says about it: title, other titles, authors, artists, description, genres, status and cover. Steps 2 and 3 hold a lock on the source and the series' key, so people who add it at the same moment share one work.
+
+The add is refused (`series_refused`) when the series clearly is an entry above the user's ceiling or the instance's limit (dropping the metadata would drop its rating), when only works the user may not see have it, and when the instance hides unrated works. The answer is the same each time, so that it says nothing about works the user may not see.
+
+In the API such a work has `unmatched: true` and an empty `entry_id`; `GET /works/{work_id}` returns what the source said as `details`. `PUT /library/{work_id}` puts a work that exists into a library again, with or without an entry.
+
+It is **a work like any other without a content rating**: everyone who may use one of its sources sees it, unless the instance hides unrated works, and then those who have it in their library keep it. The rating of the source adds no rule of its own; as for every work, reading from a source needs that source to be within the user's ceiling.
+
+Where the server asks the catalogue about a work:
+
+| Where | Without an entry |
+|---|---|
+| Daily refresh (`works.refresh`) | Skipped: the work stays as its source described it |
+| Looking for merged entries ([joining.md](joining.md)) | Skipped: it has no entry that could be merged, and it is never in a pair |
+| Finding the work of an entry, marking catalogue results as in the library | Never found by an entry |
+| Matching on the other sources | Not by itself. When someone with `may_manage_matches` runs it, the source's titles and people are used |
+| Scoring a pasted URL that was a guess | The source's titles |
+| Cover | Fetched through the source's plugin and cached; never from the address directly |
+| ComicInfo of downloads | People, genres and description from the source; no entry in the notes |
+| Imports | Found by its series, added for a user who doesn't have it, and its reading placed; without asking the catalogue about it |
+
+### Going back to an older version
+
+An older server can't read a work without an entry: lists and pages with one fail. As long as there is none, it runs with the newer database as it is. Otherwise, before going back, stop the server and run `panelarr migrate down` once **with the newer version** (it takes back one migration, `00029`; run it again for any newer one). It gives these works a stand-in entry no catalogue knows, so the older version keeps them readable with their chapters, progress and files, like works whose entry is gone. They lose their cover, description, people and genres; after the next upgrade they are works without an entry again, with their cover, but the other details stay lost. Restoring the backup from before the upgrade works too, and loses what was read since.
+
 ## Who sees what
 
-A work is shown to a user when its content rating is within their ceiling and it either has no series attached yet or has one on a source they may use. Removing a work from a library never deletes files.
+A work is shown to a user when its content rating is within their ceiling (one without a rating always is, unless the instance hides those) and it either has no series attached yet or has one on a source they may use. Removing a work from a library never deletes files.
 
 ## Tuning
 
@@ -74,4 +107,4 @@ A source can stop being usable: an admin turns it or its plugin off, or its plug
 
 ### Update checks
 
-The `updates.check` job (every 6 hours) checks every attached series of followed works for chapters, spread over half an hour and within each source's limits; a work's page can ask for a check now. A newly attached series is checked right away. Chapters found after a user last opened a work show as **new** for them until they mark it seen. The **updates feed** (`GET /api/v1/me/updates`) lists, newest first, the chapters that *appeared* in a user's library: found by a check of a series after its first listing, and after the user added the work. When it appeared is when the check found it, not the source's upload date. What a series lists the first time it's checked (a newly added work, or a newly attached source) isn't news, and neither is a chapter made again when the unified list is rebuilt: a variant is announced once, by the first rebuild after the check that found it. Each entry has the chapter's read and download state. `GET /api/v1/me/updates/status` gives the latest check of the user's series, how many checks are running or due and how many series failed their last check; `POST /api/v1/me/updates/refresh` queues a check of every series in the user's library (bringing scheduled ones forward), and the status shows when they're done. Works the user may no longer see are left out of all three. The `works.refresh` job (daily) refreshes works' titles, covers and statuses from the catalogue.
+The `updates.check` job (every 6 hours) checks every attached series of followed works for chapters, spread over half an hour and within each source's limits; a work's page can ask for a check now. A newly attached series is checked right away. Chapters found after a user last opened a work show as **new** for them until they mark it seen. The **updates feed** (`GET /api/v1/me/updates`) lists, newest first, the chapters that *appeared* in a user's library: found by a check of a series after its first listing, and after the user added the work. When it appeared is when the check found it, not the source's upload date. What a series lists the first time it's checked (a newly added work, or a newly attached source) isn't news, and neither is a chapter made again when the unified list is rebuilt: a variant is announced once, by the first rebuild after the check that found it. Each entry has the chapter's read and download state. `GET /api/v1/me/updates/status` gives the latest check of the user's series, how many checks are running or due and how many series failed their last check; `POST /api/v1/me/updates/refresh` queues a check of every series in the user's library (bringing scheduled ones forward), and the status shows when they're done. Works the user may no longer see are left out of all three. The `works.refresh` job (daily) refreshes works' titles, covers and statuses from the catalogue; works without an entry stay as they are.

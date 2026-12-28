@@ -93,6 +93,8 @@ Endpoints and fields are only added within v1, with two deliberate exceptions:
 
 - **Admin-only sources.** `GET /sources` and the source browsing endpoints (`/sources/{source_id}/popular`, `/latest`, `/search`, `/filters`, `/series`, `/chapters`) used to be open to every user and now answer `403 forbidden` to non-admins. Sources are managed and browsed by admins only; users reach them through their works (see [Sources](#sources)).
 
+A work's `entry_id` is always there, but **empty for a work without a metadata entry** (`unmatched: true`, see [matching.md](matching.md#works-without-a-metadata-entry)): don't ask the catalogue about an empty one. There are none until someone adds a series with `without_entry`.
+
 Some sets of values may grow: an import's `format` and `state` got `list` and `draft` when lists of titles came. A client should show a value it doesn't know neutrally (as it is, or as "other") instead of failing.
 
 ## Validation

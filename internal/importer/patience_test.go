@@ -5,6 +5,8 @@ package importer
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -81,5 +83,25 @@ func TestSilentSourceAcrossARestart(t *testing.T) {
 	}
 	if got := src.reads.Load(); got != 4 {
 		t.Errorf("%d reads, want the two before, the one cut off and one more", got)
+	}
+}
+
+// An answer that there is no such series counts as one, by its reason or by
+// its code alone.
+func TestNoSuchSeries(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"reason":              {plugin.ErrNotFound("gone"), true},
+		"code without reason": {plugin.Errorf(plugin.CodeNotFound, "gone"), true},
+		"wrapped":             {fmt.Errorf("read: %w", plugin.Errorf(plugin.CodeNotFound, "gone")), true},
+		"source down":         {plugin.ErrSourceDown("down"), false},
+		"not from a plugin":   {errors.New("not found"), false},
+	} {
+		if got := noSuchSeries(c.err); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }

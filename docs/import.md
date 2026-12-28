@@ -330,6 +330,9 @@ number, and waiting chapters that were given up on meanwhile. It needs `may_add`
 whose work is gone, or out of the user's library, is dropped from what can be asked again; one whose source still
 doesn't answer, or isn't usable now, stays.
 
+Attaching a series by hand on its work (`POST /works/{id}/series`) is the other way, and needs
+`may_manage_matches`: an account that may only add works can ask the source again, but can't attach by hand.
+
 **Placing chapters.** Each chapter with something to import goes on one of the work's chapters:
 
 - by the source's chapter key, when the backup's series is the work's attached series on that source (whatever

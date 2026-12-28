@@ -15,6 +15,7 @@ import (
 	"github.com/panelarr/source-api/sdk/plugin"
 
 	"github.com/panelarr/server/internal/api/apigen"
+	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/importer/mihonbackup/backuptest"
 	"github.com/panelarr/server/internal/library"
 )
@@ -284,5 +285,62 @@ func TestApplyAsksForHangingSeriesLast(t *testing.T) {
 	})
 	if it := importItems(t, f.user, imp.Id, "")[3]; deref(it.SourceId) != "fake:1001" {
 		t.Errorf("the series that answers: %+v %q", it.SourceId, deref(it.Message))
+	}
+}
+
+// Matching a backup again takes only what its source didn't answer for, also
+// as earlier versions said it; other series left to choose stay.
+func TestImportRematchTakesOnlyUnanswered(t *testing.T) {
+	t.Parallel()
+	f, r := readImportFixture(t, oneSlot())
+	r.bad = "/bad/"
+	r.answer(0, false, plugin.ErrSourceDown("down"))
+	b := importBackup()
+	b.Series = append(b.Series, seriesOn(1001, "/bad/", 2)...)
+	imp := waitImport(t, f.user, f.user.uploadImport(b.File(), 202).Id)
+	n := len(b.Series)
+	execSQL(t, f.h, fmt.Sprintf(`UPDATE import_items
+		SET message = 'the source didn''t answer in time, so only the backup''s title was looked up: choose the work'
+		WHERE idx = %d`, n-1))
+	before := importItems(t, f.user, imp.Id, "")
+	if o := before[1]; o.Outcome != apigen.ImportOutcomeNeedsChoice || strings.Contains(deref(o.Message), saidNoAnswer) {
+		t.Fatalf("an ordinary series to choose: %+v %q", o.Outcome, deref(o.Message))
+	}
+	if err := f.h.queue.SetPaused(importer.KindPreview, true); err != nil {
+		t.Fatal(err)
+	}
+	rematchUnanswered(f.user, imp.Id)
+	for idx, it := range importItems(t, f.user, imp.Id, "") {
+		want := before[idx].Outcome
+		if idx >= n-2 {
+			want = apigen.ImportOutcomePending
+		}
+		if it.Outcome != want {
+			t.Errorf("item %d: %s, want %s", idx, it.Outcome, want)
+		}
+	}
+}
+
+// Apply counts a source's failed reads anew: that the preview stopped asking
+// it doesn't stop apply.
+func TestApplyCountsFailedReadsAnew(t *testing.T) {
+	t.Parallel()
+	f, r := readImportFixture(t, oneSlot(), func(d *Deps) { d.Library.SetQueuedCallTimeout(time.Second) })
+	pauseMatching(t, f.h)
+	b := backupOf(seriesOn(1001, "/none/", 4))
+	for i := range b.Series {
+		b.Series[i].Title, b.Series[i].Author = "The Lantern Keeper", "A. Author"
+	}
+	r.answer(0, true, nil)
+	imp := waitImport(t, f.user, f.user.uploadImport(b.File(), 202).Id)
+	before := len(r.read("/none/"))
+	if before != 3 {
+		t.Fatalf("%d reads in the preview", before)
+	}
+	path := "/api/v1/me/imports/" + imp.Id.String()
+	call[apigen.Import](f.user, http.MethodPost, path+"/apply", nil, 202)
+	waitDone(t, f.user, path)
+	if got := len(r.read("/none/")) - before; got != 3 {
+		t.Errorf("%d reads in the apply", got)
 	}
 }

@@ -74,6 +74,20 @@ func registerJobs(m *jobs.Manager, st *store.Store, a *auth.Service, host *plugi
 		},
 	})
 	m.Register(jobs.Definition{
+		ID: "works.suggest", Name: "Look for works' missing entries", Group: "Library",
+		Description: "Asks the metadata service about followed works without an entry, each less often the longer nothing is found. A clear entry is taken; others are suggested. It asks no source and joins nothing.",
+		Interval:    time.Hour, ScheduleSource: "built in",
+		Params: []jobs.Param{{Name: "limit", Type: jobs.ParamInt, Default: "25", Description: "Works per run, least recently asked about first."}},
+		Run: func(ctx context.Context, r *jobs.Run) error {
+			limit, _ := strconv.Atoi(r.Params["limit"])
+			res, err := lib.SuggestEntries(ctx, limit)
+			r.Count("asked", int64(res.Asked))
+			r.Count("matched", int64(res.Matched))
+			r.Count("suggested", int64(res.Suggested))
+			return err
+		},
+	})
+	m.Register(jobs.Definition{
 		ID: "plugins.sync", Name: "Sync source plugins", Group: "Sources",
 		Description: "Refreshes every enabled plugin's info, health and source list.",
 		Interval:    5 * time.Minute, ScheduleSource: "built in",

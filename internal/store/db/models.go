@@ -472,6 +472,37 @@ type WorkAlias struct {
 	WorkID uuid.UUID
 }
 
+type WorkEntryMatch struct {
+	WorkID     uuid.UUID
+	EntryID    string
+	Automatic  bool
+	MatchedBy  uuid.NullUUID
+	MatchedAt  time.Time
+	Attached   []uuid.UUID
+	AddedSince bool
+}
+
+type WorkEntryRequest struct {
+	WorkID        uuid.UUID
+	EntryID       string
+	Entry         []byte
+	ContentRating string
+	AskedBy       uuid.NullUUID
+	AskedAt       time.Time
+}
+
+type WorkEntrySuggestion struct {
+	WorkID        uuid.UUID
+	EntryID       string
+	Rejected      bool
+	Entry         []byte
+	ContentRating string
+	Score         float32
+	MatchedTitle  string
+	AuthorsMatch  pgtype.Bool
+	FoundAt       time.Time
+}
+
 type WorkJoin struct {
 	ID            uuid.UUID
 	KeptWorkID    uuid.UUID
@@ -519,6 +550,9 @@ type WorkSourceDetail struct {
 	Status      string
 	CoverRef    string
 	FetchedAt   time.Time
+	AskedAt     *time.Time
+	AskAfter    time.Time
+	Asks        int32
 }
 
 type WorkSourceMatch struct {

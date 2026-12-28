@@ -53,7 +53,7 @@ func TestKeptApartAcrossRollback(t *testing.T) {
 			}
 
 			stop()
-			for range steps + 1 { // 00029 lies on top
+			for range steps + 2 { // 00029 and 00030 lie on top
 				if _, err := f.st.MigrateDown(ctx); err != nil {
 					t.Fatal(err)
 				}

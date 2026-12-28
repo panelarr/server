@@ -193,7 +193,8 @@ func (p *plan) current() error {
 	if p.pair.State == StateApart {
 		return nil
 	}
-	if p.kept.MetaEntryID.String != p.pair.KeptEntryID || p.joined.MetaEntryID.String != p.pair.JoinedEntryID {
+	// Only the joined work may be one without an entry ("").
+	if !p.kept.MetaEntryID.Valid || p.kept.MetaEntryID.String != p.pair.KeptEntryID || p.joined.MetaEntryID.String != p.pair.JoinedEntryID {
 		return ErrGone
 	}
 	return nil

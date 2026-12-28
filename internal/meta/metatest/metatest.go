@@ -540,6 +540,9 @@ func (h *metaHandler) match(f *metav1.EntryFilter, text string) ([]*metav1.Entry
 	noProviders := len(h.f.providers) == 0
 	var out []*metav1.Entry
 	for _, e := range h.f.entries {
+		if h.f.merged[e.GetId()] != "" {
+			continue // searches only find what an entry was merged into
+		}
 		if len(f.GetContentRatings()) > 0 && !slices.Contains(f.GetContentRatings(), e.GetContentRating()) {
 			continue
 		}

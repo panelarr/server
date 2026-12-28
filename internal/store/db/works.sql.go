@@ -387,7 +387,7 @@ func (q *Queries) GetWorkByEntry(ctx context.Context, metaEntryID string) (Work,
 }
 
 const getWorkSourceDetails = `-- name: GetWorkSourceDetails :one
-SELECT work_id, source_id, key, title, alt_titles, authors, artists, genres, description, status, cover_ref, fetched_at FROM work_source_details WHERE work_id = $1
+SELECT work_id, source_id, key, title, alt_titles, authors, artists, genres, description, status, cover_ref, fetched_at, asked_at, ask_after, asks FROM work_source_details WHERE work_id = $1
 `
 
 func (q *Queries) GetWorkSourceDetails(ctx context.Context, workID uuid.UUID) (WorkSourceDetail, error) {
@@ -406,6 +406,9 @@ func (q *Queries) GetWorkSourceDetails(ctx context.Context, workID uuid.UUID) (W
 		&i.Status,
 		&i.CoverRef,
 		&i.FetchedAt,
+		&i.AskedAt,
+		&i.AskAfter,
+		&i.Asks,
 	)
 	return i, err
 }
@@ -859,7 +862,7 @@ const updateWorkDisplay = `-- name: UpdateWorkDisplay :one
 UPDATE works SET meta_entry_id = $1::text, title = $2, sort_title = $3, type = $4,
     status = $5, content_rating = $6, year = $7, original_language = $8,
     cover_url = $9, meta_synced_at = now(), updated_at = now()
-WHERE id = $10
+WHERE id = $10 AND meta_entry_id IS NOT DISTINCT FROM $11::text
 RETURNING id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at
 `
 
@@ -874,8 +877,11 @@ type UpdateWorkDisplayParams struct {
 	OriginalLanguage string
 	CoverUrl         string
 	ID               uuid.UUID
+	Was              pgtype.Text
 }
 
+// Only while the work has the entry the caller read it with (none: null): its
+// match may have been taken back since.
 func (q *Queries) UpdateWorkDisplay(ctx context.Context, arg UpdateWorkDisplayParams) (Work, error) {
 	row := q.db.QueryRow(ctx, updateWorkDisplay,
 		arg.MetaEntryID,
@@ -888,6 +894,7 @@ func (q *Queries) UpdateWorkDisplay(ctx context.Context, arg UpdateWorkDisplayPa
 		arg.OriginalLanguage,
 		arg.CoverUrl,
 		arg.ID,
+		arg.Was,
 	)
 	var i Work
 	err := row.Scan(

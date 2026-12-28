@@ -133,10 +133,12 @@ SELECT work_id, source_id FROM source_series
 WHERE state = 'attached' AND work_id = ANY(@work_ids::uuid[]);
 
 -- name: UpdateWorkDisplay :one
+-- Only while the work has the entry the caller read it with (none: null): its
+-- match may have been taken back since.
 UPDATE works SET meta_entry_id = @meta_entry_id::text, title = @title, sort_title = @sort_title, type = @type,
     status = @status, content_rating = @content_rating, year = @year, original_language = @original_language,
     cover_url = @cover_url, meta_synced_at = now(), updated_at = now()
-WHERE id = @id
+WHERE id = @id AND meta_entry_id IS NOT DISTINCT FROM sqlc.narg('was')::text
 RETURNING *;
 
 -- name: FollowedWorksBySync :many

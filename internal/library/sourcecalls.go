@@ -15,12 +15,13 @@ import (
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 	"github.com/panelarr/source-api/sdk/plugin"
 
+	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/plugins"
 )
 
 // Every request to a source takes part in the source's limit. A person's
 // waits for its turn a short while (CallSource), queued work as long as it
-// takes (QueuedSeries). Neither may be called while the caller holds a slot of
+// takes, after people (QueuedSeries). Neither may be called while the caller holds a slot of
 // the source, a lock on a work or a database transaction.
 
 // ErrSourceSilent: the source didn't answer a call in time.
@@ -100,11 +101,11 @@ func (s *Service) QueuedSeries(ctx context.Context, v plugins.Viewer, ref Source
 		return nil, err
 	}
 	key := s.limits.For("source:" + ref.SourceID)
-	if err := key.Acquire(ctx); err != nil {
+	if err := key.Acquire(ctx, limits.Background); err != nil {
 		return nil, err
 	}
 	defer key.Release()
-	if err := key.Wait(ctx); err != nil {
+	if err := key.Wait(ctx, limits.Background); err != nil {
 		return nil, err
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.searches.queuedAnswerWithin())

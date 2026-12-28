@@ -72,8 +72,12 @@ const (
 	EventFinished = "import.finished"
 )
 
-// KindPreview is the task kind of matching an import's series.
-const KindPreview = "import.preview"
+// Task kinds of matching an import's series. A list's asks no source, so it
+// has a kind of its own: it doesn't wait for a place behind previews that do.
+const (
+	KindPreview     = "import.preview"
+	KindPreviewList = "import.preview_list"
+)
 
 // MaxFileSize is the largest backup accepted.
 const MaxFileSize = mihonbackup.DefaultMaxFileSize
@@ -199,6 +203,7 @@ func NewService(st *store.Store, lib *library.Service, m *meta.Service, host *pl
 	}
 	s := &Service{st: st, lib: lib, meta: m, host: host, queue: q, hub: hub, log: log, opts: opts, now: time.Now, lookupTimeout: lookupTimeout, choicesTime: DefaultChoicesTime, failingFor: failingFor}
 	q.Register(KindPreview, queue.Kind{Handler: s.handlePreview, Concurrency: 2, MaxAttempts: 5})
+	q.Register(KindPreviewList, queue.Kind{Handler: s.handlePreview, Concurrency: 2, MaxAttempts: 5})
 	q.Register(KindApply, queue.Kind{Handler: s.handleApply, Concurrency: 2, MaxAttempts: 5})
 	q.Register(KindPlace, queue.Kind{Handler: s.handlePlace, Concurrency: 2, MaxAttempts: 3})
 	// Retried with its own backoff until the chapters are placed or
@@ -424,8 +429,12 @@ func (s *Service) parseAndStore(ctx context.Context, v library.Viewer, f *os.Fil
 // enqueuePreview queues an import's preview and records its task. created
 // is false when an earlier preview's task is still live.
 func (s *Service) enqueuePreview(ctx context.Context, q *db.Queries, imp *db.Import) (bool, error) {
+	kind := KindPreview
+	if imp.Format == FormatList {
+		kind = KindPreviewList
+	}
 	t, created, err := s.queue.EnqueueWith(ctx, q, queue.NewTask{
-		Kind: KindPreview, Payload: payload{ImportID: imp.ID}, DedupeKey: "import.preview." + imp.ID.String(),
+		Kind: kind, Payload: payload{ImportID: imp.ID}, DedupeKey: "import.preview." + imp.ID.String(),
 		Priority: -10, CreatedBy: imp.UserID,
 	})
 	if err != nil {

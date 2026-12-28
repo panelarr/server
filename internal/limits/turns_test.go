@@ -5,6 +5,7 @@ package limits
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"runtime"
 	"sync"
@@ -13,12 +14,17 @@ import (
 	"time"
 )
 
-// wait starts an Acquire in the background and returns once it is in line.
+// wait starts an Acquire of background work and returns once it is in line.
 func wait(ctx context.Context, t *testing.T, k *Key) <-chan error {
+	t.Helper()
+	return waitAs(ctx, t, k, Background)
+}
+
+func waitAs(ctx context.Context, t *testing.T, k *Key, who Class) <-chan error {
 	t.Helper()
 	before := k.Waiting()
 	got := make(chan error, 1)
-	go func() { got <- k.Acquire(ctx) }()
+	go func() { got <- k.Acquire(ctx, who) }()
 	for deadline := time.Now().Add(10 * time.Second); k.Waiting() == before; runtime.Gosched() {
 		if time.Now().After(deadline) {
 			t.Fatal("not in line")
@@ -49,7 +55,7 @@ func oneSlot(size int) (*Registry, *Key, *int) {
 
 func hold(t *testing.T, k *Key) {
 	t.Helper()
-	if err := k.Acquire(context.Background()); err != nil {
+	if err := k.Acquire(context.Background(), Background); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -178,7 +184,7 @@ func TestAcquireGivenAndCancelled(t *testing.T) {
 	cancel()
 	gaveUp := 0
 	for range 200 {
-		if k.Acquire(ctx) == nil {
+		if k.Acquire(ctx, Person) == nil {
 			k.Release()
 		} else {
 			gaveUp++
@@ -193,17 +199,25 @@ func TestAcquireGivenAndCancelled(t *testing.T) {
 	}
 }
 
-// Callers and queued work at random: the cap holds, and no slot is lost.
+// People, background callers and queued work at random, with a rate, and who
+// waits may give up at any moment: the cap holds, everyone who stays gets
+// through, and no slot is lost.
 func TestTurnsAtRandom(t *testing.T) {
-	const size = 2
+	for _, size := range []int{1, 2} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) { turnsAtRandom(t, size) })
+	}
+}
+
+func turnsAtRandom(t *testing.T, size int) {
 	r := NewRegistry()
-	r.Set("k", Limit{Concurrency: size})
+	r.Set("k", Limit{Concurrency: size, Every: 20 * time.Microsecond, Burst: 1})
 	k := r.For("k")
 	var held atomic.Int32
-	use := func() {
-		if n := held.Add(1); n > size {
+	use := func(ctx context.Context, who Class) {
+		if n := held.Add(1); int(n) > size {
 			t.Errorf("%d slots held", n)
 		}
+		_ = k.Wait(ctx, who)
 		time.Sleep(rand.N(50 * time.Microsecond))
 		held.Add(-1)
 	}
@@ -215,24 +229,32 @@ func TestTurnsAtRandom(t *testing.T) {
 		}
 	})
 	var callers, queue sync.WaitGroup
-	for range 5 {
+	for i := range 12 {
+		who := Class(i % 2)
 		callers.Go(func() {
-			for range 300 {
-				ctx, cancel := context.WithTimeout(context.Background(), rand.N(300*time.Microsecond))
-				if k.Acquire(ctx) == nil {
-					use()
+			for n := range 200 {
+				ctx, cancel := context.WithCancel(context.Background())
+				if n%4 != 0 { // some stay until it is their turn
+					time.AfterFunc(rand.N(500*time.Microsecond), cancel)
+				}
+				if err := k.Acquire(ctx, who); err == nil {
+					use(ctx, who)
 					k.Release()
+				} else if n%4 == 0 {
+					t.Error(err)
 				}
 				cancel()
 			}
 		})
 	}
 	stop := make(chan struct{})
+	queued := 0
 	queue.Go(func() {
 		for {
 			switch {
 			case k.TryAcquire():
-				use()
+				queued++
+				use(context.Background(), Background)
 				k.ReleaseQueued()
 			case k.Keep() && rand.N(4) == 0:
 				k.Withdraw()
@@ -249,7 +271,10 @@ func TestTurnsAtRandom(t *testing.T) {
 	callers.Wait()
 	close(stop)
 	queue.Wait()
-	if n := acquire(k, size+1); n != size || k.Waiting() != 0 {
-		t.Fatalf("%d slots left of %d, %d waiting", n, size, k.Waiting())
+	if queued == 0 {
+		t.Error("queued work never had a turn")
+	}
+	if n := acquire(k, size+1); n != size || k.Waiting() != 0 || k.rate.len() != 0 {
+		t.Fatalf("%d slots left of %d, %d waiting, %d for the rate", n, size, k.Waiting(), k.rate.len())
 	}
 }

@@ -250,7 +250,7 @@ func (s *Service) handleUpdateSeries(ctx context.Context, t *queue.Task) (any, e
 	if se.State != "attached" {
 		return map[string]string{"skipped": "not attached"}, nil
 	}
-	if err := s.limits.For("source:" + se.SourceID).Wait(ctx); err != nil {
+	if err := s.limits.For("source:"+se.SourceID).Wait(ctx, limits.Background); err != nil {
 		return nil, err
 	}
 	list, err := s.host.ListChapters(ctx, adminView, se.SourceID, se.Key, true)

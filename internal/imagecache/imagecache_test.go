@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -74,5 +75,115 @@ func TestGetFresh(t *testing.T) {
 	}
 	if _, err := c.GetFresh(ctx, "svg", time.Hour, svg); !errors.Is(err, ErrNotImage) {
 		t.Fatalf("svg %v", err)
+	}
+}
+
+// An image that waits for its turn is fetched as long as somebody wants it,
+// and not once everyone has left. A fetch that began goes on.
+func TestGetInTurn(t *testing.T) {
+	t.Parallel()
+	c := New(t.TempDir())
+	inLine, turns := make(chan context.Context), make(chan struct{})
+	var given atomic.Int32
+	turn := func(ctx context.Context) (func(), error) {
+		inLine <- ctx
+		select {
+		case <-turns:
+			given.Add(1)
+			return func() { given.Add(-1) }, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	fetching, answer := make(chan struct{}), make(chan struct{})
+	fetch := func(ctx context.Context) (string, io.Reader, error) {
+		fetching <- struct{}{}
+		select {
+		case <-answer:
+		case <-ctx.Done():
+		}
+		return "image/png", bytes.NewReader([]byte("png")), ctx.Err()
+	}
+	get := func(ctx context.Context) <-chan error {
+		got := make(chan error, 1)
+		go func() { _, err := c.GetInTurn(ctx, "k", turn, fetch); got <- err }()
+		return got
+	}
+	callers := func(want int) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			n := 0
+			c.mu.Lock()
+			for _, f := range c.flights {
+				n += f.callers
+			}
+			c.mu.Unlock()
+			if n == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d callers, want %d", n, want)
+			}
+		}
+	}
+	ctx := context.Background()
+
+	// The only one leaves: out of the line, nothing fetched.
+	one, leave := context.WithCancel(ctx)
+	got := get(one)
+	wait := <-inLine
+	leave()
+	if err := <-got; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	<-wait.Done()
+
+	// One of two leaves: still fetched, once, for the other.
+	one, leave = context.WithCancel(ctx)
+	got = get(one)
+	<-inLine
+	other := get(ctx)
+	callers(2)
+	leave()
+	<-got
+	turns <- struct{}{}
+	<-fetching
+	answer <- struct{}{}
+	if err := <-other; err != nil || given.Load() != 0 {
+		t.Fatalf("%v, %d turns kept", err, given.Load())
+	}
+
+	// Everyone leaves while it is fetched: it is there for the next.
+	data, _ := c.paths("k")
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	one, leave = context.WithCancel(ctx)
+	got = get(one)
+	<-inLine
+	turns <- struct{}{}
+	<-fetching
+	leave()
+	<-got
+	again := get(ctx)
+	callers(1)
+	answer <- struct{}{}
+	if err := <-again; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A fetch that panics fails like any other, and the next one starts anew.
+func TestFetchPanics(t *testing.T) {
+	t.Parallel()
+	c := New(t.TempDir())
+	ctx := context.Background()
+	if _, err := c.GetWith(ctx, "k", func(context.Context) (string, io.Reader, error) { panic("boom") }); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := c.GetWith(ctx, "k", func(context.Context) (string, io.Reader, error) {
+		return "image/png", bytes.NewReader([]byte("png")), nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -4,6 +4,7 @@ package queue_test
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -28,13 +29,13 @@ func until(t *testing.T, what string, ok func() bool) {
 // callSteadily keeps the slots of key taken and a caller in line, until the
 // test ends: one more caller than there are slots, and each keeps its slot
 // until another waits for one, so none is ever just free.
-func callSteadily(t *testing.T, key *limits.Key, slots int) {
+func callSteadily(t *testing.T, key *limits.Key, slots int, who limits.Class) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	var callers sync.WaitGroup
 	for range slots + 1 {
 		callers.Go(func() {
-			for key.Acquire(ctx) == nil {
+			for key.Acquire(ctx, who) == nil {
 				for key.Waiting() == 0 && ctx.Err() == nil {
 					time.Sleep(time.Millisecond)
 				}
@@ -53,14 +54,21 @@ func callSteadily(t *testing.T, key *limits.Key, slots int) {
 // keep its queued work from running.
 func TestSteadyWaitingDoesNotShutOutTasks(t *testing.T) {
 	t.Parallel()
-	for name, slots := range map[string]int{"one slot": 1, "two slots": 2} {
+	for name, c := range map[string]struct {
+		slots int
+		who   limits.Class
+	}{
+		"one slot": {1, limits.Background}, "two slots": {2, limits.Background},
+		"people, one slot": {1, limits.Person}, "people, two slots": {2, limits.Person},
+	} {
+		slots := c.slots
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			f.limits.Set("source:a", limits.Limit{Concurrency: slots})
 			key := f.limits.For("source:a")
 			ctx := context.Background()
-			callSteadily(t, key, slots)
+			callSteadily(t, key, slots, c.who)
 
 			f.q.Register("demo.check", queue.Kind{Handler: func(context.Context, *queue.Task) (any, error) { return nil, nil }})
 			f.start(t)
@@ -98,7 +106,7 @@ func TestLongBacklogDoesNotShutOutWaiting(t *testing.T) {
 
 	for turn := range int32(3) {
 		got := make(chan error, 1)
-		go func() { got <- key.Acquire(ctx) }()
+		go func() { got <- key.Acquire(ctx, limits.Background) }()
 		until(t, "a caller in line", func() bool { return key.Waiting() == 1 })
 		step <- struct{}{} // the running task ends
 		if err := <-got; err != nil {
@@ -129,7 +137,7 @@ func TestLongTasksElsewhereDoNotShutOutSearchedSource(t *testing.T) {
 			f.q.Workers = c.workers
 			f.q.Poll = time.Hour // only wake-ups
 			f.limits.Set("source:searched", limits.Limit{Concurrency: c.slots})
-			callSteadily(t, f.limits.For("source:searched"), c.slots)
+			callSteadily(t, f.limits.For("source:searched"), c.slots, limits.Person)
 			started, end := make(chan string), make(chan struct{})
 			f.q.Register("demo.download", queue.Kind{Concurrency: c.places, Handler: func(ctx context.Context, task *queue.Task) (any, error) {
 				select {
@@ -170,6 +178,99 @@ func TestLongTasksElsewhereDoNotShutOutSearchedSource(t *testing.T) {
 	}
 }
 
+// A few slow sources, whose tasks wait behind people, don't stop the work of
+// others: it always finds a worker and a place. Where nothing else is due, all
+// of them wait, so each gets its turn as early as it can.
+func TestSlowSourcesDoNotStopOthers(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ workers, places, slow int }{
+		"places":      {8, 4, 4},
+		"workers":     {4, 8, 4},
+		"both":        {8, 8, 8},
+		"two workers": {2, 4, 2},
+		"two places":  {8, 2, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			f := newFixture(t)
+			f.q.Workers = c.workers
+			f.q.Poll = time.Hour // only wake-ups
+			// One request holds the slot of each, and another waits for it.
+			var keys []*limits.Key
+			var callers sync.WaitGroup
+			for i := range c.slow {
+				name := fmt.Sprintf("source:slow%d", i)
+				f.limits.Set(name, limits.Limit{Concurrency: 1})
+				key := f.limits.For(name)
+				keys = append(keys, key)
+				if err := key.Acquire(ctx, limits.Background); err != nil {
+					t.Fatal(err)
+				}
+				callers.Go(func() {
+					if err := key.Acquire(ctx, limits.Background); err != nil {
+						t.Error(err)
+					}
+				})
+				until(t, "a caller in line", func() bool { return key.Waiting() == 1 })
+				insertWaiting(t, f, "demo.download", name, 2)
+			}
+			var slow atomic.Int32
+			other, end := make(chan struct{}), make(chan struct{})
+			f.q.Register("demo.download", queue.Kind{Concurrency: c.places, Handler: func(ctx context.Context, task *queue.Task) (any, error) {
+				c := end
+				if task.LimitKey == "source:other" {
+					c = other
+				} else {
+					slow.Add(1)
+				}
+				select {
+				case <-c:
+				case <-ctx.Done():
+				}
+				return nil, ctx.Err()
+			}})
+			// Behind all of theirs, and then once more when they all wait.
+			insertWaiting(t, f, "demo.download", "source:other", 1)
+			f.start(t)
+			for range 2 {
+				select {
+				case other <- struct{}{}:
+				case <-time.After(20 * time.Second):
+					t.Fatal("the other source's task doesn't start")
+				}
+				time.Sleep(200 * time.Millisecond) // the claim after it
+				if _, _, err := f.q.Enqueue(ctx, queue.NewTask{Kind: "demo.download", LimitKey: "source:other", Priority: -1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other <- struct{}{}
+			time.Sleep(200 * time.Millisecond)
+			if n := slow.Load(); n != 0 {
+				t.Fatalf("%d tasks started without a slot", n)
+			}
+
+			for _, key := range keys {
+				key.Release()
+			}
+			until(t, "a task of each slow source", func() bool { return int(slow.Load()) == c.slow })
+			for i, key := range keys {
+				if key.Waiting() != 1 {
+					t.Errorf("source %d: its task didn't wait in line", i)
+				}
+			}
+			// And the rest, in turns with the callers.
+			close(end)
+			callers.Wait()
+			for _, key := range keys {
+				key.Release()
+			}
+			until(t, "the slow sources' tasks", func() bool { return int(slow.Load()) == 2*c.slow })
+		})
+	}
+}
+
 // keptFixture has a queue with two workers and a searched source with one
 // slot: a caller holds it and another waits. Tasks of the kind "demo.search"
 // are the source's; one of "demo.other", queued behind them, runs until the
@@ -191,10 +292,10 @@ func newKeptFixture(t *testing.T, task queue.NewTask, prepare func(f *keptFixtur
 	f.q.Poll = time.Hour // only wake-ups
 	f.limits.Set("source:a", limits.Limit{Concurrency: 1})
 	f.key = f.limits.For("source:a")
-	if err := f.key.Acquire(ctx); err != nil {
+	if err := f.key.Acquire(ctx, limits.Background); err != nil {
 		t.Fatal(err)
 	}
-	go func() { f.got <- f.key.Acquire(ctx) }()
+	go func() { f.got <- f.key.Acquire(ctx, limits.Background) }()
 	until(t, "a caller in line", func() bool { return f.key.Waiting() == 1 })
 
 	f.q.Register("demo.search", queue.Kind{Handler: func(context.Context, *queue.Task) (any, error) {

@@ -104,15 +104,16 @@ func updateLogAttrs(raw []byte) []any {
 	return attrs
 }
 
-// QueueUpdate queues a chapter check of an attached series.
+// QueueUpdate queues a chapter check of an attached series. One that is
+// queued or running already counts for it.
 func (s *Service) QueueUpdate(ctx context.Context, se db.SourceSeries, by uuid.UUID, priority int32, runAfter time.Time) (db.Task, error) {
-	return s.queueUpdate(ctx, updatePayload{SeriesID: se.ID, SourceID: se.SourceID}, se, by, priority, runAfter)
+	return s.queueUpdate(ctx, updatePayload{SeriesID: se.ID, SourceID: se.SourceID}, se, by, priority, runAfter, false)
 }
 
-func (s *Service) queueUpdate(ctx context.Context, p updatePayload, se db.SourceSeries, by uuid.UUID, priority int32, runAfter time.Time) (db.Task, error) {
+func (s *Service) queueUpdate(ctx context.Context, p updatePayload, se db.SourceSeries, by uuid.UUID, priority int32, runAfter time.Time, again bool) (db.Task, error) {
 	t, _, err := s.queue.Enqueue(ctx, queue.NewTask{
 		Kind: KindUpdateSeries, Payload: p, DedupeKey: "update:" + se.ID.String(),
-		LimitKey: "source:" + se.SourceID, CreatedBy: by, Priority: priority, RunAfter: runAfter,
+		LimitKey: "source:" + se.SourceID, CreatedBy: by, Priority: priority, RunAfter: runAfter, Again: again,
 	})
 	return t, err
 }
@@ -131,7 +132,7 @@ func (s *Service) SeriesAttached(ctx context.Context, se db.SourceSeries, bulk b
 		priority = bulkFirstCheckPriority
 	}
 	first := updatePayload{SeriesID: se.ID, SourceID: se.SourceID, First: true}
-	if _, err := s.queueUpdate(ctx, first, se, uuid.Nil, priority, time.Time{}); err != nil {
+	if _, err := s.queueUpdate(ctx, first, se, uuid.Nil, priority, time.Time{}, true); err != nil {
 		s.log.WarnContext(ctx, "queue chapter check", "series", se.ID, "err", err)
 	}
 }
@@ -178,7 +179,8 @@ func (s *Service) UnifyAll(ctx context.Context) (int, error) {
 
 // Asked is what asking for a work's chapter check did.
 type Asked struct {
-	// Queued counts the checks queued, one per attached series.
+	// Queued counts the checks asked for, one per attached series. A series
+	// being checked right now is checked once more afterwards.
 	Queued int
 	// Matching: the work is still being matched with sources; what that
 	// attaches is checked next.
@@ -202,14 +204,16 @@ func (s *Service) Refresh(ctx context.Context, workID, by uuid.UUID) (Asked, err
 }
 
 // checkSeries queues chapter checks of every attached series of a work,
-// ahead of scheduled ones.
+// ahead of scheduled ones. A person asks, so a check that is running
+// doesn't count: it may have read the source's list already.
 func (s *Service) checkSeries(ctx context.Context, workID, by uuid.UUID) (int, error) {
 	series, err := s.st.AttachedSourceSeries(ctx, workID)
 	if err != nil {
 		return 0, err
 	}
 	for _, se := range series {
-		if _, err := s.QueueUpdate(ctx, se, by, 20, time.Time{}); err != nil {
+		p := updatePayload{SeriesID: se.ID, SourceID: se.SourceID}
+		if _, err := s.queueUpdate(ctx, p, se, by, 20, time.Time{}, true); err != nil {
 			return 0, err
 		}
 	}

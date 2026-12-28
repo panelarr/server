@@ -276,6 +276,7 @@ func TestEmptyListingKeepsChapters(t *testing.T) {
 	// Both sources answer with an empty list (a broken site, say). Nobody
 	// touched the chapters, but the attached series still have them
 	// (absent): they stay, unavailable, with the same IDs.
+	waitQuiet(t, f.h) // no check reads the fake while it changes
 	f.plugin.Sources[0].Series[0].Chapters = nil
 	f.plugin.Sources[1].Series[0].Chapters = nil
 	if q := call[apigen.RefreshQueued](user, http.MethodPost, "/api/v1/works/"+id+"/refresh", nil, 202); q.Queued != 2 {

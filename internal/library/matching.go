@@ -120,6 +120,8 @@ func (s *Service) rematch(ctx context.Context, workID, by uuid.UUID, force bool,
 	t, _, err := s.queue.Enqueue(ctx, queue.NewTask{
 		Kind: KindMatchWork, Payload: matchWorkPayload{WorkID: workID, Force: force},
 		DedupeKey: "match:" + workID.String(), CreatedBy: by, Priority: priority,
+		// A running one has read the sources, and whether to force, already.
+		Again: true,
 	})
 	return t, err
 }

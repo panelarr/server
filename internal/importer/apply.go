@@ -871,6 +871,8 @@ func (s *Service) WorkChaptersChanged(ctx context.Context, workID uuid.UUID) {
 	}
 	if _, _, err := s.queue.Enqueue(context.WithoutCancel(ctx), queue.NewTask{
 		Kind: KindPlace, Payload: placePayload{WorkID: workID}, DedupeKey: "import.place." + workID.String(), Priority: -5,
+		// A running one may have looked already.
+		Again: true,
 	}); err != nil {
 		s.log.WarnContext(ctx, "queue placing imported chapters", "work", workID, "err", err)
 	}
@@ -885,22 +887,16 @@ func (s *Service) handlePlace(ctx context.Context, t *queue.Task) (any, error) {
 	if err := t.Decode(&p); err != nil {
 		return nil, queue.Permanent(err)
 	}
-	// Chapters that arrive while this runs queue nothing, as this task is
-	// still live, so look once more at the end.
-	series := 0
-	for range 2 {
-		rows, err := s.st.PlaceableImportItems(ctx, p.WorkID)
-		if err != nil {
+	rows, err := s.st.PlaceableImportItems(ctx, p.WorkID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if _, _, err := s.placePending(ctx, r.ImportID, r.Idx); err != nil {
 			return nil, err
 		}
-		series = max(series, len(rows))
-		for _, r := range rows {
-			if _, _, err := s.placePending(ctx, r.ImportID, r.Idx); err != nil {
-				return nil, err
-			}
-		}
 	}
-	return map[string]int{"series": series}, nil
+	return map[string]int{"series": len(rows)}, nil
 }
 
 func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error) {

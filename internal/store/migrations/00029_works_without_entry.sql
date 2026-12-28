@@ -3,8 +3,9 @@
 -- a series the catalogue doesn't know (docs/matching.md). No existing row
 -- changes: it only stops requiring the entry. The entry stays unique.
 --
--- Locks: ACCESS EXCLUSIVE on works for an instant, SHARE on source_series
--- while its index is built.
+-- Locks: ACCESS EXCLUSIVE on works and SHARE on source_series, until the
+-- migration commits. The column changes without rewriting the table; what
+-- takes time is building the index.
 
 ALTER TABLE works ALTER COLUMN meta_entry_id DROP NOT NULL;
 

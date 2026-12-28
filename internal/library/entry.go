@@ -219,8 +219,8 @@ func (s *Service) planEntry(ctx context.Context, q *db.Queries, v Viewer, w db.W
 	}
 	slices.Sort(parts[fixed:])
 	// A revision can be worked out from a guess. So for who is only told that
-	// an admin decides, it covers nothing of why.
-	if p.Outcome == OutcomeHeld && !v.Admin {
+	// an admin decides, or keeps the works apart, it covers nothing of why.
+	if (p.Outcome == OutcomeHeld || p.Outcome == OutcomeApart) && !v.Admin {
 		parts = append(parts, "open", open.entry())
 	} else {
 		if p.other != nil {

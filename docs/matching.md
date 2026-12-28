@@ -115,7 +115,7 @@ Two people who match at the same moment, or somebody who adds the entry meanwhil
 
 ### Going back to an older version
 
-After going back past `00030`, works that were matched later keep their entry, but that can't be taken back any more; suggestions, rejected entries and what waits for an admin are lost. So after upgrading again, the server may match a work by itself to an entry that somebody had taken back or rejected before.
+After going back past `00030`, works that were matched later keep their entry, but that can't be taken back any more; suggestions, rejected entries and what waits for an admin are lost, and so is which works the server matched by itself: after upgrading again, [joining automatically](joining.md#deciding) no longer leaves them out. Also after upgrading again, the server may match a work by itself to an entry that somebody had taken back or rejected before.
 
 An older server can't read a work without an entry: lists and pages with one fail. As long as there is none, it runs with the newer database as it is. Otherwise, before going back, stop the server and run `panelarr migrate down` **with the newer version** until `00029` is taken back (each run takes back one migration, the newest first). That gives these works a stand-in entry no catalogue knows, so the older version keeps them readable with their chapters, progress and files, like works whose entry is gone. They lose their cover, description, people and genres; after the next upgrade they are works without an entry again, with their cover, but the other details stay lost. Restoring the backup from before the upgrade works too, and loses what was read since.
 

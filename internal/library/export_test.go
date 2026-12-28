@@ -28,12 +28,13 @@ func SaveMatchesPaused(ctx context.Context, s *Service, workID uuid.UUID, source
 	return err
 }
 
-// SaveMatchesOf saves series as candidates for a work as it was read.
-func SaveMatchesOf(ctx context.Context, s *Service, w db.Work, sourceID string, series ...*sourcev1.Series) error {
+// SaveMatchesOf saves series as candidates for a work as it was read, and
+// returns how matching then stands on the source.
+func SaveMatchesOf(ctx context.Context, s *Service, w db.Work, sourceID string, series ...*sourcev1.Series) (string, error) {
 	cands := make([]*candidate, 0, len(series))
 	for _, se := range series {
 		cands = append(cands, &candidate{series: se, score: 0.5})
 	}
-	_, _, err := s.saveMatches(ctx, w, sourceID, cands, nil)
-	return err
+	status, _, err := s.saveMatches(ctx, w, sourceID, cands, nil)
+	return status, err
 }

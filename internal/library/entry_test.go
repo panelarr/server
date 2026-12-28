@@ -453,7 +453,7 @@ func TestTakeBackMeetsTheRest(t *testing.T) {
 		t.Fatalf("matched again: %+v", now)
 	}
 	// Matching that searched with the entry's titles.
-	if err := library.SaveMatchesOf(ctx, f.lib, stale, "fake:2001", &sourcev1.Series{Key: "/x", Title: "x"}); err == nil {
+	if _, err := library.SaveMatchesOf(ctx, f.lib, stale, "fake:2001", &sourcev1.Series{Key: "/x", Title: "x"}); err == nil {
 		t.Fatal("candidates of the old entry were saved")
 	}
 	if n := f.one(t, `SELECT count(*)::text FROM source_series WHERE key = '/x'`); n != "0" {

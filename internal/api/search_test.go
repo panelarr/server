@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
+
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 	"github.com/panelarr/source-api/sdk/plugin"
 	"github.com/panelarr/source-api/sdk/plugintest"
@@ -184,6 +186,58 @@ func TestSearchSourcesMarks(t *testing.T) {
 	if m := found(t, other, "fake:1001", "orbit"); m == nil || m.WorkId != orbitEntry.Work.Id || !m.InLibrary {
 		t.Errorf("own unrated work: %+v", m)
 	}
+}
+
+// TestSearchSourcesMarksMatchedLater: the mark follows a work without an entry
+// that is matched later: while it waits for an admin, once it has the entry
+// and its rating, taken back, and joined into the entry's own work.
+func TestSearchSourcesMarksMatchedLater(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixture(t)
+	fixer, _ := f.h.createUser(f.admin, "fixer", map[string]any{"may_manage_matches": true, "content_rating_ceiling": "pornographic"})
+	other, _ := f.h.createUser(f.admin, "other", nil)
+	work := addOrbit(t, f.user).Work.Id
+	waitQuiet(t, f.h)
+	want := func(when string, c *client, work uuid.UUID, inLibrary bool) {
+		t.Helper()
+		if m := found(t, c, "fake:1001", "orbit"); m == nil || m.WorkId != work || m.InLibrary != inLibrary {
+			t.Errorf("%s: mark %+v, want %s, in the library %v", when, m, work, inLibrary)
+		}
+	}
+
+	// Its follower would lose sight of it: an admin has to decide.
+	f.meta.AddEntry(orbitEntry("adult", ratedAdult))
+	if res := matchTo(fixer, work, "adult"); res.State != "waiting" {
+		t.Fatalf("result %+v", res)
+	}
+	want("waiting", f.user, work, true)
+	want("waiting", other, work, false)
+
+	// The admin does it: the work has a rating now.
+	call[apigen.WorkEntryResult](f.admin, http.MethodPut, entryPath(work),
+		map[string]any{"entry_id": "adult", "revision": preview(f.admin, work, "adult").Revision, "force": true}, 200)
+	want("matched", fixer, work, false)
+	for _, c := range []*client{f.user, other} {
+		if m := found(t, c, "fake:1001", "orbit"); m != nil {
+			t.Errorf("reveals a work above the ceiling: %+v", m)
+		}
+	}
+
+	call[struct{}](f.admin, http.MethodDelete, entryPath(work), nil, 204)
+	want("taken back", f.user, work, true)
+	want("taken back", other, work, false)
+
+	// Joined into the work that has the entry.
+	f.meta.AddEntry(orbitEntry("safe", ratedSafe))
+	into := call[apigen.LibraryEntry](other, http.MethodPost, "/api/v1/library", map[string]any{"entry_id": "safe"}, 201).Work.Id
+	waitQuiet(t, f.h) // a join waits for the matching of either work
+	if res := matchTo(fixer, work, "safe"); res.State != "joining" {
+		t.Fatalf("result %+v", res)
+	}
+	waitQuiet(t, f.h)
+	want("joined", f.user, into, true)
+	want("joined", other, into, true)
+	want("joined", fixer, into, false)
 }
 
 // TestSearchSourcesHideUnrated: results carry no rating, so only sources

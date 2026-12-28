@@ -420,7 +420,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			return matchResult{}, err
 		}
 		res.workID = uuid.NullUUID{UUID: w.ID, Valid: true}
-		res.entryID = w.MetaEntryID.String
+		res.entryID = w.MetaEntryID.String // empty: a work without an entry
 		inLibrary = w.InLibrary
 	}
 	switch {
@@ -432,7 +432,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		return m.notAllowed(res, "your account may not add works"), nil
 	case si.state == sourceNotAllowed:
 		return m.notAllowed(res, "you may not use this source"), nil
-	case res.entryID != "":
+	case res.entryID != "" || res.workID.Valid:
 		res.outcome = si.clearOutcome()
 	case len(res.candidates) > 0:
 		res.outcome = OutcomeNeedsChoice

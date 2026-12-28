@@ -25,6 +25,23 @@ func (s *Service) WithoutSource(ctx context.Context, id uuid.UUID) (int, error) 
 	return int(n), err
 }
 
+// unansweredMessages are what a preview says of a series it leaves to choose
+// because the source didn't answer for it.
+var unansweredMessages = []string{whyNoAnswer, whyGivenUp, whyNoAnswerOld}
+
+// SourceUnanswered reports whether matching a backup again would ask a
+// series' source for it: the preview left it to choose because the source
+// didn't answer, and nobody has chosen or skipped it since.
+func SourceUnanswered(outcome, result, message string) bool {
+	return outcome == OutcomeNeedsChoice && result == "" && slices.Contains(unansweredMessages, message)
+}
+
+// SourceUnanswered counts the series of an import SourceUnanswered is true of.
+func (s *Service) SourceUnanswered(ctx context.Context, id uuid.UUID) (int, error) {
+	n, err := s.st.ImportSourceUnanswered(ctx, db.ImportSourceUnansweredParams{ImportID: id, Unanswered: unansweredMessages})
+	return int(n), err
+}
+
 // Attach starts asking again for the series of one of the user's applied
 // imports that were imported without their source, because it didn't answer.
 // The run is an apply that goes through those series only: it attaches them

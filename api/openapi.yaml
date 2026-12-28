@@ -7104,6 +7104,13 @@ components:
             Series that were applied without their source because it didn't
             answer. Their items say `without_source`;
             `POST /me/imports/{id}/attach` asks for them again.
+        source_unanswered:
+          type: integer
+          description: |
+            Series of a backup left to choose because their source didn't
+            answer. Their items say `source_unanswered`;
+            `POST /me/imports/{id}/rematch` with `needs_choice` asks for them
+            again.
     ImportApplyRequest:
       type: object
       additionalProperties: false
@@ -7346,6 +7353,9 @@ components:
         without_source:
           type: boolean
           description: Set when the series was applied without its source because it didn't answer (see the import's `without_source`).
+        source_unanswered:
+          type: boolean
+          description: Set when the series is left to choose because its source didn't answer (see the import's `source_unanswered`).
     ImportResolve:
       type: object
       description: Either a catalogue entry or skip.

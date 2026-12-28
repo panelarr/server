@@ -220,7 +220,8 @@ Series that were asked for in vain, by the preview or an apply, come last in the
 don't keep the source's other series from being asked: an apply takes them after the others.
 
 **Match again** (`POST …/rematch` with `needs_choice`) asks about the series a preview left open because of their
-source, and only those of a backup's. It doesn't revisit a series an apply imported without attaching it:
+source, and only those of a backup's. The import counts them (`source_unanswered`) and each of their items says so,
+until one is chosen or skipped. It doesn't revisit a series an apply imported without attaching it:
 [attaching again](#applying-importapply) does.
 
 Choosing an entry on an import that was applied already has somebody waiting: it answers `429 source_busy` after a few
@@ -328,7 +329,10 @@ series only, asks each source again (those asked in vain last), and attaches by 
 places no chapter twice. What it adds is the reading only the source's own chapters can take: chapters without a
 number, and waiting chapters that were given up on meanwhile. For a series applied before attaching again existed,
 those given up on were only counted: it takes back the numbered ones the work has no chapter for. The others are left
-as they are, since they may have been placed and marked unread since. It needs `may_add` or `may_manage_matches`. A series
+as they are, since they may have been placed and marked unread since. That is also so for a series of that time that
+somebody attached by hand before this run: the chapters the work got by then stay without their imported reading, and
+the series' message goes on counting them as ones that couldn't be placed, although Panelarr has them now. Deleting the
+import and importing the same backup again places them; it also marks read again what was marked unread since. It needs `may_add` or `may_manage_matches`. A series
 whose work is gone, or out of the user's library, is dropped from what can be asked again; one whose source still
 doesn't answer, or isn't usable now, stays. A source that stopped listing itself (its language was turned off, say)
 answers for a series as for one it doesn't have, so before believing that, the source's list is refreshed.

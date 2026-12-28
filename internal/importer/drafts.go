@@ -323,7 +323,7 @@ func (s *Service) Rematch(ctx context.Context, userID, id uuid.UUID, outcomes []
 		}
 		reset := db.ResetImportItemsParams{ImportID: id, Outcomes: outcomes}
 		if backup {
-			reset.Unanswered = []string{whyNoAnswer, whyGivenUp, whyNoAnswerOld}
+			reset.Unanswered = unansweredMessages
 		}
 		if n, err = q.ResetImportItems(ctx, reset); err != nil {
 			return err

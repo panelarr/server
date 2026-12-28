@@ -38,12 +38,14 @@ type readSources struct {
 	bad string
 	// unlisted leaves fake:1001 out of the sources listed.
 	unlisted bool
+	lists    int
 }
 
 func (r *readSources) ListSources(ctx context.Context, q *sourcev1.ListSourcesRequest) (*sourcev1.ListSourcesResponse, error) {
 	res, err := r.limitedSources.ListSources(ctx, q)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.lists++
 	if r.unlisted {
 		res.Sources = slices.DeleteFunc(res.Sources, func(s *sourcev1.Source) bool { return s.GetId() == "1001" })
 	}
@@ -55,6 +57,13 @@ func (r *readSources) offer(listed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.unlisted = !listed
+}
+
+// listed is how often the sources were listed.
+func (r *readSources) listed() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lists
 }
 
 type readAt struct {
@@ -271,6 +280,25 @@ func TestManyChoicesSilentSource(t *testing.T) {
 	}
 	if it := importItems(t, f.user, uuidOf(t, path), "")[1]; it.Outcome != apigen.ImportOutcomeNotFound || it.Result != nil || it.EntryId != nil {
 		t.Errorf("half chosen: %+v", it)
+	}
+}
+
+// Many choices that each hear "no such series" check once that the plugin
+// still offers the source.
+func TestManyChoicesCheckTheSourceOnce(t *testing.T) {
+	t.Parallel()
+	f, r := readImportFixture(t, oneSlot())
+	path := appliedImport(t, f)
+	r.answer(0, false, plugin.Errorf(plugin.CodeNotFound, "gone"))
+	reads, lists := len(r.read("/none/")), r.listed()
+	if got, _ := manyChoices(t, f, path); got != "resolved resolved resolved resolved resolved skipped" {
+		t.Fatalf("choices: %s", got)
+	}
+	if n := len(r.read("/none/")) - reads; n < 2 {
+		t.Fatalf("%d reads: nothing to share the check between", n)
+	}
+	if n := r.listed() - lists; n != 1 {
+		t.Errorf("the sources were listed %d times", n)
 	}
 }
 

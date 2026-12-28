@@ -1129,6 +1129,25 @@ func (q *Queries) ImportRevision(ctx context.Context, importID uuid.UUID) (strin
 	return column_1, err
 }
 
+const importSourceUnanswered = `-- name: ImportSourceUnanswered :one
+SELECT count(*)::int FROM import_items
+WHERE import_id = $1 AND result = '' AND outcome = 'needs_choice' AND message = ANY($2::text[])
+`
+
+type ImportSourceUnansweredParams struct {
+	ImportID   uuid.UUID
+	Unanswered []string
+}
+
+// Series left to choose because their source didn't answer, by their
+// messages: those matching again takes (see ResetImportItems).
+func (q *Queries) ImportSourceUnanswered(ctx context.Context, arg ImportSourceUnansweredParams) (int32, error) {
+	row := q.db.QueryRow(ctx, importSourceUnanswered, arg.ImportID, arg.Unanswered)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const importUndatedProgress = `-- name: ImportUndatedProgress :execrows
 INSERT INTO progress (user_id, chapter_id, work_id, page, completed, updated_at)
 SELECT $1, c.id, c.work_id, x.page, x.completed, x.read_at

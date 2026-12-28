@@ -56,6 +56,9 @@ var (
 	ErrNotFound       = errors.New("jobs: not found")
 	ErrNotCancellable = errors.New("jobs: this job can't be cancelled")
 	ErrNotRunning     = errors.New("jobs: the run has finished")
+	// ErrCancelled is the cause (context.Cause) of a run's context when
+	// someone cancelled it, as opposed to the server stopping.
+	ErrCancelled = errors.New("jobs: cancelled")
 )
 
 // AlreadyRunningError is a manual run of a job that is running.
@@ -93,6 +96,9 @@ type Definition struct {
 	Cancellable    bool
 	RunOnStart     bool
 	Run            func(ctx context.Context, r *Run) error
+	// Now, when set, says how much there is to do at the moment; lists add it
+	// to the description. It must be cheap.
+	Now func(ctx context.Context) (string, error)
 }
 
 // MaxNotes caps the notes kept per run.
@@ -181,7 +187,7 @@ const DefaultRetention = 100
 
 type active struct {
 	runID  uuid.UUID
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 }
 
 // Manager runs the jobs.
@@ -333,7 +339,7 @@ func (m *Manager) start(ctx context.Context, jobID string, params map[string]str
 		m.mu.Unlock()
 		return db.JobRun{}, err
 	}
-	runCtx, cancel := context.WithCancel(base)
+	runCtx, cancel := context.WithCancelCause(base)
 	m.running[jobID] = &active{runID: row.ID, cancel: cancel}
 	m.wg.Add(1)
 	m.mu.Unlock()
@@ -345,9 +351,9 @@ func (m *Manager) start(ctx context.Context, jobID string, params map[string]str
 	return row, nil
 }
 
-func (m *Manager) execute(ctx context.Context, cancel context.CancelFunc, d Definition, r *Run, trigger string) {
+func (m *Manager) execute(ctx context.Context, cancel context.CancelCauseFunc, d Definition, r *Run, trigger string) {
 	defer m.wg.Done()
-	defer cancel()
+	defer cancel(nil)
 	begin := time.Now()
 	err := func() (err error) {
 		defer func() {
@@ -412,7 +418,7 @@ func (m *Manager) Cancel(ctx context.Context, runID uuid.UUID) (db.JobRun, error
 	if !d.Cancellable {
 		return row, ErrNotCancellable
 	}
-	cur.cancel()
+	cur.cancel(ErrCancelled)
 	return row, nil
 }
 
@@ -444,6 +450,23 @@ func (m *Manager) List(ctx context.Context) ([]View, error) {
 	for _, r := range last {
 		byJob[r.JobID] = r
 	}
+	out := m.views(byJob)
+	// Outside the lock: these ask the database.
+	for i := range out {
+		if out[i].Now == nil {
+			continue
+		}
+		now, err := out[i].Now(ctx)
+		if err != nil {
+			m.log.WarnContext(ctx, "job state", "job", out[i].ID, "err", err)
+			continue
+		}
+		out[i].Description += " " + now
+	}
+	return out, nil
+}
+
+func (m *Manager) views(byJob map[string]db.JobRun) []View {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]View, 0, len(m.order))
@@ -461,7 +484,7 @@ func (m *Manager) List(ctx context.Context) ([]View, error) {
 		}
 		out = append(out, v)
 	}
-	return out, nil
+	return out
 }
 
 // Get returns one job.

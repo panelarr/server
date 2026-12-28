@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package library
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/panelarr/server/internal/plugins"
+	"github.com/panelarr/server/internal/queue"
+	"github.com/panelarr/server/internal/store/db"
+)
+
+// Asking again where matching failed. A source that was down leaves works
+// "failed" there, and nothing else asks them again. The rules are in
+// docs/matching.md.
+
+// retryStopAfter is how many works in a row a source may fail while it is
+// asked again before the rest are left alone.
+const retryStopAfter = 10
+
+// Outcomes of a task that asked nothing, beside the match statuses.
+const (
+	retrySkipped = "skipped"
+	retryStopped = "source_failing"
+)
+
+// ErrRetrySource: the source can't be asked again.
+var ErrRetrySource = errors.New("no such source, or it is turned off or can't search")
+
+// RetrySource is how asking again stands at one source.
+type RetrySource struct {
+	ID, Name string
+	// Asked works were queued; Waiting of them have no outcome yet.
+	Asked, Waiting int
+	// Matched, Candidates, NoMatch and Failed are how the asked ones ended.
+	Matched, Candidates, NoMatch, Failed int
+	// NotAsked were left failed because the source kept failing.
+	NotAsked int
+	// Skipped needed no asking any more, or their task was cancelled.
+	Skipped int
+}
+
+// searchSources are the sources matching asks: turned on and able to search.
+func (s *Service) searchSources(ctx context.Context) ([]plugins.Source, error) {
+	srcs, err := s.host.Sources(ctx, adminViewer.plugins(), false)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(srcs, func(src plugins.Source) bool { return !slices.Contains(src.Capabilities, "search") }), nil
+}
+
+// FailedMatchSummary says how many works RetryFailed would ask about, per
+// source, in one line.
+func (s *Service) FailedMatchSummary(ctx context.Context) (string, error) {
+	srcs, err := s.searchSources(ctx)
+	if err != nil {
+		return "", err
+	}
+	ids := make([]string, len(srcs))
+	names := map[string]string{}
+	for i, src := range srcs {
+		ids[i], names[src.ID] = src.ID, src.Name
+	}
+	counts, err := s.st.CountFailedMatches(ctx, ids)
+	if err != nil {
+		return "", err
+	}
+	if len(counts) == 0 {
+		return "Nothing to ask again now.", nil
+	}
+	parts := make([]string, len(counts))
+	for i, c := range counts {
+		parts[i] = fmt.Sprintf("%d at %s (%s)", c.N, names[c.SourceID], c.SourceID)
+	}
+	return "To ask again now: " + strings.Join(parts, ", ") + ".", nil
+}
+
+// RetryFailed asks again, at one source or with sourceID "" at all, about
+// every work whose matching failed there. It queues one match task per work
+// and source, behind people's actions and downloads, and then watches them,
+// telling report how they stand every so often until all have ended. The
+// tasks don't depend on it: they stay queued when the server stops. When ctx
+// is cancelled with a cause other than the server stopping (stop says so),
+// those still queued are cancelled. waiting counts the failed works that
+// had a task already, which this run leaves to it.
+func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.Duration, stop error, report func([]RetrySource)) (out []RetrySource, waiting int, err error) {
+	srcs, err := s.searchSources(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if sourceID != "" {
+		srcs = slices.DeleteFunc(srcs, func(src plugins.Source) bool { return src.ID != sourceID })
+		if len(srcs) == 0 {
+			return nil, 0, ErrRetrySource
+		}
+	}
+	ids := make([]string, len(srcs))
+	for i, src := range srcs {
+		ids[i] = src.ID
+	}
+	already, err := s.st.CountWaitingMatches(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	waiting = int(already)
+	// By the database's clock, as checks are dated: it names this run and
+	// says from when a source's failures count.
+	since, err := s.st.DatabaseNow(ctx)
+	if err != nil {
+		return nil, waiting, err
+	}
+	retry := since.UTC().Format(time.RFC3339Nano)
+	works, err := s.st.FailedMatches(ctx, ids)
+	if err != nil {
+		return nil, waiting, err
+	}
+	asked := map[string]int{}
+	cancelled := func() {
+		if stop != nil && errors.Is(context.Cause(ctx), stop) {
+			if err := s.st.CancelRetriedTasks(context.WithoutCancel(ctx), retry); err != nil {
+				s.log.Warn("cancel asking again", "err", err)
+			}
+		}
+	}
+	for _, w := range works {
+		_, created, err := s.queue.Enqueue(ctx, queue.NewTask{
+			Kind: KindMatchSource, Payload: matchSourcePayload{WorkID: w.WorkID, SourceID: w.SourceID, Retry: retry},
+			DedupeKey: matchSourceKey(w.WorkID, w.SourceID), LimitKey: "source:" + w.SourceID, Priority: bulkMatchPriority,
+		})
+		if err != nil {
+			cancelled()
+			return nil, waiting, err
+		}
+		if created {
+			asked[w.SourceID]++
+		}
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		now, left, err := s.retryProgress(ctx, retry, srcs, asked)
+		if err != nil {
+			cancelled()
+			return nil, waiting, err
+		}
+		out = now
+		report(out)
+		if left == 0 {
+			return out, waiting, nil
+		}
+		select {
+		case <-ctx.Done():
+			cancelled()
+			return out, waiting, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// retryProgress counts a run's tasks; a source without any is left out.
+func (s *Service) retryProgress(ctx context.Context, retry string, srcs []plugins.Source, asked map[string]int) ([]RetrySource, int, error) {
+	rows, err := s.st.RetriedTasks(ctx, retry)
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []RetrySource
+	waiting := 0
+	for _, src := range srcs {
+		r := RetrySource{ID: src.ID, Name: src.Name, Asked: asked[src.ID]}
+		if r.Asked == 0 {
+			continue
+		}
+		for _, row := range rows {
+			if row.SourceID != src.ID {
+				continue
+			}
+			n := int(row.N)
+			switch {
+			case row.State == queue.StateQueued || row.State == queue.StateRunning:
+				r.Waiting += n
+			case row.State == queue.StateFailed:
+				r.Failed += n
+			case row.Outcome == MatchMatched:
+				r.Matched += n
+			case row.Outcome == MatchCandidates:
+				r.Candidates += n
+			case row.Outcome == MatchNone:
+				r.NoMatch += n
+			case row.Outcome == MatchFailed:
+				r.Failed += n
+			case row.Outcome == retryStopped:
+				r.NotAsked += n
+			default:
+				r.Skipped += n
+			}
+		}
+		waiting += r.Waiting
+		out = append(out, r)
+	}
+	return out, waiting, nil
+}
+
+func matchSourceKey(workID uuid.UUID, sourceID string) string {
+	return "match:" + workID.String() + ":" + sourceID
+}
+
+// retryOutcome says whether a task that asks again has anything to ask: ""
+// when it does, else its outcome. A work a person asked to match meanwhile
+// ("pending") is searched like any other.
+func (s *Service) retryOutcome(ctx context.Context, t *queue.Task, p matchSourcePayload) (string, error) {
+	st, err := s.st.RetryState(ctx, db.RetryStateParams{WorkID: p.WorkID, SourceID: p.SourceID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return retrySkipped, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case st.Status == MatchPending:
+		return "", nil
+	case st.Status != MatchFailed || st.Attached:
+		return retrySkipped, nil
+	}
+	since, err := time.Parse(time.RFC3339Nano, p.Retry)
+	if err != nil {
+		return "", queue.Permanent(err)
+	}
+	failing, err := s.st.SourceKeepsFailing(ctx, db.SourceKeepsFailingParams{SourceID: p.SourceID, Since: since, N: retryStopAfter})
+	switch {
+	case err != nil:
+		return "", err
+	case !failing:
+		return "", nil
+	case t.Attempts > 1:
+		return MatchFailed, nil // it was asked, and won't be again
+	}
+	return retryStopped, nil
+}

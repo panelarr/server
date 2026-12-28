@@ -55,6 +55,7 @@ type Querier interface {
 	BackdateChapter(ctx context.Context, id uuid.UUID) error
 	CancelImport(ctx context.Context, arg CancelImportParams) (Import, error)
 	CancelQueuedTask(ctx context.Context, id uuid.UUID) (Task, error)
+	CancelRetriedTasks(ctx context.Context, retry string) error
 	CancelWorkMatching(ctx context.Context, workID uuid.UUID) error
 	ChapterFileByKey(ctx context.Context, arg ChapterFileByKeyParams) (ChapterFile, error)
 	ChapterNumbers(ctx context.Context, workID uuid.UUID) ([]ChapterNumbersRow, error)
@@ -89,6 +90,8 @@ type Querier interface {
 	CountChaptersByWork(ctx context.Context, arg CountChaptersByWorkParams) ([]CountChaptersByWorkRow, error)
 	CountDownloadedByWork(ctx context.Context, workIds []uuid.UUID) ([]CountDownloadedByWorkRow, error)
 	CountEnabledAdmins(ctx context.Context) (int64, error)
+	// The works of FailedMatches, counted per source.
+	CountFailedMatches(ctx context.Context, sourceIds []string) ([]CountFailedMatchesRow, error)
 	CountFilesByStorage(ctx context.Context, storageID string) (int64, error)
 	CountImports(ctx context.Context, userID uuid.UUID) (int32, error)
 	CountJoins(ctx context.Context) (CountJoinsRow, error)
@@ -96,6 +99,8 @@ type Querier interface {
 	CountSourcesByPlugin(ctx context.Context) ([]CountSourcesByPluginRow, error)
 	CountUserIdentitiesAtIssuer(ctx context.Context, arg CountUserIdentitiesAtIssuerParams) (int64, error)
 	CountUsers(ctx context.Context) (int64, error)
+	// Failed works at the sources whose match task waits or runs already.
+	CountWaitingMatches(ctx context.Context, sourceIds []string) (int64, error)
 	// Finding pairs and asking for joins. A pair is "current" while both works
 	// are there with the entries it was found with; a work without an entry, which
 	// a person matched to the other one's, has '' there. An "asked" pair whose task
@@ -119,6 +124,7 @@ type Querier interface {
 	CreateStorage(ctx context.Context, arg CreateStorageParams) (Storage, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	CreateUserIdentity(ctx context.Context, arg CreateUserIdentityParams) (UserIdentity, error)
+	DatabaseNow(ctx context.Context) (time.Time, error)
 	DeleteAssignment(ctx context.Context, arg DeleteAssignmentParams) (int64, error)
 	DeleteBookmarks(ctx context.Context, arg DeleteBookmarksParams) error
 	DeleteChapterFile(ctx context.Context, id uuid.UUID) (int64, error)
@@ -212,9 +218,15 @@ type Querier interface {
 	// order. A copy no longer listed keeps the position it had then.
 	ExtraCopies(ctx context.Context, workID uuid.UUID) ([]ExtraCopiesRow, error)
 	FailInterruptedJobRuns(ctx context.Context) (int64, error)
+	// A failure of asking again, unless the work was matched meanwhile.
+	FailRetriedMatch(ctx context.Context, arg FailRetriedMatchParams) error
 	// Imports whose task ended without finishing them (an admin cancelled it,
 	// or it ran out of attempts) stop counting as running.
 	FailStaleImports(ctx context.Context, arg FailStaleImportsParams) (int64, error)
+	// Works whose matching failed at one of the sources: none with a series
+	// attached there, and none that a match task already waits or runs for.
+	// Longest ago first.
+	FailedMatches(ctx context.Context, sourceIds []string) ([]FailedMatchesRow, error)
 	FilesOnStorage(ctx context.Context, arg FilesOnStorageParams) ([]ChapterFile, error)
 	// The user's latest import of the same file that didn't fail or get
 	// cancelled: a re-upload offers it instead of starting another.
@@ -594,6 +606,10 @@ type Querier interface {
 	// Takes back a choice that couldn't be applied: the series is as before,
 	// unless it was applied or chosen otherwise meanwhile, or an apply has it.
 	RestoreImportItem(ctx context.Context, arg RestoreImportItemParams) error
+	// The match tasks a run of asking again queued, counted by how they stand.
+	RetriedTasks(ctx context.Context, retry string) ([]RetriedTasksRow, error)
+	// How a work stands on a source, for a task that asks it again.
+	RetryState(ctx context.Context, arg RetryStateParams) (RetryStateRow, error)
 	RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error)
 	// Asked for while it runs, and it may be past reading what changed: it
 	// runs once more when it ends (FinishTask, RetryTaskLater), however often
@@ -658,6 +674,8 @@ type Querier interface {
 	ShareWorkRow(ctx context.Context, id uuid.UUID) (Work, error)
 	// Closes the gap a deleted view left in the order.
 	ShiftLibraryViewsUp(ctx context.Context, arg ShiftLibraryViewsUpParams) error
+	// Whether the last n works asked at a source since a time all failed there.
+	SourceKeepsFailing(ctx context.Context, arg SourceKeepsFailingParams) (bool, error)
 	// From preview, or again after a cancel or a failure (it resumes): once
 	// every series was matched.
 	StartImportApply(ctx context.Context, arg StartImportApplyParams) (Import, error)

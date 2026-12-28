@@ -1,0 +1,64 @@
+-- name: DatabaseNow :one
+SELECT now()::timestamptz;
+
+-- name: FailedMatches :many
+-- Works whose matching failed at one of the sources: none with a series
+-- attached there, and none that a match task already waits or runs for.
+-- Longest ago first.
+SELECT m.work_id, m.source_id FROM work_source_matches m
+WHERE m.status = 'failed' AND m.source_id = ANY(@source_ids::text[])
+    AND NOT EXISTS (SELECT 1 FROM source_series s
+        WHERE s.work_id = m.work_id AND s.source_id = m.source_id AND s.state = 'attached')
+    AND NOT EXISTS (SELECT 1 FROM tasks t
+        WHERE t.dedupe_key <> '' AND t.state IN ('queued', 'running')
+            AND t.dedupe_key = 'match:' || m.work_id || ':' || m.source_id)
+ORDER BY m.checked_at, m.work_id, m.source_id;
+
+-- name: CountFailedMatches :many
+-- The works of FailedMatches, counted per source.
+SELECT m.source_id, count(*) AS n FROM work_source_matches m
+WHERE m.status = 'failed' AND m.source_id = ANY(@source_ids::text[])
+    AND NOT EXISTS (SELECT 1 FROM source_series s
+        WHERE s.work_id = m.work_id AND s.source_id = m.source_id AND s.state = 'attached')
+    AND NOT EXISTS (SELECT 1 FROM tasks t
+        WHERE t.dedupe_key <> '' AND t.state IN ('queued', 'running')
+            AND t.dedupe_key = 'match:' || m.work_id || ':' || m.source_id)
+GROUP BY m.source_id ORDER BY m.source_id;
+
+-- name: CountWaitingMatches :one
+-- Failed works at the sources whose match task waits or runs already.
+SELECT count(*) FROM work_source_matches m
+WHERE m.status = 'failed' AND m.source_id = ANY(@source_ids::text[])
+    AND EXISTS (SELECT 1 FROM tasks t
+        WHERE t.dedupe_key <> '' AND t.state IN ('queued', 'running')
+            AND t.dedupe_key = 'match:' || m.work_id || ':' || m.source_id);
+
+-- name: RetryState :one
+-- How a work stands on a source, for a task that asks it again.
+SELECT m.status, EXISTS (SELECT 1 FROM source_series s
+        WHERE s.work_id = m.work_id AND s.source_id = m.source_id AND s.state = 'attached') AS attached
+FROM work_source_matches m WHERE m.work_id = @work_id AND m.source_id = @source_id;
+
+-- name: SourceKeepsFailing :one
+-- Whether the last n works asked at a source since a time all failed there.
+SELECT count(*) FILTER (WHERE l.status = 'failed') >= @n::bigint FROM (
+    SELECT status FROM work_source_matches
+    WHERE source_id = @source_id AND status <> 'pending' AND checked_at >= @since
+    ORDER BY checked_at DESC LIMIT @n::bigint
+) l;
+
+-- name: FailRetriedMatch :exec
+-- A failure of asking again, unless the work was matched meanwhile.
+UPDATE work_source_matches SET status = 'failed', message = @message, queries = @queries, checked_at = now()
+WHERE work_id = @work_id AND source_id = @source_id AND status IN ('failed', 'pending');
+
+-- name: RetriedTasks :many
+-- The match tasks a run of asking again queued, counted by how they stand.
+SELECT (payload->>'source_id')::text AS source_id, state,
+    coalesce(result->>'status', '')::text AS outcome, count(*) AS n
+FROM tasks WHERE kind = 'match.source' AND payload->>'retry' = @retry::text
+GROUP BY 1, 2, 3;
+
+-- name: CancelRetriedTasks :exec
+UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
+WHERE kind = 'match.source' AND state = 'queued' AND payload->>'retry' = @retry::text;

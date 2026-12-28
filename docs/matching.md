@@ -28,6 +28,16 @@ Attaching another series on a source replaces the one attached there (it becomes
 
 A pasted URL is offered to every enabled plugin that has a source the user may use: first the plugins with a source that resolves URLs natively (the `resolve_url` capability), then the others, which may still find the series another way, for example by searching the site for the URL. A plugin that doesn't implement URL resolution, fails (logged as a warning) or doesn't know the URL is skipped, and each plugin gets at most 15 seconds to answer, so one that hangs doesn't hold up the rest; when none knows it the answer is `url_unknown`. A plugin may say it only guessed the series (**best effort**, e.g. the only result of a search): a certain answer from another plugin wins over a guess. A guess is attached with `evidence.best_effort` set, its `title_score` (and the series' score) comparing the series' titles with all of the work's titles (its main title when the catalogue doesn't answer), `entry_title` saying which of the work's titles was closest, the URL as the evidence's query, and is logged; clients should ask the user to check it. A certain answer is attached with a title score of 1, like any series picked by hand.
 
+### Matching again where it failed
+
+A source that is down for a while (or its site shows a challenge, or the browser service is missing) leaves works "failed" at that source, and nothing asks it again by itself. Admins run the job **Match again where a source failed** (`works.rematch-failed`, never scheduled) once the source works again. Its description says how many works failed per source; the parameter `source` (a source's ID) limits it to one.
+
+- It asks only where the work's status at the source is **failed**: not where it is matched, has candidates or has no match, not where a series is attached, and not at sources that are turned off, gone or can't search. Works without a metadata entry are included (searched with what their source said), since an admin runs it by hand.
+- It queues one task per work and source, at the priority of an import: behind everything people do and behind downloads, within each source's limits. A work that already has a task waiting gets no second one, however often the job is started.
+- A source that **fails 10 works in a row** is left alone for the rest of the run: its other works stay failed and aren't asked, and the run's notes say so. Run the job again later.
+- A work matched by hand while it waits is left as it is.
+- The run stays until its searches have ended and then says per source how many were asked again and how they ended. **Cancelling** it drops the searches that haven't started. **Stopping the server** doesn't: the queued searches continue after the restart (the run is marked interrupted; running the job again takes what has no task).
+
 ## Searching the sources
 
 People who may add series (`may_add`, and admins) look for something to add by searching one source at a time: `GET /search/sources`, `POST /search/sources/{source_id}` and `GET /search/sources/{source_id}/series?key=`.
@@ -86,7 +96,7 @@ Where the server asks the catalogue about a work:
 | Looking for merged entries ([joining.md](joining.md)) | Skipped: it has no entry that could be merged, and the pass leaves a pair a person made with it alone |
 | Looking for its entry (`works.suggest`) | See [below](#looking-for-the-entry) |
 | Finding the work of an entry, marking catalogue results as in the library | Never found by an entry |
-| Matching on the other sources | Not by itself. When someone with `may_manage_matches` runs it, the source's titles and people are used |
+| Matching on the other sources | Not by itself. When someone with `may_manage_matches` runs it, or an admin [matches again where it failed](#matching-again-where-it-failed), the source's titles and people are used |
 | Scoring a pasted URL that was a guess | The source's titles |
 | Cover | Fetched through the source's plugin, within its image limits, and cached; never from the address directly |
 | ComicInfo of downloads | People, genres and description from the source; no entry in the notes |

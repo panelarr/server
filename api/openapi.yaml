@@ -8095,6 +8095,7 @@ components:
           type: string
         description:
           type: string
+          description: "What the job does. It may end with how much there is to do at the moment: `works.rematch-failed` says how many works failed to match, per source."
         group:
           type: string
         schedule:

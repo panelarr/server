@@ -87,6 +87,7 @@ func registerJobs(m *jobs.Manager, st *store.Store, a *auth.Service, host *plugi
 			return err
 		},
 	})
+	m.Register(lib.RetryFailedJob(5 * time.Second))
 	m.Register(jobs.Definition{
 		ID: "plugins.sync", Name: "Sync source plugins", Group: "Sources",
 		Description: "Refreshes every enabled plugin's info, health and source list.",

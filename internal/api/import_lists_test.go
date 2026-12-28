@@ -516,7 +516,7 @@ func TestImportListResolveWhilePreviewStopped(t *testing.T) {
 	f := newImportFixture(t, false)
 	imp := f.user.startList("Stopped", 201)
 	f.user.addItems(imp.Id, obj{"ref": "a", "title": "Paper Cranes"}, obj{"ref": "b", "title": "Nothing Like This"})
-	if err := f.h.queue.SetPaused(importer.KindPreview, true); err != nil {
+	if err := f.h.queue.SetPaused(importer.KindPreviewList, true); err != nil {
 		t.Fatal(err)
 	}
 	call[apigen.Import](f.user, http.MethodPost, importPath(imp.Id, "/preview"), nil, 202)
@@ -634,7 +634,7 @@ func TestImportListManyChoices(t *testing.T) {
 	if out := choose(200, many[:importer.MaxChoices]...); len(out.Results) != importer.MaxChoices {
 		t.Fatalf("%d results", len(out.Results))
 	}
-	if err := f.h.queue.SetPaused(importer.KindPreview, true); err != nil {
+	if err := f.h.queue.SetPaused(importer.KindPreviewList, true); err != nil {
 		t.Fatal(err)
 	}
 	c.expectProblem(http.MethodPost, importPath(imp.Id, "/rematch"), obj{"outcomes": []string{"ready"}}, 400, CodeInvalidRequest)
@@ -673,7 +673,7 @@ func TestImportListRematch(t *testing.T) {
 		Id: "e6", Title: "Not There Yet", ContentRating: metadatav1.ContentRating_CONTENT_RATING_SAFE,
 		ExternalIds: []*metadatav1.ExternalId{{Provider: "anilist", Id: "77"}},
 	})
-	if err := f.h.queue.SetPaused(importer.KindPreview, true); err != nil {
+	if err := f.h.queue.SetPaused(importer.KindPreviewList, true); err != nil {
 		t.Fatal(err)
 	}
 	if again := call[apigen.Import](f.user, http.MethodPost, importPath(imp.Id, "/rematch"), nil, 202); again.State != apigen.ImportStatePreviewing || again.Progress.Done != 2 {
@@ -681,7 +681,7 @@ func TestImportListRematch(t *testing.T) {
 	}
 	f.user.expectProblem(http.MethodPost, importPath(imp.Id, "/rematch"), nil, 409, "import_running")
 	f.user.expectProblem(http.MethodPost, importPath(imp.Id, "/items/resolve"), obj{"choices": []obj{{"idx": 1, "entry_id": "e3"}}}, 409, "import_running")
-	if err := f.h.queue.SetPaused(importer.KindPreview, false); err != nil {
+	if err := f.h.queue.SetPaused(importer.KindPreviewList, false); err != nil {
 		t.Fatal(err)
 	}
 	waitImport(t, f.user, imp.Id)

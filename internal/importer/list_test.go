@@ -419,7 +419,7 @@ func TestListPreviewGoesOn(t *testing.T) {
 	st := storetest.New(t)
 	n := newNode(t, st, catalogue(t).URL, t.TempDir())
 	user := newUser(t, st, "again")
-	if err := n.q.SetPaused(KindPreview, true); err != nil {
+	if err := n.q.SetPaused(KindPreviewList, true); err != nil {
 		t.Fatal(err)
 	}
 	id := startList(t, n.imp, user)
@@ -450,7 +450,7 @@ func TestListPreviewGoesOn(t *testing.T) {
 	if _, err := n.imp.Apply(ctx, user, id, ""); !errors.Is(err, ErrState) {
 		t.Fatalf("apply: %v", err)
 	}
-	if err := n.q.SetPaused(KindPreview, false); err != nil {
+	if err := n.q.SetPaused(KindPreviewList, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := n.imp.StartPreview(ctx, user, id); err != nil {

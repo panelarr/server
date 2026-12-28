@@ -54,7 +54,7 @@ Everything that waits at a source stands in one line, for a slot as for the sour
 - **Covers wait for the rate first and take a slot only then**, one cover at a time, so a cover that waits doesn't keep a slot from a page.
 - **Who gives up leaves the line** without using a turn: a person after 10 seconds, a cover after 30, and a cover nobody's browser waits for any more at once. A wait for the rate that can't end in time isn't begun. A cover without a turn answers `429 source_busy` (a work's own cover `502 image_unavailable`), and the next request for it tries again.
 
-What this doesn't do: a download keeps its slot at the source for the whole chapter, so where a source has only one, people may find it busy during a download. Downloaded pages keep the image rate but take no image slot.
+A download holds its slot at the source only while it reads the chapter's list of pages, so people and imports don't wait for the rest of the chapter. The source's next task does: where a source has one slot, its chapter checks and matching wait until the download ends. Downloaded pages keep the image rate but take no image slot, so they are fetched beside the source's other calls.
 
 ## Adding from a source
 

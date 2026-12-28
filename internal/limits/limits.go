@@ -277,6 +277,9 @@ func (k *Key) release(caller bool) {
 	k.tell(free)
 }
 
+// Slots is how many may hold the key at once.
+func (k *Key) Slots() int { return k.size }
+
 // Waiting is how many wait in Acquire.
 func (k *Key) Waiting() int {
 	k.mu.Lock()

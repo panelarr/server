@@ -98,6 +98,21 @@ type Task struct {
 	mu        sync.Mutex
 	progress  Progress
 	lastWrite time.Time
+	free      func() // gives the slot of its limit key back, once; nil without one
+}
+
+// ReleaseSlot gives the slot of the task's limit key back before the task
+// ends, for a handler that is done with what the key limits. Callers outside
+// the queue (searches, imports) may have it from then on. To the queue the
+// task still counts against its key, so no more of the key's tasks run at once
+// than it has slots: else a few sources could take the workers of the others.
+// The slot can't be taken again: work that needs it once more fails the task,
+// and the next attempt waits for its turn in the queue.
+func (t *Task) ReleaseSlot() {
+	if t.free != nil {
+		t.free()
+		t.q.poke() // a key with more slots may have a task due
+	}
 }
 
 // Decode reads the task's payload into v.
@@ -131,7 +146,8 @@ type NewTask struct {
 	Payload any
 	// DedupeKey keeps one live (queued or running) task per key.
 	DedupeKey string
-	// LimitKey caps concurrent tasks per key, e.g. "source:<id>".
+	// LimitKey caps concurrent tasks per key, e.g. "source:<id>". A task
+	// holds one of the key's slots until it ends or calls ReleaseSlot.
 	LimitKey  string
 	Priority  int32
 	CreatedBy uuid.UUID
@@ -166,7 +182,8 @@ type Queue struct {
 	// they are never taken back, even with a lease that ran out.
 	held     map[uuid.UUID]bool
 	byKind   map[string]int
-	kept     []*limits.Key // with a slot kept for a task (see claimIn); only Run uses it
+	atKey    map[string]int // running tasks per limit key, also those that gave their slot back
+	kept     []*limits.Key  // with a slot kept for a task (see claimIn); only Run uses it
 	wake     chan struct{}
 	wg       sync.WaitGroup
 	runCtx   context.Context //nolint:containedctx // the queue's lifetime
@@ -190,7 +207,7 @@ func New(st *store.Store, hub *events.Hub, lim *limits.Registry, m *metrics.Metr
 		st: st, hub: hub, limits: lim, metrics: m, log: log,
 		Workers: 8, Lease: 5 * time.Minute, Poll: 2 * time.Second, Backoff: DefaultBackoff,
 		kinds: map[string]Kind{}, paused: map[string]bool{}, running: map[uuid.UUID]*running{}, held: map[uuid.UUID]bool{},
-		byKind: map[string]int{}, wake: make(chan struct{}, 1),
+		byKind: map[string]int{}, atKey: map[string]int{}, wake: make(chan struct{}, 1),
 	}
 	lim.OnQueued(q.poke)
 	return q
@@ -470,6 +487,10 @@ func (q *Queue) keep(keys []*limits.Key) {
 // of a kind, does stay free for a task that waits, as otherwise any long task
 // could take it before each time.
 //
+// A key with as many running tasks as slots is full, also when some of them
+// gave their slot back (Task.ReleaseSlot): its next task neither takes a slot
+// nor has one kept.
+//
 // It also returns the keys with a slot kept. On an error it still returns
 // both, to let go of them.
 func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int) (started []claimed, kept []*limits.Key, err error) {
@@ -479,8 +500,14 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 	}
 	var (
 		perKind, keptOf = map[string]int{}, map[string]int{}
+		startedAt       = map[string]int{}
 		behind          []waiting // those over the half
 	)
+	fitsAt := func(name string, key *limits.Key) bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return q.atKey[name]+startedAt[name] < key.Slots()
+	}
 	fits := func(kind string) bool {
 		q.mu.Lock()
 		defer q.mu.Unlock()
@@ -526,6 +553,10 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			var key *limits.Key
 			if c.LimitKey != "" {
 				key = q.limits.For(c.LimitKey)
+				if !fitsAt(c.LimitKey, key) {
+					fullKeys[c.LimitKey] = true
+					continue
+				}
 				if !key.TryAcquire() {
 					fullKeys[c.LimitKey] = true
 					if w := (waiting{c.Kind, key}); overHalf(c.Kind) {
@@ -544,6 +575,7 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 				return started, kept, err
 			}
 			perKind[c.Kind]++
+			startedAt[c.LimitKey]++
 			started = append(started, claimed{task: t, key: key})
 		}
 		more = len(cands) == claimBatch
@@ -565,6 +597,9 @@ func (q *Queue) start(t db.Task, key *limits.Key) {
 	q.running[t.ID] = r
 	q.held[t.ID] = true
 	q.byKind[t.Kind]++
+	if key != nil {
+		q.atKey[t.LimitKey]++
+	}
 	q.wg.Add(1)
 	q.mu.Unlock()
 
@@ -578,10 +613,13 @@ func (q *Queue) start(t db.Task, key *limits.Key) {
 		hbDone := make(chan struct{})
 		go q.heartbeat(t.ID, hbDone)
 		task := &Task{Task: t, q: q}
+		if key != nil {
+			task.free = sync.OnceFunc(key.ReleaseQueued)
+		}
 		result, err := q.call(ctx, k.Handler, task)
 		close(hbDone)
 		if key != nil {
-			key.ReleaseQueued()
+			task.free()
 		}
 
 		q.mu.Lock()
@@ -589,6 +627,9 @@ func (q *Queue) start(t db.Task, key *limits.Key) {
 		shuttingDown := q.stopping || base.Err() != nil
 		delete(q.running, t.ID)
 		q.byKind[t.Kind]--
+		if q.atKey[t.LimitKey]--; q.atKey[t.LimitKey] <= 0 {
+			delete(q.atKey, t.LimitKey)
+		}
 		q.mu.Unlock()
 
 		outcome := q.finish(t, result, err, wasCancelled, shuttingDown)

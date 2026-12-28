@@ -121,6 +121,50 @@ func TestImportAttachSourceNotOffered(t *testing.T) {
 	}
 }
 
+// A run that hears "no such series" for several series of a source checks
+// once that the plugin still offers it.
+func TestImportApplyChecksTheSourceOnce(t *testing.T) {
+	t.Parallel()
+	f, r := readImportFixture(t, oneSlot())
+	pauseMatching(t, f.h)
+	imp := waitImport(t, f.user, f.user.uploadImport(unreadBackup().File(), 202).Id)
+	path := "/api/v1/me/imports/" + imp.Id.String()
+	// Chosen before apply, which then reads each at the source.
+	manyChoices(t, f, path)
+	r.answer(0, false, plugin.Errorf(plugin.CodeNotFound, "gone"))
+	reads, lists := len(r.read("/none/")), r.listed()
+	call[apigen.Import](f.user, http.MethodPost, path+"/apply", nil, 202)
+	waitDone(t, f.user, path)
+	if n := len(r.read("/none/")) - reads; n < 2 {
+		t.Fatalf("%d reads: nothing to share the check between", n)
+	}
+	if n := r.listed() - lists; n != 1 {
+		t.Errorf("the sources were listed %d times", n)
+	}
+}
+
+// Where only chapters without a number were counted, none was given up on: a
+// numbered one the work no longer has was placed, and isn't brought back.
+func TestImportAttachNothingGivenUp(t *testing.T) {
+	t.Parallel()
+	f, r, path := silentlyApplied(t)
+	// Both numbered chapters were placed, and the work has lost them since.
+	execSQL(t, f.h, "UPDATE import_items SET placed = 2, pending = 0, pending_chapters = NULL, pending_until = NULL")
+	r.answer(0, false, nil)
+	attachAndWait(t, f.user, path)
+	var it apigen.ImportItem
+	eventually(t, func() bool {
+		it = importItems(t, f.user, uuidOf(t, path), "")[0]
+		return it.Pending == 0
+	})
+	if it.Placed != 3 || it.Unplaced != 0 {
+		t.Errorf("placed %d, unplaced %d, %q", it.Placed, it.Unplaced, deref(it.Message))
+	}
+	if got := readPages(t, f.h); got != "2:0+" {
+		t.Errorf("read %q, want the chapter without a number only", got)
+	}
+}
+
 // A choice that fails on a finished import leaves any row as it was, so that
 // it can be chosen again.
 func TestImportFailedChoiceOnUnchosen(t *testing.T) {

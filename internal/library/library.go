@@ -157,6 +157,7 @@ type Service struct {
 	hooks  ChapterHooks
 	// onMerged is told about works that are one with another work.
 	onMerged func(ctx context.Context, w db.Work, entry string) error
+	searches searches
 }
 
 // ChapterHooks lets the chapters service follow a work's series.

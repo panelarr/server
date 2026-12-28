@@ -28,6 +28,15 @@ Attaching another series on a source replaces the one attached there (it becomes
 
 A pasted URL is offered to every enabled plugin that has a source the user may use: first the plugins with a source that resolves URLs natively (the `resolve_url` capability), then the others, which may still find the series another way, for example by searching the site for the URL. A plugin that doesn't implement URL resolution, fails (logged as a warning) or doesn't know the URL is skipped, and each plugin gets at most 15 seconds to answer, so one that hangs doesn't hold up the rest; when none knows it the answer is `url_unknown`. A plugin may say it only guessed the series (**best effort**, e.g. the only result of a search): a certain answer from another plugin wins over a guess. A guess is attached with `evidence.best_effort` set, its `title_score` (and the series' score) comparing the series' titles with all of the work's titles (its main title when the catalogue doesn't answer), `entry_title` saying which of the work's titles was closest, the URL as the evidence's query, and is logged; clients should ask the user to check it. A certain answer is attached with a title score of 1, like any series picked by hand.
 
+## Searching the sources
+
+People who may add series (`may_add`, and admins) look for something to add by searching one source at a time: `GET /search/sources`, `POST /search/sources/{source_id}` and `GET /search/sources/{source_id}/series?key=`.
+
+- **Which sources.** Those that are on, can search, and that the user's source grants and rating ceiling allow. What a source returns carries no rating, so where the instance hides unrated works only sources rated safe are searched, by admins too.
+- **Marks.** A result that is already a work carries its ID and whether it is in the user's library. A work the user may not see leaves no mark.
+- **Limits.** Every request to the source takes part in its rate and concurrency limits, together with matching, update checks and reading. A person waits at most 10 seconds for a turn, then gets `429 source_busy`. Each user has one search or series read at a source at a time, so one person can't take all of it. A source has a minute to answer.
+- **What a source says** is cut like what is kept of an unmatched work; at most 200 results of a page and 10,000 chapters of a series are passed on.
+
 ## Adding from a source
 
 A series found while browsing a source (an admin view) can be added directly. The server searches the catalogue with the series' titles; when the entry is clear (an exact title and a shared author, and only one such entry) the work is added with the series attached. Otherwise the likely entries are offered to pick from.

@@ -236,7 +236,11 @@ func (s *Server) SourceChapters(ctx context.Context, req apigen.SourceChaptersRe
 	if err != nil {
 		return nil, pluginError(ctx, err)
 	}
-	out := apigen.SourceChapters200JSONResponse{Chapters: make([]apigen.SourceChapter, len(chs))}
+	return apigen.SourceChapters200JSONResponse{Chapters: toChapters(chs)}, nil
+}
+
+func toChapters(chs []*sourcev1.Chapter) []apigen.SourceChapter {
+	out := make([]apigen.SourceChapter, len(chs))
 	for i, c := range chs {
 		ch := apigen.SourceChapter{
 			Key: c.GetKey(), Name: c.GetName(), Volume: nonEmpty(c.GetVolume()), Scanlator: nonEmpty(c.GetScanlator()),
@@ -249,9 +253,9 @@ func (s *Server) SourceChapters(ctx context.Context, req apigen.SourceChaptersRe
 			t := c.GetUploadedAt().AsTime()
 			ch.UploadedAt = &t
 		}
-		out.Chapters[i] = ch
+		out[i] = ch
 	}
-	return out, nil
+	return out
 }
 
 // SourceImage serves a signed image of a source, fetched through its plugin

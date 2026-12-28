@@ -1110,3 +1110,62 @@ func (q *Queries) WorksOfSeries(ctx context.Context, arg WorksOfSeriesParams) ([
 	}
 	return items, nil
 }
+
+const worksOfSeriesKeys = `-- name: WorksOfSeriesKeys :many
+SELECT source_series.key, works.id, works.meta_entry_id, works.title, works.sort_title, works.type, works.status, works.content_rating, works.year, works.original_language, works.cover_url, works.meta_synced_at, works.created_at, works.updated_at, (library_entries.user_id IS NOT NULL)::boolean AS in_library
+FROM source_series
+JOIN works ON works.id = source_series.work_id
+LEFT JOIN library_entries ON library_entries.work_id = works.id AND library_entries.user_id = $1
+WHERE source_series.source_id = $2 AND source_series.key = ANY($3::text[]) AND source_series.state = 'attached'
+ORDER BY source_series.key, (library_entries.user_id IS NULL), (works.meta_entry_id IS NULL), works.created_at, works.id
+`
+
+type WorksOfSeriesKeysParams struct {
+	UserID   uuid.UUID
+	SourceID string
+	Keys     []string
+}
+
+type WorksOfSeriesKeysRow struct {
+	Key       string
+	Work      Work
+	InLibrary bool
+}
+
+// WorksOfSeries for many series of one source, with whether each work is in
+// the user's library. Content filters run in Go.
+func (q *Queries) WorksOfSeriesKeys(ctx context.Context, arg WorksOfSeriesKeysParams) ([]WorksOfSeriesKeysRow, error) {
+	rows, err := q.db.Query(ctx, worksOfSeriesKeys, arg.UserID, arg.SourceID, arg.Keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WorksOfSeriesKeysRow{}
+	for rows.Next() {
+		var i WorksOfSeriesKeysRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.Work.ID,
+			&i.Work.MetaEntryID,
+			&i.Work.Title,
+			&i.Work.SortTitle,
+			&i.Work.Type,
+			&i.Work.Status,
+			&i.Work.ContentRating,
+			&i.Work.Year,
+			&i.Work.OriginalLanguage,
+			&i.Work.CoverUrl,
+			&i.Work.MetaSyncedAt,
+			&i.Work.CreatedAt,
+			&i.Work.UpdatedAt,
+			&i.InLibrary,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

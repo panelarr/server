@@ -4383,7 +4383,8 @@ paths:
       summary: Check the work's sources for new chapters now
       description: >-
         Also brings forward matching and first chapter checks the work still
-        waits for, e.g. after an import.
+        waits for, e.g. after an import. A series being checked at that
+        moment is checked once more afterwards.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/WorkId"
@@ -6546,7 +6547,9 @@ components:
       properties:
         queued:
           type: integer
-          description: Chapter checks queued, one per attached series.
+          description: >-
+            Chapter checks queued, one per attached series. A series being
+            checked at that moment is checked once more afterwards.
         matching:
           type: boolean
           description: >-

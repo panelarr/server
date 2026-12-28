@@ -27,7 +27,9 @@ FOR UPDATE SKIP LOCKED;
 -- Leases are written and compared by the database's clock, so that of the
 -- machine running the task doesn't matter.
 UPDATE tasks SET state = 'running', attempts = attempts + 1,
-    lease_until = now() + make_interval(secs => @lease_seconds::float8), started_at = now(), updated_at = now()
+    lease_until = now() + make_interval(secs => @lease_seconds::float8), started_at = now(), updated_at = now(),
+    -- This run starts after whatever asked for one more (RunTaskAgain).
+    payload = payload - 'again'
 WHERE id = @id
 RETURNING *;
 
@@ -39,14 +41,25 @@ WHERE id = @id AND state = 'running';
 UPDATE tasks SET progress = @progress, updated_at = now() WHERE id = @id AND state = 'running';
 
 -- name: FinishTask :one
-UPDATE tasks SET state = @state, last_error = @last_error, result = @result, lease_until = NULL,
-    finished_at = now(), updated_at = now()
+-- A task asked to run again meanwhile (RunTaskAgain) goes back to the
+-- queue instead, due now with fresh attempts, unless it was cancelled. It
+-- is one statement, so a request can't fall between the two.
+UPDATE tasks SET
+    state = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN 'queued' ELSE @state::text END,
+    attempts = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN 0 ELSE attempts END,
+    run_after = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN now() ELSE run_after END,
+    finished_at = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN NULL ELSE now() END,
+    result = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN NULL ELSE sqlc.narg(result)::jsonb END,
+    progress = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN NULL ELSE progress END,
+    payload = payload - 'again', last_error = @last_error, lease_until = NULL, updated_at = now()
 WHERE id = @id
 RETURNING *;
 
 -- name: RetryTaskLater :one
-UPDATE tasks SET state = 'queued', last_error = @last_error, run_after = @run_after, lease_until = NULL,
-    progress = NULL, updated_at = now()
+UPDATE tasks SET state = 'queued', last_error = @last_error, lease_until = NULL, progress = NULL, updated_at = now(),
+    -- Asked for again while it ran: don't sit out the back-off.
+    run_after = CASE WHEN payload ? 'again' THEN now() ELSE @run_after::timestamptz END,
+    payload = payload - 'again'
 WHERE id = @id
 RETURNING *;
 
@@ -100,11 +113,23 @@ RETURNING *;
 -- name: HurryTask :one
 -- Asking again for queued work brings it forward (e.g. a refresh while a
 -- retry waits out its back-off). Asking at the normal priority (0), as
--- the schedule does, leaves a background task's negative priority.
-UPDATE tasks SET run_after = least(run_after, @run_after),
+-- the schedule does, leaves a background task's negative priority. The
+-- payload is laid over the task's own ('{}' keeps it).
+UPDATE tasks SET payload = payload || @payload::jsonb, run_after = least(run_after, @run_after),
     priority = CASE WHEN @priority::integer = 0 THEN priority ELSE greatest(priority, @priority::integer) END,
     updated_at = now()
 WHERE dedupe_key = @dedupe_key AND state = 'queued'
+RETURNING *;
+
+-- name: RunTaskAgain :one
+-- Asked for while it runs, and it may be past reading what changed: it
+-- runs once more when it ends (FinishTask, RetryTaskLater), however often
+-- this is asked, with this payload laid over its own. The priority rises
+-- as in HurryTask.
+UPDATE tasks SET payload = payload || @payload::jsonb || '{"again": true}',
+    priority = CASE WHEN @priority::integer = 0 THEN priority ELSE greatest(priority, @priority::integer) END,
+    updated_at = now()
+WHERE dedupe_key = @dedupe_key AND state = 'running'
 RETURNING *;
 
 -- name: ActiveTasksOf :many

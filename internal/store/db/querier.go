@@ -226,6 +226,9 @@ type Querier interface {
 	FinishImportPreview(ctx context.Context, arg FinishImportPreviewParams) (Import, error)
 	FinishJobRun(ctx context.Context, arg FinishJobRunParams) (JobRun, error)
 	FinishJoin(ctx context.Context, arg FinishJoinParams) error
+	// A task asked to run again meanwhile (RunTaskAgain) goes back to the
+	// queue instead, due now with fresh attempts, unless it was cancelled. It
+	// is one statement, so a request can't fall between the two.
 	FinishTask(ctx context.Context, arg FinishTaskParams) (Task, error)
 	// What was kept apart from the work that is gone now is kept apart from the
 	// one that has its things.
@@ -288,7 +291,8 @@ type Querier interface {
 	History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error)
 	// Asking again for queued work brings it forward (e.g. a refresh while a
 	// retry waits out its back-off). Asking at the normal priority (0), as
-	// the schedule does, leaves a background task's negative priority.
+	// the schedule does, leaves a background task's negative priority. The
+	// payload is laid over the task's own ('{}' keeps it).
 	HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error)
 	// A person asked for this work: raises what still has to happen before it
 	// has chapters (matching it, and the first check of a series) to the
@@ -591,6 +595,11 @@ type Querier interface {
 	// unless it was applied or chosen otherwise meanwhile, or an apply has it.
 	RestoreImportItem(ctx context.Context, arg RestoreImportItemParams) error
 	RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error)
+	// Asked for while it runs, and it may be past reading what changed: it
+	// runs once more when it ends (FinishTask, RetryTaskLater), however often
+	// this is asked, with this payload laid over its own. The priority rises
+	// as in HurryTask.
+	RunTaskAgain(ctx context.Context, arg RunTaskAgainParams) (Task, error)
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
 	SetAsked(ctx context.Context, arg SetAskedParams) error
 	SetAutoDownload(ctx context.Context, arg SetAutoDownloadParams) (int64, error)

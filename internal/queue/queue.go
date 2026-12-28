@@ -153,6 +153,11 @@ type NewTask struct {
 	CreatedBy uuid.UUID
 	// RunAfter delays the task.
 	RunAfter time.Time
+	// Again: the work asked for must see how things are now (a person's
+	// refresh), which a running task with the same key may be too late for.
+	// That task then runs once more when it ends. The payload is laid over
+	// the live task's, queued or running.
+	Again bool
 }
 
 // Queue runs tasks.
@@ -273,6 +278,10 @@ func (q *Queue) EnqueueWith(ctx context.Context, dbq *db.Queries, n NewTask) (db
 	if n.Payload == nil {
 		payload = []byte("{}")
 	}
+	over := []byte("{}") // over a live task's payload
+	if n.Again {
+		over = payload
+	}
 	runAfter := n.RunAfter
 	if runAfter.IsZero() {
 		runAfter = time.Now()
@@ -286,7 +295,9 @@ func (q *Queue) EnqueueWith(ctx context.Context, dbq *db.Queries, n NewTask) (db
 		if errors.Is(err, pgx.ErrNoRows) {
 			// The same work is queued or running: asking again brings a
 			// queued one forward.
-			hurried, herr := dbq.HurryTask(ctx, db.HurryTaskParams{DedupeKey: n.DedupeKey, RunAfter: runAfter, Priority: n.Priority})
+			hurried, herr := dbq.HurryTask(ctx, db.HurryTaskParams{
+				DedupeKey: n.DedupeKey, RunAfter: runAfter, Priority: n.Priority, Payload: over,
+			})
 			if herr == nil {
 				q.poke()
 				return hurried, false, nil
@@ -294,10 +305,16 @@ func (q *Queue) EnqueueWith(ctx context.Context, dbq *db.Queries, n NewTask) (db
 			if !errors.Is(herr, pgx.ErrNoRows) {
 				return db.Task{}, false, herr
 			}
-			live, err := dbq.GetLiveTaskByDedupeKey(ctx, n.DedupeKey)
+			var live db.Task
+			if n.Again {
+				live, err = dbq.RunTaskAgain(ctx, db.RunTaskAgainParams{DedupeKey: n.DedupeKey, Payload: over, Priority: n.Priority})
+			} else {
+				live, err = dbq.GetLiveTaskByDedupeKey(ctx, n.DedupeKey)
+			}
 			if errors.Is(err, pgx.ErrNoRows) {
-				// The live task ended since the insert: nothing would do
-				// the work asked for now, so insert again.
+				// The live task ended since the insert (or, with Again, went
+				// back to the queue): nothing would do the work asked for
+				// now, so start over.
 				if err := ctx.Err(); err != nil {
 					return db.Task{}, false, err
 				}

@@ -174,24 +174,33 @@ func (q *Queries) ExtendTaskLease(ctx context.Context, arg ExtendTaskLeaseParams
 }
 
 const finishTask = `-- name: FinishTask :one
-UPDATE tasks SET state = $1, last_error = $2, result = $3, lease_until = NULL,
-    finished_at = now(), updated_at = now()
+UPDATE tasks SET
+    state = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN 'queued' ELSE $1::text END,
+    attempts = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN 0 ELSE attempts END,
+    run_after = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN now() ELSE run_after END,
+    finished_at = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN NULL ELSE now() END,
+    result = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN NULL ELSE $2::jsonb END,
+    progress = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN NULL ELSE progress END,
+    payload = payload - 'again', last_error = $3, lease_until = NULL, updated_at = now()
 WHERE id = $4
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
 
 type FinishTaskParams struct {
 	State     string
-	LastError string
 	Result    []byte
+	LastError string
 	ID        uuid.UUID
 }
 
+// A task asked to run again meanwhile (RunTaskAgain) goes back to the
+// queue instead, due now with fresh attempts, unless it was cancelled. It
+// is one statement, so a request can't fall between the two.
 func (q *Queries) FinishTask(ctx context.Context, arg FinishTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, finishTask,
 		arg.State,
-		arg.LastError,
 		arg.Result,
+		arg.LastError,
 		arg.ID,
 	)
 	var i Task
@@ -282,14 +291,15 @@ func (q *Queries) GetTask(ctx context.Context, id uuid.UUID) (Task, error) {
 }
 
 const hurryTask = `-- name: HurryTask :one
-UPDATE tasks SET run_after = least(run_after, $1),
-    priority = CASE WHEN $2::integer = 0 THEN priority ELSE greatest(priority, $2::integer) END,
+UPDATE tasks SET payload = payload || $1::jsonb, run_after = least(run_after, $2),
+    priority = CASE WHEN $3::integer = 0 THEN priority ELSE greatest(priority, $3::integer) END,
     updated_at = now()
-WHERE dedupe_key = $3 AND state = 'queued'
+WHERE dedupe_key = $4 AND state = 'queued'
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
 
 type HurryTaskParams struct {
+	Payload   []byte
 	RunAfter  time.Time
 	Priority  int32
 	DedupeKey string
@@ -297,9 +307,15 @@ type HurryTaskParams struct {
 
 // Asking again for queued work brings it forward (e.g. a refresh while a
 // retry waits out its back-off). Asking at the normal priority (0), as
-// the schedule does, leaves a background task's negative priority.
+// the schedule does, leaves a background task's negative priority. The
+// payload is laid over the task's own ('{}' keeps it).
 func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error) {
-	row := q.db.QueryRow(ctx, hurryTask, arg.RunAfter, arg.Priority, arg.DedupeKey)
+	row := q.db.QueryRow(ctx, hurryTask,
+		arg.Payload,
+		arg.RunAfter,
+		arg.Priority,
+		arg.DedupeKey,
+	)
 	var i Task
 	err := row.Scan(
 		&i.ID,
@@ -593,8 +609,10 @@ func (q *Queries) RequeueTask(ctx context.Context, id uuid.UUID) (Task, error) {
 }
 
 const retryTaskLater = `-- name: RetryTaskLater :one
-UPDATE tasks SET state = 'queued', last_error = $1, run_after = $2, lease_until = NULL,
-    progress = NULL, updated_at = now()
+UPDATE tasks SET state = 'queued', last_error = $1, lease_until = NULL, progress = NULL, updated_at = now(),
+    -- Asked for again while it ran: don't sit out the back-off.
+    run_after = CASE WHEN payload ? 'again' THEN now() ELSE $2::timestamptz END,
+    payload = payload - 'again'
 WHERE id = $3
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
@@ -607,6 +625,51 @@ type RetryTaskLaterParams struct {
 
 func (q *Queries) RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error) {
 	row := q.db.QueryRow(ctx, retryTaskLater, arg.LastError, arg.RunAfter, arg.ID)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Payload,
+		&i.DedupeKey,
+		&i.LimitKey,
+		&i.Priority,
+		&i.State,
+		&i.Attempts,
+		&i.MaxAttempts,
+		&i.RunAfter,
+		&i.LeaseUntil,
+		&i.LastError,
+		&i.Progress,
+		&i.Result,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const runTaskAgain = `-- name: RunTaskAgain :one
+UPDATE tasks SET payload = payload || $1::jsonb || '{"again": true}',
+    priority = CASE WHEN $2::integer = 0 THEN priority ELSE greatest(priority, $2::integer) END,
+    updated_at = now()
+WHERE dedupe_key = $3 AND state = 'running'
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+`
+
+type RunTaskAgainParams struct {
+	Payload   []byte
+	Priority  int32
+	DedupeKey string
+}
+
+// Asked for while it runs, and it may be past reading what changed: it
+// runs once more when it ends (FinishTask, RetryTaskLater), however often
+// this is asked, with this payload laid over its own. The priority rises
+// as in HurryTask.
+func (q *Queries) RunTaskAgain(ctx context.Context, arg RunTaskAgainParams) (Task, error) {
+	row := q.db.QueryRow(ctx, runTaskAgain, arg.Payload, arg.Priority, arg.DedupeKey)
 	var i Task
 	err := row.Scan(
 		&i.ID,
@@ -648,7 +711,9 @@ func (q *Queries) SetTaskProgress(ctx context.Context, arg SetTaskProgressParams
 
 const startTask = `-- name: StartTask :one
 UPDATE tasks SET state = 'running', attempts = attempts + 1,
-    lease_until = now() + make_interval(secs => $1::float8), started_at = now(), updated_at = now()
+    lease_until = now() + make_interval(secs => $1::float8), started_at = now(), updated_at = now(),
+    -- This run starts after whatever asked for one more (RunTaskAgain).
+    payload = payload - 'again'
 WHERE id = $2
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `

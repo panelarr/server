@@ -126,6 +126,29 @@ func TestChaptersArriveWhileApplyRecords(t *testing.T) {
 	f.placedOnce(t)
 }
 
+// TestChaptersArriveWhilePlacing: a placing that is running may have looked
+// for what waits already, so chapters that arrive ask for one more.
+func TestChaptersArriveWhilePlacing(t *testing.T) {
+	t.Parallel()
+	f := newRaceFixture(t)
+	if _, err := f.n.imp.Apply(context.Background(), f.user, f.imp.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, f.n.imp, f.user, f.imp.ID, is(StateDone))
+	var work uuid.UUID
+	if err := f.st.Pool.QueryRow(context.Background(), `SELECT id FROM works WHERE meta_entry_id = 'e0'`).Scan(&work); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `INSERT INTO tasks (kind, payload, dedupe_key, state, lease_until)
+		VALUES ($1, jsonb_build_object('work_id', $2::uuid), 'import.place.' || $2::uuid, 'running', now() + interval '1 hour')`,
+		KindPlace, work)
+	f.chapterArrives(t)
+	var again bool
+	if err := f.st.Pool.QueryRow(context.Background(), `SELECT payload ? 'again' FROM tasks WHERE kind = $1`, KindPlace).Scan(&again); err != nil || !again {
+		t.Fatalf("again %v (%v)", again, err)
+	}
+}
+
 // TestChaptersArriveAfterApply is the other order: apply commits first,
 // and the chapter check finds the series waiting.
 func TestChaptersArriveAfterApply(t *testing.T) {

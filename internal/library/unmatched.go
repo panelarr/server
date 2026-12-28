@@ -166,7 +166,7 @@ func createUnmatched(ctx context.Context, q *db.Queries, userID uuid.UUID, sourc
 	if se.GetTitle() == "" {
 		se.Title = cut(se.GetKey(), maxTitle)
 	}
-	w, err := q.StrandedWorkOfSeries(ctx, db.StrandedWorkOfSeriesParams{SourceID: sourceID, Key: se.GetKey()})
+	w, err := strandedWork(ctx, q, sourceID, se.GetKey())
 	if errors.Is(err, pgx.ErrNoRows) {
 		w, err = insertUnmatched(ctx, q, sourceID, se)
 	}
@@ -201,6 +201,22 @@ func createUnmatched(ctx context.Context, q *db.Queries, userID uuid.UUID, sourc
 	}
 	out.AddedAt = le.AddedAt
 	return out, series, nil
+}
+
+// strandedWork locks and returns the work that lost this series, or
+// pgx.ErrNoRows. What the query finds is from before it waited for the lock:
+// somebody may have attached another series meanwhile, so it asks again.
+func strandedWork(ctx context.Context, q *db.Queries, sourceID, key string) (db.Work, error) {
+	p := db.StrandedWorkOfSeriesParams{SourceID: sourceID, Key: key}
+	for {
+		w, err := q.StrandedWorkOfSeries(ctx, p)
+		if err != nil {
+			return db.Work{}, err
+		}
+		if now, err := q.StrandedWorkOfSeries(ctx, p); err != nil || now.ID == w.ID {
+			return now, err
+		}
+	}
 }
 
 func insertUnmatched(ctx context.Context, q *db.Queries, sourceID string, se *sourcev1.Series) (db.Work, error) {

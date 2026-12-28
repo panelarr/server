@@ -28,12 +28,16 @@ WHERE source_series.source_id = @source_id AND source_series.key = @key AND sour
 ORDER BY (library_entries.user_id IS NULL), (works.meta_entry_id IS NULL), works.created_at, works.id;
 
 -- name: StrandedWorkOfSeries :one
--- The work without an entry that was added as this series and has none
--- attached any more: its source was removed, and may be back.
+-- The work without an entry that was added as this series and lost it: its
+-- source was removed, and may be back. It may have got a series on another
+-- source meanwhile. Then a series that was detached by hand stays off it: the
+-- other one took its place.
 SELECT works.* FROM work_source_details d
 JOIN works ON works.id = d.work_id
 WHERE d.source_id = @source_id AND d.key = @key AND works.meta_entry_id IS NULL
-  AND NOT EXISTS (SELECT 1 FROM source_series s WHERE s.work_id = works.id AND s.state = 'attached')
+  AND NOT EXISTS (SELECT 1 FROM source_series s WHERE s.work_id = works.id AND s.state = 'attached'
+      AND (s.source_id = @source_id OR EXISTS (SELECT 1 FROM source_series r
+          WHERE r.work_id = works.id AND r.source_id = @source_id AND r.key = @key AND r.state = 'rejected')))
 ORDER BY works.created_at, works.id LIMIT 1 FOR UPDATE OF works;
 
 -- name: InsertUnmatchedWork :one
@@ -105,8 +109,11 @@ UPDATE source_series SET state = 'candidate', updated_at = now()
 WHERE work_id = @work_id AND source_id = @source_id AND state = 'attached';
 
 -- name: DropCandidates :exec
--- Candidates of a source are replaced on every matching run.
-DELETE FROM source_series WHERE work_id = @work_id AND source_id = @source_id AND state = 'candidate';
+-- Candidates of a source are replaced on every matching run. One that carries
+-- a choice made by hand, its priority or a chapter pinned to its copy, stays.
+DELETE FROM source_series s WHERE s.work_id = @work_id AND s.source_id = @source_id AND s.state = 'candidate' AND s.priority = 0
+  AND NOT EXISTS (SELECT 1 FROM source_chapters c JOIN chapters h ON h.pinned_variant_id = c.id
+      WHERE c.source_series_id = s.id);
 
 -- name: SetSourcePriority :execrows
 UPDATE source_series SET priority = @priority, updated_at = now() WHERE id = @id AND work_id = @work_id;
@@ -129,10 +136,12 @@ SELECT work_id, source_id FROM source_series
 WHERE state = 'attached' AND work_id = ANY(@work_ids::uuid[]);
 
 -- name: UpdateWorkDisplay :one
+-- Only while the work has the entry the caller read it with (none: null): its
+-- match may have been taken back since.
 UPDATE works SET meta_entry_id = @meta_entry_id::text, title = @title, sort_title = @sort_title, type = @type,
     status = @status, content_rating = @content_rating, year = @year, original_language = @original_language,
     cover_url = @cover_url, meta_synced_at = now(), updated_at = now()
-WHERE id = @id
+WHERE id = @id AND meta_entry_id IS NOT DISTINCT FROM sqlc.narg('was')::text
 RETURNING *;
 
 -- name: FollowedWorksBySync :many

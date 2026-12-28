@@ -38,6 +38,31 @@ type fixture struct {
 
 func day(n int) time.Time { return time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).AddDate(0, 0, n) }
 
+// bothSides runs a test for a joined work with an entry and for one without:
+// what a join does doesn't depend on it.
+func bothSides(t *testing.T, test func(t *testing.T, side string)) {
+	t.Parallel()
+	for _, side := range []string{"matched", "unmatched"} {
+		t.Run(side, func(t *testing.T) { test(t, side) })
+	}
+}
+
+func newFixtureOf(t *testing.T, side string) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	if side == "unmatched" {
+		f.unmatch(f.J)
+	}
+	return f
+}
+
+// unmatch makes a work one that was added without an entry.
+func (f *fixture) unmatch(work uuid.UUID) {
+	f.t.Helper()
+	f.exec(`UPDATE works SET meta_entry_id = NULL WHERE id = $1`, work)
+	f.exec(`INSERT INTO work_source_details (work_id, source_id, key, title) SELECT id, 's2', 'j', title FROM works WHERE id = $1`, work)
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	st := storetest.New(t)

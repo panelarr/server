@@ -58,6 +58,8 @@ type Fake struct {
 	// more marks IDs ("provider:id") whose lookup says that entries are
 	// left out.
 	more map[string]bool
+	// before runs ahead of a search or of reading an entry.
+	before func(request any)
 	// calls counts catalogue calls by name.
 	calls map[string]int
 	// via records which API started each sync: "jobs" or "admin".
@@ -166,6 +168,23 @@ func (f *Fake) SetMoreEntries(provider, id string) {
 		f.more = map[string]bool{}
 	}
 	f.more[provider+":"+id] = true
+}
+
+// Before runs hook with each search's and each entry's request, ahead of
+// answering it, so that a test can change things in between.
+func (f *Fake) Before(hook func(request any)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.before = hook
+}
+
+func (f *Fake) runBefore(request any) {
+	f.mu.Lock()
+	hook := f.before
+	f.mu.Unlock()
+	if hook != nil {
+		hook(request)
+	}
 }
 
 // Calls returns how often search, entry and lookup were called since the
@@ -540,6 +559,9 @@ func (h *metaHandler) match(f *metav1.EntryFilter, text string) ([]*metav1.Entry
 	noProviders := len(h.f.providers) == 0
 	var out []*metav1.Entry
 	for _, e := range h.f.entries {
+		if h.f.merged[e.GetId()] != "" {
+			continue // searches only find what an entry was merged into
+		}
 		if len(f.GetContentRatings()) > 0 && !slices.Contains(f.GetContentRatings(), e.GetContentRating()) {
 			continue
 		}
@@ -565,6 +587,7 @@ func (h *metaHandler) Search(_ context.Context, req *connect.Request[metav1.Sear
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("query is longer than 500 characters"))
 	}
 	h.f.count("search")
+	h.f.runBefore(req.Msg)
 	entries, noProviders := h.match(req.Msg.GetFilter(), req.Msg.GetQuery())
 	res := &metav1.SearchResponse{NoProviders: noProviders}
 	if n := int(req.Msg.GetPageSize()); n > 0 && len(entries) > n {
@@ -602,6 +625,7 @@ func (h *metaHandler) GetEntry(_ context.Context, req *connect.Request[metav1.Ge
 		return nil, err
 	}
 	h.f.count("entry")
+	h.f.runBefore(req.Msg)
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
 	if code := h.f.failEntry[req.Msg.GetId()]; code != 0 {

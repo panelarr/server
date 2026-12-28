@@ -182,11 +182,15 @@ func (s *Server) AddFromSource(ctx context.Context, req apigen.AddFromSourceRequ
 		out.Entry = &apigen.LibraryEntry{Work: toWorkSummary(res.Added.Work, 1), AddedAt: res.Added.AddedAt}
 	}
 	for _, c := range res.Candidates {
-		out.Candidates = append(out.Candidates, apigen.EntryCandidate{
-			Entry: toSummary(c.Entry), Score: float32(c.Score), MatchedTitle: nonEmpty(c.MatchedTitle), AuthorsMatch: c.AuthorsMatch,
-		})
+		out.Candidates = append(out.Candidates, toEntryCandidate(c))
 	}
 	return out, nil
+}
+
+func toEntryCandidate(c library.EntryCandidate) apigen.EntryCandidate {
+	return apigen.EntryCandidate{
+		Entry: toSummary(c.Entry), Score: float32(c.Score), MatchedTitle: nonEmpty(c.MatchedTitle), AuthorsMatch: c.AuthorsMatch,
+	}
 }
 
 // AddWorkToLibrary puts a work that exists into the caller's library.
@@ -237,6 +241,12 @@ func (s *Server) GetWork(ctx context.Context, req apigen.GetWorkRequestObject) (
 			Description: nonEmpty(d.Description), AltTitles: nonNil(d.AltTitles), Authors: nonNil(d.Authors),
 			Artists: nonNil(d.Artists), Genres: nonNil(d.Genres),
 		}
+	} else {
+		m, err := s.deps.Library.MatchedLater(ctx, w.ID)
+		if err != nil {
+			return nil, err
+		}
+		out.EntryMatch = toEntryMatch(ctx, m)
 	}
 	admin := isAdmin(ctx)
 	for _, ws := range w.Sources {

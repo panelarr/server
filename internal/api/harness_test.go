@@ -156,6 +156,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	jn.SetCatalog(lib)
 	jn.SetQueue(q)
 	lib.OnMerged(jn.Merged)
+	lib.SetJoiner(jn)
 	jm := jobs.NewManager(st, hub, nil, nil)
 	release := make(chan struct{})
 	jm.Register(jobs.Definition{

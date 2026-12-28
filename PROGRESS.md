@@ -51,6 +51,13 @@ When the metadata service merges two entries that each have a work, the two work
 - [x] **J1. The join:** everything of one work goes to the other in one transaction, for every user: library entries, reading, bookmarks, sources, chapters, downloads (files stay where they are), waiting tasks and imports; old work, chapter and copy IDs keep working; pairs that could be two series, or that a follower would lose sight of, are held back.
 - [x] **J2. Finding pairs:** right after a merge and spread over the day, a list for admins, joining one or all safe ones, and a setting to do it automatically (off by default).
 
+## Works without a metadata entry
+
+A person can follow a series the catalogue doesn't have. See [docs/matching.md](docs/matching.md#works-without-a-metadata-entry).
+
+- [x] **W1. Adding one:** from its source, on purpose; it is a work like any other without a content rating.
+- [x] **W2. Matching it later:** in place or, when another work has the entry, by joining the two; with a preview, a way back, and an admin's word where somebody would lose sight of it. A job looks for entries: it takes a clear one and suggests the rest.
+
 ## Saved library views
 
 Each user keeps named views of their own library (filters, sort, display). The server stores them; the web app still filters the whole library in the browser.

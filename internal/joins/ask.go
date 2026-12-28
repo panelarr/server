@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store/db"
 )
@@ -174,8 +175,21 @@ func (s *Service) KeepApart(ctx context.Context, by, id uuid.UUID) error {
 		if err := q.SetJoinApart(ctx, db.SetJoinApartParams{ID: id, DecidedBy: nullID(by)}); err != nil {
 			return err
 		}
+		if pair.JoinedEntryID == "" {
+			kept, err := q.GetWork(ctx, pair.KeptWorkID)
+			if err != nil {
+				return err
+			}
+			if err := library.RejectPartner(ctx, q, pair.JoinedWorkID, kept, pair.KeptEntryID); err != nil {
+				return err
+			}
+		}
 		// The same two, listed the other way round.
-		return q.DropApartJoins(ctx, pair.JoinedWorkID)
+		if err := q.DropApartJoins(ctx, pair.JoinedWorkID); err != nil {
+			return err
+		}
+		// Somebody may have asked to match the work: this is the answer.
+		return q.DropEntryRequest(ctx, pair.JoinedWorkID)
 	})
 }
 

@@ -79,3 +79,21 @@ func TestPlaceholderNames(t *testing.T) {
 		t.Fatalf("RealNames = %q", got)
 	}
 }
+
+func TestSameTitle(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"A Quiet Orbit", "  a  QUIET orbit ", true},
+		{"Café", "Cafe\xcc\x81", true}, // the accent on its own
+		{"Café", "Cafe", false},
+		{"Orbit", "Orbit!", false},
+		{"Or bit", "Orbit", false},
+		{"", "", false},
+	} {
+		if got := SameTitle(c.a, c.b); got != c.want {
+			t.Errorf("SameTitle(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}

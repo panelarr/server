@@ -712,6 +712,9 @@ type Querier interface {
 	// The works a series is attached to: those in the user's library first, then
 	// those the catalogue knows, then the oldest.
 	WorksOfSeries(ctx context.Context, arg WorksOfSeriesParams) ([]Work, error)
+	// WorksOfSeries for many series of one source, with whether each work is in
+	// the user's library. Content filters run in Go.
+	WorksOfSeriesKeys(ctx context.Context, arg WorksOfSeriesKeysParams) ([]WorksOfSeriesKeysRow, error)
 	// Works with a series attached on any of these sources.
 	WorksOnSources(ctx context.Context, sourceIds []string) ([]uuid.UUID, error)
 	WorksWithAttachedSeries(ctx context.Context) ([]uuid.UUID, error)

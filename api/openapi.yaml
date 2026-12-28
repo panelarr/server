@@ -76,10 +76,13 @@ tags:
   - name: sources
     description: |
       Listing and browsing sources through their plugins (admins). Sources
-      are an admin concern: regular users see sources only on a work
-      (`GET /works/{work_id}` and its series' chapters). Browsing is the
+      are an admin concern: regular users see them on a work
+      (`GET /works/{work_id}` and its series' chapters) and, to look for
+      something to add, under `search`. Browsing is the
       admin's test view and also works on a source turned off; a source its
       plugin no longer lists, or of a plugin turned off, answers `404`.
+  - name: search
+    description: Searching the sources you may use for something to add.
   - name: jobs
     description: Named background jobs and their runs (admins).
   - name: tasks
@@ -3144,6 +3147,82 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SourceChapterList"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /search/sources:
+    get:
+      operationId: userSourceList
+      tags: [search]
+      summary: The sources you may search
+      description: |
+        For users with `may_add` (and admins): the sources that are turned on,
+        that your source grants and content-rating ceiling allow and that can
+        search. Where the instance hides unrated works, only sources rated
+        safe (for admins too).
+      x-panelarr-access: user
+      responses:
+        "200":
+          description: Sources by plugin and name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchSourceList"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /search/sources/{source_id}:
+    post:
+      operationId: userSourceSearch
+      tags: [search]
+      summary: Search one source for something to add
+      description: |
+        For users with `may_add` (and admins), on a source from
+        `GET /search/sources`; any other answers `404`. A result that is
+        already a work you may see carries `work`. The search takes part in
+        the source's rate limit: when its turn doesn't come in a few seconds
+        the answer is `429 source_busy` with `Retry-After`. A POST like the
+        other source searches; it only reads.
+      x-panelarr-access: user
+      x-panelarr-read-only: true
+      parameters:
+        - $ref: "#/components/parameters/SourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchSourceRequest"
+      responses:
+        "200":
+          description: A page of series.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceSeriesPage"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /search/sources/{source_id}/series:
+    get:
+      operationId: userSourceSeries
+      tags: [search]
+      summary: One series on a source, with its chapters
+      description: |
+        For users with `may_add` (and admins), on a source from
+        `GET /search/sources`. It takes part in the source's rate limit like
+        a search.
+      x-panelarr-access: user
+      parameters:
+        - $ref: "#/components/parameters/SourceId"
+        - $ref: "#/components/parameters/SeriesKey"
+      responses:
+        "200":
+          description: The series and its chapters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchSeries"
         default:
           $ref: "#/components/responses/Problem"
 
@@ -9913,6 +9992,67 @@ components:
         match:
           $ref: "#/components/schemas/SeriesMatchRef"
           description: Only in a work's source search, when the work already knows the series.
+        work:
+          $ref: "#/components/schemas/SeriesWorkRef"
+          description: Only in `/search/sources` results, when the series is a work you may see.
+    SeriesWorkRef:
+      type: object
+      description: The work a series on a source already is.
+      required: [work_id, in_library]
+      properties:
+        work_id:
+          type: string
+          format: uuid
+        in_library:
+          type: boolean
+          description: It is in your library; otherwise you can add it (`PUT /library/{work_id}`).
+    SearchSource:
+      type: object
+      required: [id, name, lang, health]
+      properties:
+        id:
+          type: string
+          description: '"plugin:source".'
+        name:
+          type: string
+        lang:
+          type: string
+        icon_url:
+          type: string
+          description: The server's URL for the source's icon.
+        health:
+          $ref: "#/components/schemas/SourceHealth"
+    SearchSourceList:
+      type: object
+      required: [sources]
+      properties:
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchSource"
+    SearchSourceRequest:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 200
+        page:
+          type: integer
+          minimum: 1
+          maximum: 10000
+    SearchSeries:
+      type: object
+      required: [series, chapters]
+      properties:
+        series:
+          $ref: "#/components/schemas/SourceSeries"
+        chapters:
+          type: array
+          description: As the source lists them.
+          items:
+            $ref: "#/components/schemas/SourceChapter"
     SourceSeriesPage:
       type: object
       required: [series, has_next_page]

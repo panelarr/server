@@ -203,6 +203,45 @@ func TestWithoutEntryRequests(t *testing.T) {
 	f.admin.expectProblem(http.MethodPost, fromSource, crane, 403, "series_refused")
 }
 
+// TestSeriesRefusedSaysNotWhy: the answer is the same for a setting, for an
+// entry above the caller's ceiling and for a work they may not see, and names
+// none of them.
+func TestSeriesRefusedSaysNotWhy(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixture(t)
+	f.meta.AddEntry(&metav1.Entry{
+		Id: "adult", Title: "A Quiet Orbit", ContentRating: metadatav1.ContentRating_CONTENT_RATING_PORNOGRAPHIC,
+		Titles:  []*metadatav1.Title{{Text: "A Quiet Orbit", Language: "en", IsPrimary: true}},
+		Credits: []*metadatav1.Credit{{Person: &metadatav1.Person{Name: "A. Author"}, Role: metadatav1.PersonRole_PERSON_ROLE_AUTHOR}},
+	})
+	young, _ := f.h.createUser(f.admin, "young", map[string]any{"content_rating_ceiling": "safe"})
+	answer := func() string {
+		t.Helper()
+		p := young.expectProblem(http.MethodPost, fromSource, orbit(true), 403, "series_refused")
+		return fmt.Sprint(p.Title, "|", deref(p.Detail))
+	}
+	entry := answer()
+	if res := call[apigen.AddFromSourceResult](f.admin, http.MethodPost, fromSource, orbit(true), 200); res.Entry == nil || res.Entry.Work.EntryId != "adult" {
+		t.Fatalf("admin %+v", res)
+	}
+	f.meta.SetDown(true) // so only the hidden work speaks against it
+	work := answer()
+	f.meta.SetDown(false)
+	call[struct{}](f.admin, http.MethodDelete, "/api/v1/library/"+workOf(t, f.h, "adult"), nil, 204)
+	exec(t, f.h, "DELETE FROM works")
+	f.meta.SetRating("adult", metadatav1.ContentRating_CONTENT_RATING_UNKNOWN)
+	call[apigen.CatalogSettings](f.admin, http.MethodPut, "/api/v1/system/catalog/settings", map[string]any{"hide_unrated": true}, 200)
+	setting := answer()
+	if entry != work || entry != setting {
+		t.Errorf("answers differ:\nentry   %s\nwork    %s\nsetting %s", entry, work, setting)
+	}
+	for _, word := range []string{"rating", "unrated", "limit", "hidden", "exist"} {
+		if strings.Contains(strings.ToLower(entry), word) {
+			t.Errorf("%q says %q", entry, word)
+		}
+	}
+}
+
 // TestUnmatchedIsLikeUnrated: whoever may see an unrated work with an entry
 // sees one without, everywhere, and nobody else: whatever their ceiling, the
 // source's own rating and the instance's settings.

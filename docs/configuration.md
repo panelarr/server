@@ -43,6 +43,13 @@ Enter it in the browser, or send it as `setup_code` to `POST /api/v1/setup/admin
 
 An automated install can choose the code with `PANELARR_SETUP_CODE` instead; the log then only says that it is set. It needs at least 16 characters besides spaces and dashes; choose a random one. Once an account exists, no code is made, logged or asked for.
 
+## Going back to an older version
+
+Back up the database before every upgrade. The server migrates it at startup, and an older version may not be able to use it afterwards.
+
+- **Works without a metadata entry** (migration `00029`). Once anyone has added a series without metadata, an older server fails on library lists and pages that contain it. Before going back, stop the server and run `panelarr migrate down` **with the newer version**, with the same settings as the server. Each run takes back one migration and prints which; `panelarr migrate status` lists them. Stop once `00029` is rolled back, then start the older version. What is kept and what is lost is in [matching.md](matching.md#going-back-to-an-older-version). Without such a work, the older server runs with the database as it is.
+- **Joined works**: going back needs the backup, see [joining.md](joining.md#going-back-to-an-older-version).
+
 ## The web app
 
 The server serves the Panelarr web app at its root, built into the binary (`make web` embeds a pinned web release, `make web-local` a local build; without either, a placeholder page says so and the API works as usual). Any path that isn't the API (`/api/`), a feed (`/opds/`), an asset (`/assets/`), a probe or `/metrics` gets the app's page, which routes in the browser. Content-hashed assets are cached for a year; everything else is revalidated. The app is sent with a strict Content-Security-Policy (same-origin scripts only), `nosniff`, `no-referrer` and no framing; API responses carry `nosniff`, a `default-src 'none'` policy and no framing too.

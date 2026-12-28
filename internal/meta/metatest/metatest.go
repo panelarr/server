@@ -263,9 +263,13 @@ func (f *Fake) FailWith(code connect.Code) {
 func (f *Fake) SetRating(id string, rating metadatav1.ContentRating) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, e := range f.entries {
+	// A changed copy takes the entry's place: the one there may still be on
+	// its way to a caller.
+	for i, e := range f.entries {
 		if e.GetId() == id {
-			e.ContentRating = rating
+			c := proto.Clone(e).(*metav1.Entry)
+			c.ContentRating = rating
+			f.entries[i] = c
 		}
 	}
 }

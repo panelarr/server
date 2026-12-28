@@ -152,3 +152,28 @@ func TestHigherPriorityTakesPlaceInHalf(t *testing.T) {
 	f.callerNext(t, "source:newer")
 	f.taskNext(t, "source:person")
 }
+
+// The last step of a claim gives the tasks beyond the half what is left, and no
+// more: one for each free worker and place of the kind.
+func TestNoPlaceBeyondWhatIsLeft(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ workers, places int }{
+		"workers": {3, 8},
+		"places":  {8, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newHalfFixture(t, c.workers, c.places)
+			for _, s := range []string{"source:a", "source:b", "source:c"} {
+				f.busy(t, s)
+				insertWaiting(t, f.fixture, "demo.search", s, 1)
+			}
+			insertWaiting(t, f.fixture, "demo.search", "", 1)
+			f.start(t)
+			f.next(t, "")
+			// a's task is within the half and b's has what is left.
+			f.callerNext(t, "source:c")
+			f.taskNext(t, "source:b")
+		})
+	}
+}

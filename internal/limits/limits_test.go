@@ -16,7 +16,7 @@ func TestConcurrency(t *testing.T) {
 	if got := acquire(k, 3); got != 2 {
 		t.Fatalf("%d slots taken, want 2", got)
 	}
-	k.Release()
+	k.ReleaseQueued()
 	if !k.TryAcquire() {
 		t.Fatal("slot not freed")
 	}
@@ -46,6 +46,13 @@ func TestFull(t *testing.T) {
 	}
 	acquire(r.For("one"), 1)
 	acquire(r.For("two"), 1)
+	if got := r.Full(); !slices.Equal(got, []string{"one"}) {
+		t.Fatalf("full keys %v", got)
+	}
+	// Of one whose slots aren't all queued work's, the next can be kept.
+	if err := r.For("two").Acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if got := r.Full(); !slices.Equal(got, []string{"one"}) {
 		t.Fatalf("full keys %v", got)
 	}

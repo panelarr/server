@@ -158,38 +158,6 @@ func (q *Queries) ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams
 	return items, nil
 }
 
-const dueLimitKeys = `-- name: DueLimitKeys :many
-SELECT k::text FROM unnest($1::text[]) AS k
-WHERE EXISTS (SELECT 1 FROM tasks
-    WHERE state = 'queued' AND run_after <= now() AND kind = ANY($2::text[]) AND limit_key = k)
-`
-
-type DueLimitKeysParams struct {
-	Keys  []string
-	Kinds []string
-}
-
-// Which of the keys have a due task of the given kinds.
-func (q *Queries) DueLimitKeys(ctx context.Context, arg DueLimitKeysParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, dueLimitKeys, arg.Keys, arg.Kinds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			return nil, err
-		}
-		items = append(items, k)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const extendTaskLease = `-- name: ExtendTaskLease :exec
 UPDATE tasks SET lease_until = now() + make_interval(secs => $1::float8)
 WHERE id = $2 AND state = 'running'

@@ -7,7 +7,6 @@ package limits
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -32,20 +31,20 @@ var Default = Limit{Concurrency: 2, Every: 500 * time.Millisecond, Burst: 4}
 // Key is the live cap of one key.
 //
 // Its slots are shared by callers that wait for one (Acquire) and by queued
-// work, which only takes a slot that is free when it looks (TryAcquire). So
-// that steady waiting can't shut queued work out, the queue says which keys
-// it passed over (Registry.SetQueued); the two then take turns.
+// work, which takes one that is free when it looks (TryAcquire). Queued work
+// that finds callers holding slots may have the next one kept for it (Keep):
+// so steady callers can't shut it out. It can't shut them out either: once it
+// holds every slot, the next one goes to who waits longest.
 type Key struct {
 	limiter *rate.Limiter
 	freed   func() // tells the queue that a slot is kept for it
 
 	mu         sync.Mutex
 	size, used int
+	callers    int             // how many of used are held through Acquire
 	waiting    []chan struct{} // in Acquire, first come first
-	queued     bool            // queued work was passed over
-	// queuedLast: the last slot taken went to queued work, so a waiting
-	// caller is next.
-	queuedLast bool
+	kept       bool            // the next free slot is for queued work
+	replaced   bool            // by a new cap: nothing is kept any more
 }
 
 // Registry holds the caps of every key.
@@ -73,7 +72,8 @@ func (r *Registry) newKey(l Limit) *Key {
 	return &Key{size: l.Concurrency, limiter: lim, freed: r.notify}
 }
 
-// Set changes a key's cap. Work holding the old cap finishes under it.
+// Set changes a key's cap. Work holding or waiting for the old cap finishes
+// under it.
 func (r *Registry) Set(key string, l Limit) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -81,7 +81,11 @@ func (r *Registry) Set(key string, l Limit) {
 		return
 	}
 	r.set[key] = l
+	old := r.keys[key]
 	r.keys[key] = r.newKey(l)
+	if old != nil {
+		old.replace()
+	}
 }
 
 // Limit returns the cap set for key, if any.
@@ -104,15 +108,15 @@ func (r *Registry) For(key string) *Key {
 	return k
 }
 
-// Full lists the keys that have no free concurrency slot now. It is never
-// nil.
+// Full lists the keys whose slots are all taken by queued work, so that more
+// of it can neither take nor keep one now. It is never nil.
 func (r *Registry) Full() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	full := []string{}
 	for name, k := range r.keys {
 		k.mu.Lock()
-		if k.used >= k.size {
+		if k.used >= k.size && k.callers == 0 {
 			full = append(full, name)
 		}
 		k.mu.Unlock()
@@ -137,99 +141,111 @@ func (r *Registry) notify() {
 	}
 }
 
-// SetQueued says which keys have queued work that is due and was passed over
-// because their slots were taken: of each, the next slot it is the queue's
-// turn for is kept free. It replaces what was said before, so a key left out
-// keeps nothing free.
-func (r *Registry) SetQueued(keys []string) {
-	r.mu.Lock()
-	all := maps.Clone(r.keys)
-	r.mu.Unlock()
-	for name, k := range all {
-		k.setQueued(slices.Contains(keys, name))
-	}
-}
-
-func (k *Key) setQueued(queued bool) {
+// Keep keeps the next free slot for queued work that TryAcquire refused one,
+// and reports whether it does. It doesn't when queued work holds all slots
+// itself. Whoever asks takes the slot with TryAcquire once OnQueued tells, or
+// gives it up with Withdraw.
+func (k *Key) Keep() bool {
 	k.mu.Lock()
-	k.queued = queued
-	kept := k.hand()
+	ok := !k.replaced && (k.used < k.size || k.callers > 0)
+	k.kept = k.kept || ok
+	free := k.hand()
 	k.mu.Unlock()
-	k.tell(kept)
+	k.tell(free)
+	return ok
 }
 
-// hand gives free slots to those waiting in Acquire, in their order, but
-// keeps one free while it is the turn of queued work. It reports whether a
-// slot is kept. Call with k.mu held.
-func (k *Key) hand() (kept bool) {
-	for k.used < k.size {
-		if k.queued && !k.queuedLast && k.size-k.used == 1 {
-			return true
-		}
-		if len(k.waiting) == 0 {
-			return k.queued
+// Withdraw stops keeping a slot for queued work.
+func (k *Key) Withdraw() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.kept = false
+	k.hand()
+}
+
+func (k *Key) replace() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.kept, k.replaced = false, true
+	k.hand()
+}
+
+// hand gives free slots to those waiting in Acquire, in their order, but not
+// the last one while it is kept for queued work. It reports whether a kept
+// slot is free. Call with k.mu held.
+func (k *Key) hand() bool {
+	for k.used < k.size && len(k.waiting) > 0 {
+		if k.kept && k.size-k.used == 1 {
+			break
 		}
 		close(k.waiting[0])
 		k.waiting = k.waiting[1:]
 		k.used++
-		k.queuedLast = false
+		k.callers++
 	}
-	return false
+	return k.kept && k.used < k.size
 }
 
-func (k *Key) tell(kept bool) {
-	if kept && k.freed != nil {
+func (k *Key) tell(free bool) {
+	if free && k.freed != nil {
 		k.freed()
 	}
 }
 
 // Acquire waits for a concurrency slot; Release gives it back. Those waiting
-// get one in the order they came, taking turns with passed-over queued work.
+// get one in the order they came, after a slot kept for queued work.
 func (k *Key) Acquire(ctx context.Context) error {
 	ready := make(chan struct{})
 	k.mu.Lock()
 	k.waiting = append(k.waiting, ready)
-	kept := k.hand()
+	k.hand()
 	k.mu.Unlock()
-	k.tell(kept)
 	select {
 	case <-ready:
 		return nil
 	case <-ctx.Done():
 	}
 	k.mu.Lock()
-	if i := slices.Index(k.waiting, ready); i >= 0 {
+	i := slices.Index(k.waiting, ready)
+	if i >= 0 {
 		k.waiting = slices.Delete(k.waiting, i, i+1)
-	} else {
-		k.used-- // given just now: pass it on
 	}
-	kept = k.hand()
 	k.mu.Unlock()
-	k.tell(kept)
+	if i < 0 {
+		k.Release() // given just now: pass it on
+	}
 	return ctx.Err()
 }
 
-// TryAcquire takes a concurrency slot for queued work, if one is free.
+// Release frees a slot taken with Acquire.
+func (k *Key) Release() { k.release(true) }
+
+// TryAcquire takes a concurrency slot for queued work, if one is free;
+// ReleaseQueued gives it back.
 func (k *Key) TryAcquire() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	// Whoever waits while a slot is free is waiting for this turn.
+	// Whoever waits while a slot is free is behind the one kept for this.
 	if k.used >= k.size {
 		return false
 	}
 	k.used++
-	k.queued, k.queuedLast = false, true
-	k.hand()
+	k.kept = false
 	return true
 }
 
-// Release frees a slot taken with Acquire or TryAcquire.
-func (k *Key) Release() {
+// ReleaseQueued frees a slot taken with TryAcquire.
+func (k *Key) ReleaseQueued() { k.release(false) }
+
+func (k *Key) release(caller bool) {
 	k.mu.Lock()
 	k.used--
-	kept := k.hand()
+	if caller {
+		k.callers--
+	}
+	free := k.hand()
 	k.mu.Unlock()
-	k.tell(kept)
+	k.tell(free)
 }
 
 // Waiting is how many wait in Acquire.
@@ -242,7 +258,8 @@ func (k *Key) Waiting() int {
 // Wait blocks until the next request may go.
 func (k *Key) Wait(ctx context.Context) error { return k.limiter.Wait(ctx) }
 
-// Delay is how long it is until the next request may go.
+// Delay is how long it is until the next request may go. Ask only when none
+// may go now: else it uses that one up.
 func (k *Key) Delay() time.Duration {
 	r := k.limiter.Reserve()
 	defer r.Cancel()

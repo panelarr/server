@@ -22,7 +22,7 @@ func TestRematchWhileMatching(t *testing.T) {
 	if err := f.st.Pool.QueryRow(ctx, `INSERT INTO works (meta_entry_id, title, sort_title, content_rating) VALUES ('e1', 'The Lantern Keeper', 'lantern keeper', 'safe') RETURNING id`).Scan(&work); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(t, `INSERT INTO tasks (kind, payload, dedupe_key, state) VALUES ($1, jsonb_build_object('work_id', $2::uuid), 'match:' || $2::uuid, 'running')`,
+	f.exec(t, `INSERT INTO tasks (kind, payload, dedupe_key, state, lease_until) VALUES ($1, jsonb_build_object('work_id', $2::uuid), 'match:' || $2::uuid, 'running', now() + interval '1 hour')`,
 		library.KindMatchWork, work)
 	task, err := f.lib.Rematch(ctx, work, uuid.Nil, true)
 	if err != nil {

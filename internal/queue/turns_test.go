@@ -4,6 +4,7 @@ package queue_test
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -173,6 +174,99 @@ func TestLongTasksElsewhereDoNotShutOutSearchedSource(t *testing.T) {
 				end <- struct{}{}
 				next(want)
 			}
+		})
+	}
+}
+
+// A few slow sources, whose tasks wait behind people, don't stop the work of
+// others: it always finds a worker and a place. Where nothing else is due, all
+// of them wait, so each gets its turn as early as it can.
+func TestSlowSourcesDoNotStopOthers(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ workers, places, slow int }{
+		"places":      {8, 4, 4},
+		"workers":     {4, 8, 4},
+		"both":        {8, 8, 8},
+		"two workers": {2, 4, 2},
+		"two places":  {8, 2, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			f := newFixture(t)
+			f.q.Workers = c.workers
+			f.q.Poll = time.Hour // only wake-ups
+			// One request holds the slot of each, and another waits for it.
+			var keys []*limits.Key
+			var callers sync.WaitGroup
+			for i := range c.slow {
+				name := fmt.Sprintf("source:slow%d", i)
+				f.limits.Set(name, limits.Limit{Concurrency: 1})
+				key := f.limits.For(name)
+				keys = append(keys, key)
+				if err := key.Acquire(ctx, limits.Background); err != nil {
+					t.Fatal(err)
+				}
+				callers.Go(func() {
+					if err := key.Acquire(ctx, limits.Background); err != nil {
+						t.Error(err)
+					}
+				})
+				until(t, "a caller in line", func() bool { return key.Waiting() == 1 })
+				insertWaiting(t, f, "demo.download", name, 2)
+			}
+			var slow atomic.Int32
+			other, end := make(chan struct{}), make(chan struct{})
+			f.q.Register("demo.download", queue.Kind{Concurrency: c.places, Handler: func(ctx context.Context, task *queue.Task) (any, error) {
+				c := end
+				if task.LimitKey == "source:other" {
+					c = other
+				} else {
+					slow.Add(1)
+				}
+				select {
+				case <-c:
+				case <-ctx.Done():
+				}
+				return nil, ctx.Err()
+			}})
+			// Behind all of theirs, and then once more when they all wait.
+			insertWaiting(t, f, "demo.download", "source:other", 1)
+			f.start(t)
+			for range 2 {
+				select {
+				case other <- struct{}{}:
+				case <-time.After(20 * time.Second):
+					t.Fatal("the other source's task doesn't start")
+				}
+				time.Sleep(200 * time.Millisecond) // the claim after it
+				if _, _, err := f.q.Enqueue(ctx, queue.NewTask{Kind: "demo.download", LimitKey: "source:other", Priority: -1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other <- struct{}{}
+			time.Sleep(200 * time.Millisecond)
+			if n := slow.Load(); n != 0 {
+				t.Fatalf("%d tasks started without a slot", n)
+			}
+
+			for _, key := range keys {
+				key.Release()
+			}
+			until(t, "a task of each slow source", func() bool { return int(slow.Load()) == c.slow })
+			for i, key := range keys {
+				if key.Waiting() != 1 {
+					t.Errorf("source %d: its task didn't wait in line", i)
+				}
+			}
+			// And the rest, in turns with the callers.
+			close(end)
+			callers.Wait()
+			for _, key := range keys {
+				key.Release()
+			}
+			until(t, "the slow sources' tasks", func() bool { return int(slow.Load()) == 2*c.slow })
 		})
 	}
 }

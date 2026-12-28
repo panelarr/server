@@ -18,6 +18,7 @@ import (
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 	"github.com/panelarr/source-api/sdk/plugin"
 
+	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store/db"
@@ -358,7 +359,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 		if i >= cfg.MaxQueries {
 			break
 		}
-		if err := key.Wait(ctx); err != nil {
+		if err := key.Wait(ctx, limits.Background); err != nil {
 			return nil, err
 		}
 		page, err := s.host.Search(ctx, adminViewer.plugins(), src.ID, q, 1, nil)
@@ -408,7 +409,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 		if i >= cfg.Details {
 			continue
 		}
-		if err := key.Wait(ctx); err != nil {
+		if err := key.Wait(ctx, limits.Background); err != nil {
 			return nil, err
 		}
 		full, err := s.host.Series(ctx, adminViewer.plugins(), src.ID, c.series.GetKey())
@@ -426,7 +427,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 			overlap := textmatch.PeopleOverlap(people, real)
 			c.evidence.AuthorsMatch = &overlap
 		}
-		if err := key.Wait(ctx); err != nil {
+		if err := key.Wait(ctx, limits.Background); err != nil {
 			return nil, err
 		}
 		if chs, err := s.host.Chapters(ctx, adminViewer.plugins(), src.ID, c.series.GetKey()); err == nil {

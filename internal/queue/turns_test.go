@@ -28,13 +28,13 @@ func until(t *testing.T, what string, ok func() bool) {
 // callSteadily keeps the slots of key taken and a caller in line, until the
 // test ends: one more caller than there are slots, and each keeps its slot
 // until another waits for one, so none is ever just free.
-func callSteadily(t *testing.T, key *limits.Key, slots int) {
+func callSteadily(t *testing.T, key *limits.Key, slots int, who limits.Class) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	var callers sync.WaitGroup
 	for range slots + 1 {
 		callers.Go(func() {
-			for key.Acquire(ctx) == nil {
+			for key.Acquire(ctx, who) == nil {
 				for key.Waiting() == 0 && ctx.Err() == nil {
 					time.Sleep(time.Millisecond)
 				}
@@ -53,14 +53,21 @@ func callSteadily(t *testing.T, key *limits.Key, slots int) {
 // keep its queued work from running.
 func TestSteadyWaitingDoesNotShutOutTasks(t *testing.T) {
 	t.Parallel()
-	for name, slots := range map[string]int{"one slot": 1, "two slots": 2} {
+	for name, c := range map[string]struct {
+		slots int
+		who   limits.Class
+	}{
+		"one slot": {1, limits.Background}, "two slots": {2, limits.Background},
+		"people, one slot": {1, limits.Person}, "people, two slots": {2, limits.Person},
+	} {
+		slots := c.slots
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			f.limits.Set("source:a", limits.Limit{Concurrency: slots})
 			key := f.limits.For("source:a")
 			ctx := context.Background()
-			callSteadily(t, key, slots)
+			callSteadily(t, key, slots, c.who)
 
 			f.q.Register("demo.check", queue.Kind{Handler: func(context.Context, *queue.Task) (any, error) { return nil, nil }})
 			f.start(t)
@@ -98,7 +105,7 @@ func TestLongBacklogDoesNotShutOutWaiting(t *testing.T) {
 
 	for turn := range int32(3) {
 		got := make(chan error, 1)
-		go func() { got <- key.Acquire(ctx) }()
+		go func() { got <- key.Acquire(ctx, limits.Background) }()
 		until(t, "a caller in line", func() bool { return key.Waiting() == 1 })
 		step <- struct{}{} // the running task ends
 		if err := <-got; err != nil {
@@ -129,7 +136,7 @@ func TestLongTasksElsewhereDoNotShutOutSearchedSource(t *testing.T) {
 			f.q.Workers = c.workers
 			f.q.Poll = time.Hour // only wake-ups
 			f.limits.Set("source:searched", limits.Limit{Concurrency: c.slots})
-			callSteadily(t, f.limits.For("source:searched"), c.slots)
+			callSteadily(t, f.limits.For("source:searched"), c.slots, limits.Person)
 			started, end := make(chan string), make(chan struct{})
 			f.q.Register("demo.download", queue.Kind{Concurrency: c.places, Handler: func(ctx context.Context, task *queue.Task) (any, error) {
 				select {
@@ -191,10 +198,10 @@ func newKeptFixture(t *testing.T, task queue.NewTask, prepare func(f *keptFixtur
 	f.q.Poll = time.Hour // only wake-ups
 	f.limits.Set("source:a", limits.Limit{Concurrency: 1})
 	f.key = f.limits.For("source:a")
-	if err := f.key.Acquire(ctx); err != nil {
+	if err := f.key.Acquire(ctx, limits.Background); err != nil {
 		t.Fatal(err)
 	}
-	go func() { f.got <- f.key.Acquire(ctx) }()
+	go func() { f.got <- f.key.Acquire(ctx, limits.Background) }()
 	until(t, "a caller in line", func() bool { return f.key.Waiting() == 1 })
 
 	f.q.Register("demo.search", queue.Kind{Handler: func(context.Context, *queue.Task) (any, error) {

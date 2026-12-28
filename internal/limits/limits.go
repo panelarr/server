@@ -7,7 +7,7 @@ package limits
 
 import (
 	"context"
-	"slices"
+	"errors"
 	"sync"
 	"time"
 
@@ -28,23 +28,30 @@ type Limit struct {
 // nothing about their limits.
 var Default = Limit{Concurrency: 2, Every: 500 * time.Millisecond, Burst: 4}
 
-// Key is the live cap of one key.
+// Key is the live cap of one key: its slots and its rate. Those who wait for
+// either stand in a line, which says who is next (see line).
 //
-// Its slots are shared by callers that wait for one (Acquire) and by queued
+// The slots are shared by callers that wait for one (Acquire) and by queued
 // work, which takes one that is free when it looks (TryAcquire). Queued work
-// that finds callers holding slots may have the next one kept for it (Keep):
-// so steady callers can't shut it out. It can't shut them out either: once it
-// holds every slot, the next one goes to who waits longest.
+// that finds callers holding slots may have one kept for it (Keep): then it
+// has a place in the line, too. So steady callers can't shut it out. It can't
+// shut them out either: while it holds every slot, none is kept.
 type Key struct {
-	limiter *rate.Limiter
-	freed   func() // tells the queue that a slot is kept for it
+	freed func() // tells the queue that a slot is kept for it
 
 	mu         sync.Mutex
-	size, used int
-	callers    int             // how many of used are held through Acquire
-	waiting    []chan struct{} // in Acquire, first come first
-	kept       bool            // the next free slot is for queued work
-	replaced   bool            // by a new cap: nothing is kept any more
+	size, used int // used includes a slot kept for queued work
+	callers    int // how many of used are held through Acquire
+	slots      line
+	place      *waiter // of queued work in slots
+	kept       bool    // a slot is free for queued work alone
+	queueLast  bool    // queued work had the last background turn
+	replaced   bool    // by a new cap: nothing is kept any more
+
+	every   time.Duration // 0: no rate
+	limiter *rate.Limiter
+	rate    line
+	timed   bool // a timer will let the next in rate go
 }
 
 // Registry holds the caps of every key.
@@ -64,12 +71,11 @@ func (r *Registry) newKey(l Limit) *Key {
 	if l.Concurrency < 1 {
 		l.Concurrency = 1
 	}
-	lim := rate.NewLimiter(rate.Inf, 1)
+	k := &Key{size: l.Concurrency, freed: r.notify}
 	if l.Every > 0 {
-		burst := max(l.Burst, 1)
-		lim = rate.NewLimiter(rate.Every(l.Every), burst)
+		k.every, k.limiter = l.Every, rate.NewLimiter(rate.Every(l.Every), max(l.Burst, 1))
 	}
-	return &Key{size: l.Concurrency, limiter: lim, freed: r.notify}
+	return k
 }
 
 // Set changes a key's cap. Work holding or waiting for the old cap finishes
@@ -116,7 +122,7 @@ func (r *Registry) Full() []string {
 	full := []string{}
 	for name, k := range r.keys {
 		k.mu.Lock()
-		if k.used >= k.size && k.callers == 0 {
+		if k.used >= k.size && k.callers == 0 && !k.kept {
 			full = append(full, name)
 		}
 		k.mu.Unlock()
@@ -141,14 +147,22 @@ func (r *Registry) notify() {
 	}
 }
 
-// Keep keeps the next free slot for queued work that TryAcquire refused one,
-// and reports whether it does. It doesn't when queued work holds all slots
-// itself. Whoever asks takes the slot with TryAcquire once OnQueued tells, or
-// gives it up with Withdraw.
+// Keep has a slot kept for queued work that TryAcquire refused one, and
+// reports whether it does. It doesn't when queued work holds all slots
+// itself. The slot is kept when its turn among the background work comes:
+// next, or after one other if the last one was queued work already. Whoever
+// asks takes the slot with TryAcquire once OnQueued tells, or gives it up with
+// Withdraw.
 func (k *Key) Keep() bool {
 	k.mu.Lock()
-	ok := !k.replaced && (k.used < k.size || k.callers > 0)
-	k.kept = k.kept || ok
+	ok := !k.replaced && (k.kept || k.used < k.size || k.callers > 0)
+	if ok && !k.kept && k.place == nil {
+		at := 0
+		if k.queueLast {
+			at = 1
+		}
+		k.place = k.slots.join(Background, at)
+	}
 	free := k.hand()
 	k.mu.Unlock()
 	k.tell(free)
@@ -159,31 +173,48 @@ func (k *Key) Keep() bool {
 func (k *Key) Withdraw() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.kept = false
+	k.withdraw()
+}
+
+func (k *Key) withdraw() {
+	if k.place != nil {
+		k.slots.leave(k.place)
+		k.place = nil
+	}
+	if k.kept {
+		k.kept = false
+		k.used--
+	}
 	k.hand()
 }
 
 func (k *Key) replace() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.kept, k.replaced = false, true
-	k.hand()
+	k.replaced = true
+	k.withdraw()
 }
 
-// hand gives free slots to those waiting in Acquire, in their order, but not
-// the last one while it is kept for queued work. It reports whether a kept
-// slot is free. Call with k.mu held.
+// hand gives free slots to those in line. It reports whether one is kept for
+// queued work. Call with k.mu held.
 func (k *Key) hand() bool {
-	for k.used < k.size && len(k.waiting) > 0 {
-		if k.kept && k.size-k.used == 1 {
+	for k.used < k.size {
+		w := k.slots.next()
+		if w == nil {
 			break
 		}
-		close(k.waiting[0])
-		k.waiting = k.waiting[1:]
 		k.used++
+		if w == k.place {
+			k.place, k.kept = nil, true
+			continue
+		}
 		k.callers++
+		if w.who == Background {
+			k.queueLast = false
+		}
+		close(w.ready)
 	}
-	return k.kept && k.used < k.size
+	return k.kept
 }
 
 func (k *Key) tell(free bool) {
@@ -192,26 +223,22 @@ func (k *Key) tell(free bool) {
 	}
 }
 
-// Acquire waits for a concurrency slot; Release gives it back. Those waiting
-// get one in the order they came, after a slot kept for queued work.
-func (k *Key) Acquire(ctx context.Context) error {
-	ready := make(chan struct{})
+// Acquire waits for a concurrency slot; Release gives it back.
+func (k *Key) Acquire(ctx context.Context, who Class) error {
 	k.mu.Lock()
-	k.waiting = append(k.waiting, ready)
-	k.hand()
+	w := k.slots.join(who, last)
+	free := k.hand()
 	k.mu.Unlock()
+	k.tell(free)
 	select {
-	case <-ready:
+	case <-w.ready:
 		return nil
 	case <-ctx.Done():
 	}
 	k.mu.Lock()
-	i := slices.Index(k.waiting, ready)
-	if i >= 0 {
-		k.waiting = slices.Delete(k.waiting, i, i+1)
-	}
+	left := k.slots.leave(w)
 	k.mu.Unlock()
-	if i < 0 {
+	if !left {
 		k.Release() // given just now: pass it on
 	}
 	return ctx.Err()
@@ -225,12 +252,14 @@ func (k *Key) Release() { k.release(true) }
 func (k *Key) TryAcquire() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	// Whoever waits while a slot is free is behind the one kept for this.
-	if k.used >= k.size {
-		return false
+	if !k.kept {
+		// Nobody is in line while a slot is free.
+		if k.used >= k.size {
+			return false
+		}
+		k.used++
 	}
-	k.used++
-	k.kept = false
+	k.kept, k.queueLast = false, true
 	return true
 }
 
@@ -252,16 +281,73 @@ func (k *Key) release(caller bool) {
 func (k *Key) Waiting() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return len(k.waiting)
+	n := k.slots.len()
+	if k.place != nil {
+		n--
+	}
+	return n
 }
 
-// Wait blocks until the next request may go.
-func (k *Key) Wait(ctx context.Context) error { return k.limiter.Wait(ctx) }
+// ErrTooLate: the request's turn would come after the context's deadline.
+var ErrTooLate = errors.New("limits: too many requests before this one")
 
-// Delay is how long it is until the next request may go. Ask only when none
-// may go now: else it uses that one up.
+// Wait blocks until the next request may go. It doesn't wait at all when its
+// turn can't come before ctx's deadline.
+func (k *Key) Wait(ctx context.Context, who Class) error {
+	if err := ctx.Err(); err != nil || k.every == 0 {
+		return err
+	}
+	k.mu.Lock()
+	before := k.rate.waiting(who)
+	w := k.rate.join(who, last)
+	k.pace()
+	if by, ok := ctx.Deadline(); ok && k.until(before+1) > time.Until(by) && k.rate.leave(w) {
+		k.mu.Unlock()
+		return ErrTooLate
+	}
+	k.mu.Unlock()
+	select {
+	case <-w.ready:
+		return nil
+	case <-ctx.Done():
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.rate.leave(w) {
+		return nil // it may go: that can't be taken back
+	}
+	return ctx.Err()
+}
+
+// pace lets those in line for the rate go, as many as may now, and comes back
+// when the next one may. Call with k.mu held.
+func (k *Key) pace() {
+	for k.rate.len() > 0 && k.limiter.Allow() {
+		close(k.rate.next().ready)
+	}
+	if k.rate.len() == 0 || k.timed {
+		return
+	}
+	k.timed = true
+	time.AfterFunc(k.until(1), func() {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		k.timed = false
+		k.pace()
+	})
+}
+
+// until is how long it is until n more requests may have gone.
+func (k *Key) until(n int) time.Duration {
+	return max(0, time.Duration((float64(n)-k.limiter.Tokens())*float64(k.every)))
+}
+
+// Delay is how long it is until a person's next request may go.
 func (k *Key) Delay() time.Duration {
-	r := k.limiter.Reserve()
-	defer r.Cancel()
-	return r.Delay()
+	if k.every == 0 {
+		return 0
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.until(k.rate.waiting(Person) + 1)
 }

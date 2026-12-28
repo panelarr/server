@@ -456,8 +456,9 @@ func (q *Queue) keep(keys []*limits.Key) {
 // if a slot frees meanwhile: a later task must not overtake an earlier one.
 //
 // A task whose turn it is, but whose key's slots are taken by callers outside
-// the queue (searches), gets the next slot and keeps its worker and its place
-// in the kind free until then. Given to another task, they could be taken
+// the queue (searches, imports), has one kept for it when its turn among them
+// comes (see limits.Key.Keep), and keeps its worker and its place in the kind
+// free until then. Given to another task, they could be taken
 // each time a slot frees, and the task would wait for as long as people
 // search. At most one task per key waits like this, and the next claim
 // decides anew: a task that is due before it takes the worker.

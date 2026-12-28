@@ -50,7 +50,7 @@ func TestFull(t *testing.T) {
 		t.Fatalf("full keys %v", got)
 	}
 	// Of one whose slots aren't all queued work's, the next can be kept.
-	if err := r.For("two").Acquire(context.Background()); err != nil {
+	if err := r.For("two").Acquire(context.Background(), Background); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.Full(); !slices.Equal(got, []string{"one"}) {
@@ -64,7 +64,7 @@ func TestRate(t *testing.T) {
 	k := r.For("k")
 	start := time.Now()
 	for range 3 {
-		if err := k.Wait(context.Background()); err != nil {
+		if err := k.Wait(context.Background(), Person); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -75,7 +75,7 @@ func TestRate(t *testing.T) {
 	f := r.For("free")
 	start = time.Now()
 	for range 100 {
-		_ = f.Wait(context.Background())
+		_ = f.Wait(context.Background(), Person)
 	}
 	if time.Since(start) > 50*time.Millisecond {
 		t.Fatal("unlimited key waited")

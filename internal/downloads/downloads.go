@@ -239,7 +239,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 	}
 	key := s.limits.For("source:" + v.SourceID)
 
-	if err := key.Wait(ctx); err != nil {
+	if err := key.Wait(ctx, limits.Background); err != nil {
 		return nil, err
 	}
 	pages, err := s.host.Pages(ctx, adminView, v.SourceID, v.SourceChapter.Key)
@@ -265,13 +265,14 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 	}()
 	// Page images have their own budget (see plugins.ImageKey).
 	img := s.limits.For(plugins.ImageKey(v.SourceID))
+	wait := func(ctx context.Context) error { return img.Wait(ctx, limits.Background) }
 	for i, pg := range pages {
 		ref := pg.GetRef()
 		if ref == "" {
 			ref = pg.GetImageUrl()
 		}
 		// Errors that may pass are tried again (each attempt paced).
-		ct, data, err := s.host.PageImage(ctx, adminView, v.SourceID, ref, img.Wait)
+		ct, data, err := s.host.PageImage(ctx, adminView, v.SourceID, ref, wait)
 		if err != nil {
 			return nil, fmt.Errorf("page %d: %w", i+1, plugins.TaskError(err, plugin.CodeInvalidArgument))
 		}

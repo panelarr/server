@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -236,22 +237,28 @@ func (s *Server) SourceChapters(ctx context.Context, req apigen.SourceChaptersRe
 	if err != nil {
 		return nil, pluginError(ctx, err)
 	}
-	out := apigen.SourceChapters200JSONResponse{Chapters: make([]apigen.SourceChapter, len(chs))}
+	return apigen.SourceChapters200JSONResponse{Chapters: toChapters(chs)}, nil
+}
+
+func toChapters(chs []*sourcev1.Chapter) []apigen.SourceChapter {
+	out := make([]apigen.SourceChapter, len(chs))
 	for i, c := range chs {
 		ch := apigen.SourceChapter{
 			Key: c.GetKey(), Name: c.GetName(), Volume: nonEmpty(c.GetVolume()), Scanlator: nonEmpty(c.GetScanlator()),
 			Lang: nonEmpty(c.GetLang()), Url: nonEmpty(c.GetUrl()),
 		}
-		if c.Number != nil {
-			ch.Number = ptr(float32(c.GetNumber()))
+		// A source may send a number or a date that JSON can't carry: it is
+		// left out and the chapter kept.
+		if n := c.GetNumber(); c.Number != nil && !math.IsNaN(n) && math.Abs(n) <= math.MaxFloat32 {
+			ch.Number = ptr(float32(n))
 		}
-		if c.GetUploadedAt() != nil {
-			t := c.GetUploadedAt().AsTime()
+		if at := c.GetUploadedAt(); at != nil && at.CheckValid() == nil {
+			t := at.AsTime()
 			ch.UploadedAt = &t
 		}
-		out.Chapters[i] = ch
+		out[i] = ch
 	}
-	return out, nil
+	return out
 }
 
 // SourceImage serves a signed image of a source, fetched through its plugin

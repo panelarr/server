@@ -27,6 +27,16 @@ LEFT JOIN library_entries ON library_entries.work_id = works.id AND library_entr
 WHERE source_series.source_id = @source_id AND source_series.key = @key AND source_series.state = 'attached'
 ORDER BY (library_entries.user_id IS NULL), (works.meta_entry_id IS NULL), works.created_at, works.id;
 
+-- name: WorksOfSeriesKeys :many
+-- WorksOfSeries for many series of one source, with whether each work is in
+-- the user's library. Content filters run in Go.
+SELECT source_series.key, sqlc.embed(works), (library_entries.user_id IS NOT NULL)::boolean AS in_library
+FROM source_series
+JOIN works ON works.id = source_series.work_id
+LEFT JOIN library_entries ON library_entries.work_id = works.id AND library_entries.user_id = @user_id
+WHERE source_series.source_id = @source_id AND source_series.key = ANY(@keys::text[]) AND source_series.state = 'attached'
+ORDER BY source_series.key, (library_entries.user_id IS NULL), (works.meta_entry_id IS NULL), works.created_at, works.id;
+
 -- name: StrandedWorkOfSeries :one
 -- The work without an entry that was added as this series and lost it: its
 -- source was removed, and may be back. It may have got a series on another

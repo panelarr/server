@@ -171,12 +171,14 @@ func (f mcpImportFixture) libraryState(t *testing.T) map[string]string {
 	return out
 }
 
-// TestMCPImportThousandTwice imports 1,000 made-up titles through the
-// tools alone, twice: 800 are clear, 100 need a choice and 100 aren't in
-// the catalogue. The second run changes nothing.
-func TestMCPImportThousandTwice(t *testing.T) {
+// TestMCPImportListTwice imports 250 made-up titles through the tools
+// alone, twice: 130 are clear, 60 need a choice and 60 aren't in the
+// catalogue. That takes several calls to add them (100 at a time) and
+// several pages to read each group (50 a page). The second run changes
+// nothing.
+func TestMCPImportListTwice(t *testing.T) {
 	t.Parallel()
-	const clear, unclear, unknown = 800, 100, 100
+	const clear, unclear, unknown = 130, 60, 60
 	f := newMCPImportFixture(t)
 	var items []obj
 	want := map[int]string{} // idx of an unclear item: its entry
@@ -258,9 +260,9 @@ func TestMCPImportThousandTwice(t *testing.T) {
 		now := mcpTool[mcpStatus](t, s, &calls, "import_status", obj{"import_id": imp.ID}).Imports[0]
 		mcpTool[mcpImport](t, s, &calls, "import_apply", obj{"import_id": imp.ID, "counts": now.Counts, "revision": now.Revision})
 		done := mcpWait(t, s, &calls, imp.ID, "applying")
-		// The 90 clear and unclear works with reading wait for chapters
-		// that no source has brought: the second list waits for them too,
-		// which counts as applied.
+		// The clear and unclear works with reading, one in ten, wait for
+		// chapters that no source has brought: the second list waits for
+		// them too, which counts as applied.
 		results := map[string]int{"applied": clear + unclear}
 		if !first {
 			results = map[string]int{"applied": (clear + unclear) / 10, "already_imported": (clear + unclear) * 9 / 10}

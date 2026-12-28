@@ -74,16 +74,27 @@ staticPasswords:
 func startDex(t *testing.T) *http.Transport {
 	t.Helper()
 	ctx := context.Background()
-	c, err := testcontainers.Run(ctx, dexImage,
-		testcontainers.WithExposedPorts("5556/tcp"),
-		testcontainers.WithFiles(testcontainers.ContainerFile{
-			Reader: strings.NewReader(dexConfig(t)), ContainerFilePath: "/etc/dex/panelarr.yaml", FileMode: 0o644,
-		}),
-		testcontainers.WithCmd("dex", "serve", "/etc/dex/panelarr.yaml"),
-		testcontainers.WithWaitStrategy(wait.ForHTTP("/dex/.well-known/openid-configuration").WithPort("5556/tcp").WithStartupTimeout(2*time.Minute)),
-		testcontainers.WithLogger(tclog.TestLogger(t)),
-	)
-	testcontainers.CleanupContainer(t, c)
+	config := dexConfig(t)
+	var c *testcontainers.DockerContainer
+	var err error
+	// Starting can fail when the host port Docker picked is taken meanwhile
+	// (see storetest): try again a few times.
+	for range 3 {
+		c, err = testcontainers.Run(ctx, dexImage,
+			testcontainers.WithExposedPorts("5556/tcp"),
+			testcontainers.WithFiles(testcontainers.ContainerFile{
+				Reader: strings.NewReader(config), ContainerFilePath: "/etc/dex/panelarr.yaml", FileMode: 0o644,
+			}),
+			testcontainers.WithCmd("dex", "serve", "/etc/dex/panelarr.yaml"),
+			testcontainers.WithWaitStrategy(wait.ForHTTP("/dex/.well-known/openid-configuration").WithPort("5556/tcp").WithStartupTimeout(2*time.Minute)),
+			testcontainers.WithLogger(tclog.TestLogger(t)),
+		)
+		testcontainers.CleanupContainer(t, c)
+		if err == nil {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 	if err != nil {
 		t.Fatalf("start Dex: %v", err)
 	}

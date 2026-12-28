@@ -429,6 +429,9 @@ func (s *sweeper) run(ctx context.Context, now time.Time, ping, take func(contex
 // claimBatch is how many due tasks one query of a claim looks at.
 const claimBatch = 50
 
+// claimGrace is how long a claim that a shutdown meets may still take.
+const claimGrace = 10 * time.Second
+
 type claimed struct {
 	task db.Task
 	key  *limits.Key
@@ -442,6 +445,16 @@ type halfPlace struct {
 }
 
 func (q *Queue) claim(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	// A shutdown doesn't cut a claim off. One that loses the answer to its
+	// commit would leave tasks marked as running with nobody working on them,
+	// until their lease ends. Those claimed now start with a cancelled context
+	// and go back to the queue.
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(claimGrace, cancel) })()
 	q.mu.Lock()
 	free := q.Workers - len(q.running)
 	var kinds []string
@@ -460,9 +473,9 @@ func (q *Queue) claim(ctx context.Context) error {
 		kept    []*limits.Key
 		half    = map[string]halfPlace{}
 	)
-	err := q.st.InTx(ctx, func(dbq *db.Queries, _ pgx.Tx) error {
+	err := q.st.InTx(cctx, func(dbq *db.Queries, _ pgx.Tx) error {
 		var err error
-		started, kept, err = q.claimIn(ctx, dbq, kinds, free, half)
+		started, kept, err = q.claimIn(cctx, dbq, kinds, free, half)
 		return err
 	})
 	if err != nil {

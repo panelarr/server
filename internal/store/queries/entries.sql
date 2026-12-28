@@ -80,8 +80,11 @@ SELECT * FROM work_entry_requests WHERE work_id = $1;
 DELETE FROM work_entry_requests WHERE work_id = $1;
 
 -- name: ListEntryRequests :many
+-- Without those that are listed as a pair of works.
 SELECT sqlc.embed(r), sqlc.embed(w) FROM work_entry_requests r JOIN works w ON w.id = r.work_id
-WHERE w.meta_entry_id IS NULL AND (sqlc.narg('after_at')::timestamptz IS NULL
+WHERE w.meta_entry_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM work_joins j WHERE j.joined_work_id = w.id AND j.state IN ('found', 'asked'))
+  AND (sqlc.narg('after_at')::timestamptz IS NULL
     OR (r.asked_at, r.work_id) > (sqlc.narg('after_at')::timestamptz, sqlc.narg('after_id')::uuid))
 ORDER BY r.asked_at, r.work_id LIMIT @lim;
 

@@ -175,7 +175,11 @@ func (s *Service) KeepApart(ctx context.Context, by, id uuid.UUID) error {
 			return err
 		}
 		// The same two, listed the other way round.
-		return q.DropApartJoins(ctx, pair.JoinedWorkID)
+		if err := q.DropApartJoins(ctx, pair.JoinedWorkID); err != nil {
+			return err
+		}
+		// Somebody may have asked to match the work: this is the answer.
+		return q.DropEntryRequest(ctx, pair.JoinedWorkID)
 	})
 }
 

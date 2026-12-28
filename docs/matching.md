@@ -55,7 +55,8 @@ Where the server asks the catalogue about a work:
 | Where | Without an entry |
 |---|---|
 | Daily refresh (`works.refresh`) | Skipped: the work stays as its source described it |
-| Looking for merged entries ([joining.md](joining.md)) | Skipped: it has no entry that could be merged, and it is never in a pair |
+| Looking for merged entries ([joining.md](joining.md)) | Skipped: it has no entry that could be merged, and the pass leaves a pair a person made with it alone |
+| Looking for its entry (`works.suggest`) | See [below](#looking-for-the-entry) |
 | Finding the work of an entry, marking catalogue results as in the library | Never found by an entry |
 | Matching on the other sources | Not by itself. When someone with `may_manage_matches` runs it, the source's titles and people are used |
 | Scoring a pasted URL that was a guess | The source's titles |
@@ -63,9 +64,56 @@ Where the server asks the catalogue about a work:
 | ComicInfo of downloads | People, genres and description from the source; no entry in the notes |
 | Imports | Found by its series, added for a user who doesn't have it, and its reading placed; without asking the catalogue about it |
 
+### Matching it later
+
+A user with `may_manage_matches` can match such a work to a catalogue entry (`/works/{work_id}/entry`). They first get a preview of what it would do, and send its `revision` back: when the work, its series, the entry or its rating, or the entry's own work changed since, nothing happens and they look again (`match_changed`).
+
+| The entry | What happens |
+|---|---|
+| No work has it | The work **takes it in place**. Only the work's own title, cover, rating and the like change: chapters, copies, files, series, pins and everybody's reading and bookmarks stay as they are, with their IDs. The sources without a series are then searched with the entry's titles |
+| Another work has it | The work is **joined into that one**, by the rules of [joining.md](joining.md). This can't be undone |
+| Another work has it, and an admin keeps the two apart | Refused (`kept_apart`) until an admin takes that back |
+
+Some matches are **held for an admin**, who gets the reason and may do it anyway:
+
+- somebody who follows the work could no longer see it, because the entry's rating is above their ceiling;
+- the join is held (see [joining.md](joining.md#when-a-pair-needs-a-closer-look));
+- another work has the entry, and the person asking may not see that work.
+
+Anybody else is only told that an admin has to decide, in the same words for all of these: neither that there is a work they may not see, nor that somebody has a limit. What waits is on the list of pairs when it is about two works, and under `/system/entry-matches` otherwise. Asking again for another entry replaces it; `DELETE /works/{work_id}/entry` withdraws or declines it, and the entry then counts as rejected.
+
+**Taking a match back** (`DELETE /works/{work_id}/entry`) makes the work again what its source described. A series that a person attached meanwhile stays, and so does all reading. A series that matching attached because of the entry becomes a candidate, by the rules for detached series above. The entry is remembered as rejected.
+
+It is refused (`match_kept`) once
+
+- **somebody else added the work to their library** after the match (`added_since`): they may have chosen the entry, and would find another series in its place. People who had it before the match don't count; nor does the person who matched it. This stays so when they remove it again;
+- **another work was joined into it** (`joined_since`): its reading and files can't be told apart any more.
+
+An admin then has what there is for any work with a wrong match: detach the wrong series and attach the right ones, which repairs the chapters but keeps the entry; or add the right entry with the series attached, which makes a second work, and the reading stays on the first. The server can't change the entry of such a work. What a join combined is recorded for whoever runs the server (see [joining.md](joining.md#what-people-see)).
+
+#### Looking for the entry
+
+The job "Look for works' missing entries" (`works.suggest`, hourly, 25 works at a time) asks the catalogue about works without an entry that somebody follows, those it asked about longest ago first. It searches with what the source said when the work was added and **asks no source**. While nothing is matched, it waits 1, 2, 4, 8, 16 and then 30 days before it asks about the work again. When the catalogue fails three times in a row, the run ends; those works are tried again after an hour. Works with a match that waits are left out.
+
+What it finds is **suggested**, best first. "Not this one" (`PUT /works/{work_id}/entry/rejected/{entry_id}`) is remembered, also when the entry is merged into another one later. A user doesn't get suggestions above their own limit.
+
+An entry is **taken without asking** only when all of this holds:
+
+- one of its titles is the source's main title, and that is more than a number or one or two characters;
+- both name an author or artist, and share one; placeholders such as "Unknown" are nobody;
+- no other entry goes by any of the source's titles, not even as an alternative title, and the title isn't so common that there are more results than the server looks at (50);
+- it isn't a novel, an art book or another kind that a comic source doesn't have;
+- nobody rejected it for this work, no work has it, no follower would lose sight of the work, and it is within the instance's limit.
+
+The server never joins works by itself this way. The work says that it was matched by the server and when (`entry_match`), and can be given back like any match.
+
+Two people who match at the same moment, or somebody who adds the entry meanwhile, end with one work that has it; the other request is told to look again. A download that runs keeps its chapter, and names its folder by the title the work had when it started. A search of the sources that ran with the old names is done again with the new ones.
+
 ### Going back to an older version
 
-An older server can't read a work without an entry: lists and pages with one fail. As long as there is none, it runs with the newer database as it is. Otherwise, before going back, stop the server and run `panelarr migrate down` once **with the newer version** (it takes back one migration, `00029`; run it again for any newer one). It gives these works a stand-in entry no catalogue knows, so the older version keeps them readable with their chapters, progress and files, like works whose entry is gone. They lose their cover, description, people and genres; after the next upgrade they are works without an entry again, with their cover, but the other details stay lost. Restoring the backup from before the upgrade works too, and loses what was read since.
+After going back past `00030`, works that were matched later keep their entry, but that can't be taken back any more; suggestions, rejected entries and what waits for an admin are lost.
+
+An older server can't read a work without an entry: lists and pages with one fail. As long as there is none, it runs with the newer database as it is. Otherwise, before going back, stop the server and run `panelarr migrate down` **with the newer version** until `00029` is taken back (each run takes back one migration, the newest first). That gives these works a stand-in entry no catalogue knows, so the older version keeps them readable with their chapters, progress and files, like works whose entry is gone. They lose their cover, description, people and genres; after the next upgrade they are works without an entry again, with their cover, but the other details stay lost. Restoring the backup from before the upgrade works too, and loses what was read since.
 
 ## Who sees what
 

@@ -93,9 +93,13 @@ func TestUnmatchedPair(t *testing.T) {
 		t.Fatalf("ask with the old revision: %v", err)
 	}
 
-	// Kept apart, and allowed again.
+	// Kept apart, which answers who asked for the match, and allowed again.
+	f.exec(`INSERT INTO work_entry_requests (work_id, entry_id) VALUES ($1, 'ek')`, f.J)
 	if err := f.svc.KeepApart(ctx, f.A, p.ID); err != nil {
 		t.Fatal(err)
+	}
+	if n := one[int](f, `SELECT count(*) FROM work_entry_requests`); n != 0 {
+		t.Fatalf("%d requests still wait", n)
 	}
 	f.step()
 	f.stillApart("kept apart", [][2]uuid.UUID{{f.J, f.K}})

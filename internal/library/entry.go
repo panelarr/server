@@ -287,10 +287,10 @@ func (s *Service) SetEntry(ctx context.Context, v Viewer, workID uuid.UUID, entr
 			return &MatchHeldError{Reasons: plan.Reasons}
 		case plan.Outcome == OutcomeHeld && !v.Admin:
 			out.State = EntryWaiting
-			return s.wait(ctx, q, v, now, e, plan)
+			return s.wait(ctx, q, v, now, plan)
 		case plan.other != nil:
 			out = EntrySet{State: EntryJoining, Into: &plan.other.ID}
-			if err := s.clearFor(ctx, q, workID, e.GetId()); err != nil {
+			if err := s.request(ctx, q, v, workID, plan); err != nil {
 				return err
 			}
 			return s.joiner.Propose(ctx, q, v.UserID, *plan.other, now, plan.look, true)
@@ -318,22 +318,31 @@ func (s *Service) clearFor(ctx context.Context, q *db.Queries, workID uuid.UUID,
 	return q.DropEntryRequest(ctx, workID)
 }
 
-// wait leaves the match to an admin: a pair of works on the list of those, a
-// match in place, or one v can't be told about, as a request of its own.
-func (s *Service) wait(ctx context.Context, q *db.Queries, v Viewer, w db.Work, e *metav1.Entry, plan EntryPlan) error {
-	if err := s.clearFor(ctx, q, w.ID, e.GetId()); err != nil {
+// request notes what was asked for and by whom, for as long as the work has no
+// entry. The same for a pair of works as for a match in place, so that what
+// waits looks the same to who may not know which it is.
+func (s *Service) request(ctx context.Context, q *db.Queries, v Viewer, workID uuid.UUID, plan EntryPlan) error {
+	if err := s.clearFor(ctx, q, workID, plan.Entry.GetId()); err != nil {
+		return err
+	}
+	return q.PutEntryRequest(ctx, db.PutEntryRequestParams{
+		WorkID: workID, EntryID: plan.Entry.GetId(), Entry: summaryJSON(plan.Entry),
+		ContentRating: meta.RatingName(plan.Entry.GetContentRating()), AskedBy: uuid.NullUUID{UUID: v.UserID, Valid: true},
+	})
+}
+
+// wait leaves the match to an admin. Two works to be joined are listed as a
+// pair; a match in place, or one with a work v can't be told is kept apart, by
+// the request alone.
+func (s *Service) wait(ctx context.Context, q *db.Queries, v Viewer, w db.Work, plan EntryPlan) error {
+	if err := s.request(ctx, q, v, w.ID, plan); err != nil {
 		return err
 	}
 	if plan.other != nil && !plan.look.Apart {
 		return s.joiner.Propose(ctx, q, v.UserID, *plan.other, w, plan.look, false)
 	}
-	if _, err := q.DropOpenPairs(ctx, w.ID); err != nil {
-		return err
-	}
-	return q.PutEntryRequest(ctx, db.PutEntryRequestParams{
-		WorkID: w.ID, EntryID: e.GetId(), Entry: summaryJSON(plan.Entry),
-		ContentRating: meta.RatingName(e.GetContentRating()), AskedBy: uuid.NullUUID{UUID: v.UserID, Valid: true},
-	})
+	_, err := q.DropOpenPairs(ctx, w.ID)
+	return err
 }
 
 // takeEntry gives a work, which the caller has locked, its entry. Only the
@@ -721,36 +730,43 @@ func (s *Service) EntryState(ctx context.Context, v Viewer, workID uuid.UUID) (E
 	if err != nil {
 		return out, err
 	}
-	switch {
-	case open.pair != nil:
-		out.Waiting = &EntryRequest{State: EntryWaiting, Asked: open.pair.FoundAt}
-		if open.queued {
-			out.Waiting.State = EntryJoining
+	if !open.any() {
+		return out, nil
+	}
+	out.Waiting = &EntryRequest{State: EntryWaiting}
+	if r := open.request; r != nil {
+		out.Waiting.Asked = r.AskedAt
+		if allows(v, r.ContentRating) {
+			out.Waiting.Entry = summaryFrom(r.EntryID, r.Entry)
 		}
-		kept, err := s.st.GetWork(ctx, open.pair.KeptWorkID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return out, nil
-		}
-		if err != nil {
-			return out, err
-		}
+	}
+	if open.pair == nil {
+		return out, nil
+	}
+	if open.queued {
+		out.Waiting.State = EntryJoining
+	}
+	kept, err := s.st.GetWork(ctx, open.pair.KeptWorkID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if open.request == nil { // an admin allowed the join again
+		out.Waiting.Asked = open.pair.FoundAt
 		if allows(v, kept.ContentRating) {
 			out.Waiting.Entry = entryOfWork(kept, open.pair.KeptEntryID)
 		}
-		seen := v.Admin
-		if !seen {
-			if seen, err = sees(ctx, s.st.Queries, v, kept); err != nil {
-				return out, err
-			}
+	}
+	seen := v.Admin
+	if !seen {
+		if seen, err = sees(ctx, s.st.Queries, v, kept); err != nil {
+			return out, err
 		}
-		if seen {
-			out.Waiting.Into = &kept.ID
-		}
-	case open.request != nil:
-		out.Waiting = &EntryRequest{State: EntryWaiting, Asked: open.request.AskedAt}
-		if allows(v, open.request.ContentRating) {
-			out.Waiting.Entry = summaryFrom(open.request.EntryID, open.request.Entry)
-		}
+	}
+	if seen {
+		out.Waiting.Into = &kept.ID
 	}
 	return out, nil
 }

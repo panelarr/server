@@ -34,7 +34,8 @@ CREATE TABLE work_entry_suggestions (
     PRIMARY KEY (work_id, entry_id)
 );
 
--- Matches somebody asked for that only an admin may decide.
+-- Matches somebody asked for that aren't done: only an admin may decide, or the
+-- two works are about to be joined.
 CREATE TABLE work_entry_requests (
     work_id        uuid PRIMARY KEY REFERENCES works (id) ON DELETE CASCADE,
     entry_id       text NOT NULL,

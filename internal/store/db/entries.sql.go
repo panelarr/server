@@ -234,7 +234,9 @@ func (q *Queries) GetEntryRequest(ctx context.Context, workID uuid.UUID) (WorkEn
 
 const listEntryRequests = `-- name: ListEntryRequests :many
 SELECT r.work_id, r.entry_id, r.entry, r.content_rating, r.asked_by, r.asked_at, w.id, w.meta_entry_id, w.title, w.sort_title, w.type, w.status, w.content_rating, w.year, w.original_language, w.cover_url, w.meta_synced_at, w.created_at, w.updated_at FROM work_entry_requests r JOIN works w ON w.id = r.work_id
-WHERE w.meta_entry_id IS NULL AND ($1::timestamptz IS NULL
+WHERE w.meta_entry_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM work_joins j WHERE j.joined_work_id = w.id AND j.state IN ('found', 'asked'))
+  AND ($1::timestamptz IS NULL
     OR (r.asked_at, r.work_id) > ($1::timestamptz, $2::uuid))
 ORDER BY r.asked_at, r.work_id LIMIT $3
 `
@@ -250,6 +252,7 @@ type ListEntryRequestsRow struct {
 	Work             Work
 }
 
+// Without those that are listed as a pair of works.
 func (q *Queries) ListEntryRequests(ctx context.Context, arg ListEntryRequestsParams) ([]ListEntryRequestsRow, error) {
 	rows, err := q.db.Query(ctx, listEntryRequests, arg.AfterAt, arg.AfterID, arg.Lim)
 	if err != nil {

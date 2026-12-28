@@ -395,6 +395,7 @@ type Querier interface {
 	// Download tasks with their chapter and work, newest first; users see the
 	// ones they asked for, admins all.
 	ListDownloadTasks(ctx context.Context, arg ListDownloadTasksParams) ([]ListDownloadTasksRow, error)
+	// Without those that are listed as a pair of works.
 	ListEntryRequests(ctx context.Context, arg ListEntryRequestsParams) ([]ListEntryRequestsRow, error)
 	ListImportItems(ctx context.Context, arg ListImportItemsParams) ([]ListImportItemsRow, error)
 	// Newest first, after a (created_at, id) cursor.

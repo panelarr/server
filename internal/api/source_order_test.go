@@ -119,7 +119,7 @@ func slowBackup(user string, n int) []byte {
 // theirs while people go on searching.
 func TestPeopleGoBeforeImports(t *testing.T) {
 	t.Parallel()
-	const takes = 400 * time.Millisecond
+	const takes = 600 * time.Millisecond
 	src, wrap := ordered(oneSlot())
 	var lib *library.Service
 	h := newHarness(t, func(d *Deps) {

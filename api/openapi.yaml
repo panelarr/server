@@ -5313,6 +5313,41 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /me/imports/{id}/attach:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      operationId: attachMyImport
+      tags: [imports]
+      summary: Ask again for the sources of series imported without them
+      description: |
+        For an applied import (`done`, or `cancelled` or `failed` with
+        nothing left to apply): asks once more for the series that were
+        imported without their source because it didn't answer (their
+        message says so), and attaches them as applying would have. Reading
+        that only the source's own chapters can take is placed then.
+        Nothing else is applied again: no work is added and no chapter
+        placed a second time. A series whose work you took out of your
+        library is left alone.
+
+        Answers `202` with the import in state `applying`, then it is
+        `done` again. A series whose source still doesn't answer stays as it
+        was, and you can try again. Other imports answer `409`, code
+        `import_state`; without such a series, `409`, code
+        `import_nothing_to_attach`; while an import of yours runs, `409`,
+        code `import_running`. Attaching needs `may_add` or
+        `may_manage_matches`: without either, `422`, code `not_allowed`.
+      x-panelarr-access: user
+      responses:
+        "202":
+          description: The import, applying.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Import"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /me/imports/{id}/cancel:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -5451,6 +5486,12 @@ paths:
         `Retry-After` when that doesn't come in a few seconds, and `502
         source_failed` when the source doesn't answer in time; then nothing
         changes.
+
+        A series that goes to a work without a metadata entry (`work_id`
+        and no `entry_id`) and hasn't been applied or skipped takes an
+        `entry_id` directly, in place of that work: don't skip it first, as
+        such a work can't be chosen again. A refused choice, for whatever
+        reason, leaves the series as it was.
 
         `{"skip": true}` leaves out a series that hasn't been applied.
 
@@ -7057,6 +7098,12 @@ components:
             $ref: "#/components/schemas/ImportResultCount"
         waiting:
           $ref: "#/components/schemas/ImportWaiting"
+        without_source:
+          type: integer
+          description: |
+            Series that were applied without their source because it didn't
+            answer. Their items say `without_source`;
+            `POST /me/imports/{id}/attach` asks for them again.
     ImportApplyRequest:
       type: object
       additionalProperties: false
@@ -7296,6 +7343,9 @@ components:
         pending:
           type: integer
           description: Listed chapters waiting for the work's chapters to be known; placed when they appear, a backup's for up to 24 hours after its matching and first check.
+        without_source:
+          type: boolean
+          description: Set when the series was applied without its source because it didn't answer (see the import's `without_source`).
     ImportResolve:
       type: object
       description: Either a catalogue entry or skip.

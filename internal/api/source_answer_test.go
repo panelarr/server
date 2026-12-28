@@ -36,6 +36,25 @@ type readSources struct {
 	stop  chan struct{}
 	// bad limits delay, hang and fail to keys starting with it.
 	bad string
+	// unlisted leaves fake:1001 out of the sources listed.
+	unlisted bool
+}
+
+func (r *readSources) ListSources(ctx context.Context, q *sourcev1.ListSourcesRequest) (*sourcev1.ListSourcesResponse, error) {
+	res, err := r.limitedSources.ListSources(ctx, q)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unlisted {
+		res.Sources = slices.DeleteFunc(res.Sources, func(s *sourcev1.Source) bool { return s.GetId() == "1001" })
+	}
+	return res, err
+}
+
+// offer lists fake:1001, or stops listing it.
+func (r *readSources) offer(listed bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unlisted = !listed
 }
 
 type readAt struct {

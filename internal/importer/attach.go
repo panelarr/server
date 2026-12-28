@@ -16,6 +16,13 @@ import (
 	"github.com/panelarr/server/internal/store/db"
 )
 
+// WithoutSource counts the series of an import that were applied without
+// their source because it didn't answer: those Attach asks for.
+func (s *Service) WithoutSource(ctx context.Context, id uuid.UUID) (int, error) {
+	n, err := s.st.ImportWithoutSource(ctx, id)
+	return int(n), err
+}
+
 // Attach starts asking again for the series of one of the user's applied
 // imports that were imported without their source, because it didn't answer.
 // The run is an apply that goes through those series only: it attaches them

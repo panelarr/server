@@ -344,6 +344,8 @@ type Querier interface {
 	// items read up to a chapter above the highest known one. works_gone counts
 	// the items of these whose work was deleted.
 	ImportWaiting(ctx context.Context, importID uuid.UUID) (ImportWaitingRow, error)
+	// Series applied without their source because it didn't answer.
+	ImportWithoutSource(ctx context.Context, importID uuid.UUID) (int32, error)
 	InsertChapter(ctx context.Context, arg InsertChapterParams) (Chapter, error)
 	InsertChapterFile(ctx context.Context, arg InsertChapterFileParams) (ChapterFile, error)
 	InsertImportItems(ctx context.Context, arg []InsertImportItemsParams) (int64, error)

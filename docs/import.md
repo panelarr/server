@@ -322,7 +322,8 @@ change a shared work in a way neither would allow. Their own reading is still im
 the series isn't attached.
 
 **Asking a source again.** A series whose source didn't answer is imported without being attached, and applying
-doesn't come back to it. `POST /me/imports/{id}/attach` does, on an applied import: it runs as `applying` over those
+doesn't come back to it. The import counts these series (`without_source`) and each of their items says so.
+`POST /me/imports/{id}/attach` does, on an applied import: it runs as `applying` over those
 series only, asks each source again (those asked in vain last), and attaches by the rules above. It adds no work and
 places no chapter twice. What it adds is the reading only the source's own chapters can take: chapters without a
 number, and waiting chapters that were given up on meanwhile. It needs `may_add` or `may_manage_matches`. A series

@@ -88,6 +88,10 @@ FROM import_items WHERE import_id = $1;
 SELECT result, count(*)::int AS series FROM import_items
 WHERE import_id = $1 AND result <> '' GROUP BY result ORDER BY result;
 
+-- name: ImportWithoutSource :one
+-- Series applied without their source because it didn't answer.
+SELECT count(*)::int FROM import_items WHERE import_id = $1 AND attach <> '' AND work_id IS NOT NULL;
+
 -- name: ImportMissingSources :many
 -- Series per source the preview found missing in Panelarr, for package hints.
 SELECT source_compat_id, count(*)::int AS series FROM import_items
@@ -97,7 +101,7 @@ GROUP BY source_compat_id ORDER BY source_compat_id;
 -- name: ListImportItems :many
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories,
     outcome, work_id, entry_id, source_id, source_state, candidates, chapters_read, bookmarks, pending, message,
-    result, applied_at, placed, unplaced, ref, list, added, jsonb_array_length(chapters)::int AS chapters,
+    result, applied_at, placed, unplaced, ref, list, added, attach, jsonb_array_length(chapters)::int AS chapters,
     coalesce((SELECT max(c.number) FROM chapters c WHERE c.work_id = import_items.work_id), -1)::float8 AS highest_chapter
 FROM import_items
 WHERE import_id = @import_id AND (sqlc.narg(outcome)::text IS NULL OR outcome = sqlc.narg(outcome))

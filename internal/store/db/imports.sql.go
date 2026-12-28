@@ -1197,6 +1197,18 @@ func (q *Queries) ImportWaiting(ctx context.Context, importID uuid.UUID) (Import
 	return i, err
 }
 
+const importWithoutSource = `-- name: ImportWithoutSource :one
+SELECT count(*)::int FROM import_items WHERE import_id = $1 AND attach <> '' AND work_id IS NOT NULL
+`
+
+// Series applied without their source because it didn't answer.
+func (q *Queries) ImportWithoutSource(ctx context.Context, importID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, importWithoutSource, importID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 type InsertImportItemsParams struct {
 	ImportID       uuid.UUID
 	Idx            int32
@@ -1274,7 +1286,7 @@ func (q *Queries) LibraryWorkWaitingToJoin(ctx context.Context, arg LibraryWorkW
 const listImportItems = `-- name: ListImportItems :many
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories,
     outcome, work_id, entry_id, source_id, source_state, candidates, chapters_read, bookmarks, pending, message,
-    result, applied_at, placed, unplaced, ref, list, added, jsonb_array_length(chapters)::int AS chapters,
+    result, applied_at, placed, unplaced, ref, list, added, attach, jsonb_array_length(chapters)::int AS chapters,
     coalesce((SELECT max(c.number) FROM chapters c WHERE c.work_id = import_items.work_id), -1)::float8 AS highest_chapter
 FROM import_items
 WHERE import_id = $1 AND ($2::text IS NULL OR outcome = $2)
@@ -1318,6 +1330,7 @@ type ListImportItemsRow struct {
 	Ref            string
 	List           []byte
 	Added          bool
+	Attach         string
 	Chapters       int32
 	HighestChapter float64
 }
@@ -1365,6 +1378,7 @@ func (q *Queries) ListImportItems(ctx context.Context, arg ListImportItemsParams
 			&i.Ref,
 			&i.List,
 			&i.Added,
+			&i.Attach,
 			&i.Chapters,
 			&i.HighestChapter,
 		); err != nil {

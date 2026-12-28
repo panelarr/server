@@ -74,6 +74,13 @@ func TestImportAttachAgain(t *testing.T) {
 	f, r, path := silentlyApplied(t)
 	id := uuidOf(t, path)
 
+	without := func() int {
+		return deref(call[apigen.Import](f.user, http.MethodGet, path, nil, 200).WithoutSource)
+	}
+	if it := importItems(t, f.user, id, "")[0]; without() != 1 || !deref(it.WithoutSource) {
+		t.Errorf("counted %d, item %v", without(), it.WithoutSource)
+	}
+
 	// Still silent: as before, and it can be asked again.
 	before := importItems(t, f.user, id, "")[0]
 	if it := attachAndWait(t, f.user, path); it.SourceId != nil || deref(it.Message) != deref(before.Message) || it.Pending != 2 || it.Unplaced != 1 {
@@ -129,6 +136,9 @@ func TestImportAttachAgain(t *testing.T) {
 	if err := f.h.st.Pool.QueryRow(context.Background(),
 		"SELECT coalesce(string_agg(c.number::text, ',' ORDER BY c.number), '') FROM progress p JOIN chapters c ON c.id = p.chapter_id").Scan(&read); err != nil || read != "2,3" {
 		t.Errorf("read after attaching: %q (%v), want the two that waited for the source", read, err)
+	}
+	if without() != 0 || it.WithoutSource != nil {
+		t.Errorf("counted %d, item %v", without(), it.WithoutSource)
 	}
 	f.user.expectProblem(http.MethodPost, path+"/attach", nil, 409, "import_nothing_to_attach")
 }

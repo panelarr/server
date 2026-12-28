@@ -7094,6 +7094,12 @@ components:
             $ref: "#/components/schemas/ImportResultCount"
         waiting:
           $ref: "#/components/schemas/ImportWaiting"
+        without_source:
+          type: integer
+          description: |
+            Series that were applied without their source because it didn't
+            answer. Their items say `without_source`;
+            `POST /me/imports/{id}/attach` asks for them again.
     ImportApplyRequest:
       type: object
       additionalProperties: false
@@ -7333,6 +7339,9 @@ components:
         pending:
           type: integer
           description: Listed chapters waiting for the work's chapters to be known; placed when they appear, a backup's for up to 24 hours after its matching and first check.
+        without_source:
+          type: boolean
+          description: Set when the series was applied without its source because it didn't answer (see the import's `without_source`).
     ImportResolve:
       type: object
       description: Either a catalogue entry or skip.

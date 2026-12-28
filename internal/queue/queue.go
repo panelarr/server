@@ -589,6 +589,17 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 		return ok
 	}
 	fullKinds, fullKeys := map[string]bool{}, map[string]bool{}
+	// A key with as many running tasks as slots is full from the start, also
+	// when limits.Full doesn't list it because some gave their slot back: else
+	// its waiting tasks would fill a batch before it is left out.
+	q.mu.Lock()
+	atKey := maps.Clone(q.atKey)
+	q.mu.Unlock()
+	for name, n := range atKey {
+		if n >= q.limits.For(name).Slots() {
+			fullKeys[name] = true
+		}
+	}
 	for more := true; more; {
 		for _, k := range q.limits.Full() {
 			fullKeys[k] = true

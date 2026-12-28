@@ -1769,6 +1769,46 @@ func (q *Queries) ResetImportItems(ctx context.Context, arg ResetImportItemsPara
 	return result.RowsAffected(), nil
 }
 
+const restoreImportItem = `-- name: RestoreImportItem :exec
+UPDATE import_items SET outcome = $1, work_id = $2, entry_id = $3, source_id = $4,
+    source_state = $5, message = $6, added = $7, applied_at = $8
+WHERE import_id = $9 AND idx = $10 AND result = '' AND entry_id = $11
+  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE)
+`
+
+type RestoreImportItemParams struct {
+	Outcome     string
+	WorkID      uuid.NullUUID
+	EntryID     string
+	SourceID    string
+	SourceState string
+	Message     string
+	Added       bool
+	AppliedAt   *time.Time
+	ImportID    uuid.UUID
+	Idx         int32
+	Chosen      string
+}
+
+// Takes back a choice that couldn't be applied: the series is as before,
+// unless it was applied or chosen otherwise meanwhile, or an apply has it.
+func (q *Queries) RestoreImportItem(ctx context.Context, arg RestoreImportItemParams) error {
+	_, err := q.db.Exec(ctx, restoreImportItem,
+		arg.Outcome,
+		arg.WorkID,
+		arg.EntryID,
+		arg.SourceID,
+		arg.SourceState,
+		arg.Message,
+		arg.Added,
+		arg.AppliedAt,
+		arg.ImportID,
+		arg.Idx,
+		arg.Chosen,
+	)
+	return err
+}
+
 const runningImport = `-- name: RunningImport :one
 SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports WHERE user_id = $1 AND state IN ('previewing', 'applying') LIMIT 1
 `

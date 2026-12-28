@@ -980,7 +980,8 @@ type Resolution struct {
 }
 
 // Resolve sets the work of one of an import's series by hand, or skips it.
-// Before apply the choice waits for apply; after, the series is applied
+// A series that goes to a work without a metadata entry takes an entry in
+// place of it, and a choice that is refused leaves it as it was. Before apply the choice waits for apply; after, the series is applied
 // right away. While a list's preview is stopped early, no entry can be
 // chosen: nothing was applied yet, and the preview can go on. A series that
 // isn't matched yet can't be skipped either: the preview would match it.
@@ -1034,8 +1035,12 @@ func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 		s.log.InfoContext(ctx, "import series skipped", "component", "audit", "actor", userID, "import", id, "idx", idx)
 		return s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: id, Idx: idx})
 	}
+	// A work without an entry can't be chosen, so a series that goes to one
+	// is changed in one step: skipped first, nothing could bring it back.
+	replacing := it.Result == "" && it.EntryID == "" &&
+		(it.Outcome == OutcomeReady || it.Outcome == OutcomeInLibrary || it.Outcome == OutcomeSourceMissing)
 	switch {
-	case it.Result == ResultSkipped:
+	case it.Result == ResultSkipped, replacing:
 	case it.Result == "" && (it.Outcome == OutcomeNeedsChoice || it.Outcome == OutcomeNotFound):
 	default:
 		return db.ImportItem{}, ErrItemState
@@ -1128,16 +1133,59 @@ func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	s.log.InfoContext(ctx, "import series resolved", "component", "audit", "actor", userID, "import", id, "idx", idx, "entry", r.EntryID)
 	if imp.State != StatePreview {
 		// Applied already: apply this series now.
-		it, err := s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: id, Idx: idx})
-		if err != nil {
-			return db.ImportItem{}, err
+		err := s.applyChosen(ctx, m, imp, idx)
+		if replacing {
+			err = s.keepOldChoice(ctx, it, choice.EntryID, err)
 		}
-		if err := s.applyItem(ctx, m, imp, it); err != nil {
+		if err != nil {
 			return db.ImportItem{}, err
 		}
 		s.schedulePending(ctx, id, userID)
 	}
 	return s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: id, Idx: idx})
+}
+
+// applyChosen applies a series that was just resolved.
+func (s *Service) applyChosen(ctx context.Context, m *matcher, imp db.Import, idx int32) error {
+	it, err := s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: imp.ID, Idx: idx})
+	if err != nil {
+		return err
+	}
+	return s.applyItem(ctx, m, imp, it)
+}
+
+// keepOldChoice puts a series back as it was (before) when applying the entry
+// chosen for it didn't work out: it failed, or the series was refused after
+// all. It returns why.
+func (s *Service) keepOldChoice(ctx context.Context, before db.ImportItem, entryID string, failed error) error {
+	// Also when the caller has left meanwhile.
+	ctx = context.WithoutCancel(ctx)
+	now, err := s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: before.ImportID, Idx: before.Idx})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return failed // deleted meanwhile
+	case err != nil:
+		return errors.Join(failed, err)
+	case now.Result != "":
+		return failed // applied
+	}
+	if failed == nil {
+		switch now.Outcome {
+		case OutcomeNotAllowed:
+			failed = &NotAllowedError{now.Message}
+		case OutcomeNotFound:
+			failed = ErrNoSuchEntry
+		default:
+			return nil
+		}
+	}
+	if err := s.st.RestoreImportItem(ctx, db.RestoreImportItemParams{
+		ImportID: before.ImportID, Idx: before.Idx, Chosen: entryID, Outcome: before.Outcome, WorkID: before.WorkID, EntryID: before.EntryID,
+		SourceID: before.SourceID, SourceState: before.SourceState, Message: before.Message, Added: before.Added, AppliedAt: before.AppliedAt,
+	}); err != nil {
+		return errors.Join(failed, err)
+	}
+	return failed
 }
 
 // setChoice records a resolution unless the series was applied or the

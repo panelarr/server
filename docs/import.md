@@ -386,6 +386,10 @@ chapter the user marks unread later stays unread.
 - After apply (`done`, `failed` or `cancelled`), it is applied at once, chapters and all, without uploading the
   backup again.
 - An applied series can't be resolved again: what it imported is the user's own to change.
+- A series that goes to a work without a [metadata entry](matching.md#works-without-a-metadata-entry) takes an entry in place of it in one step,
+  while it isn't applied or skipped. Skipping it first would lose that work: no choice can name it. A refused choice
+  (a busy or silent source, an entry the user may not add, an import that runs) leaves the series and its work as
+  they were, also when the import was applied already and applying the choice is what failed.
 
 ## Importing a list
 

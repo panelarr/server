@@ -5448,6 +5448,12 @@ paths:
         source_failed` when the source doesn't answer in time; then nothing
         changes.
 
+        A series that goes to a work without a metadata entry (`work_id`
+        and no `entry_id`) and hasn't been applied or skipped takes an
+        `entry_id` directly, in place of that work: don't skip it first, as
+        such a work can't be chosen again. A refused choice, for whatever
+        reason, leaves the series as it was.
+
         `{"skip": true}` leaves out a series that hasn't been applied.
 
         While the import runs, `409`, code `import_running`. A series in

@@ -580,6 +580,9 @@ type Querier interface {
 	// The work an old ID of a joined work now stands for.
 	ResolveWork(ctx context.Context, oldID uuid.UUID) (uuid.UUID, error)
 	ResolveWorks(ctx context.Context, ids []uuid.UUID) ([]WorkAlias, error)
+	// Takes back a choice that couldn't be applied: the series is as before,
+	// unless it was applied or chosen otherwise meanwhile, or an apply has it.
+	RestoreImportItem(ctx context.Context, arg RestoreImportItemParams) error
 	RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error)
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
 	SetAsked(ctx context.Context, arg SetAskedParams) error

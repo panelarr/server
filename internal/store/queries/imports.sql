@@ -205,6 +205,14 @@ WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'alrea
   -- other: the apply sees the choice, or the choice sees the apply.
   AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE);
 
+-- name: RestoreImportItem :exec
+-- Takes back a choice that couldn't be applied: the series is as before,
+-- unless it was applied or chosen otherwise meanwhile, or an apply has it.
+UPDATE import_items SET outcome = @outcome, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
+    source_state = @source_state, message = @message, added = @added, applied_at = @applied_at
+WHERE import_id = @import_id AND idx = @idx AND result = '' AND entry_id = @chosen
+  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE);
+
 -- name: PlaceableImportItems :many
 -- The applied items with reading for this work's chapters. Runs after every
 -- chapter check, and items of lists wait without a deadline, so those count

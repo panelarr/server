@@ -164,7 +164,7 @@ func createUnmatched(ctx context.Context, q *db.Queries, userID uuid.UUID, sourc
 	fail := func(err error) (Added, db.SourceSeries, error) { return Added{}, db.SourceSeries{}, err }
 	se = storable(se)
 	if se.GetTitle() == "" {
-		se.Title = se.GetKey()
+		se.Title = cut(se.GetKey(), maxTitle)
 	}
 	w, err := q.StrandedWorkOfSeries(ctx, db.StrandedWorkOfSeriesParams{SourceID: sourceID, Key: se.GetKey()})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -206,7 +206,7 @@ func createUnmatched(ctx context.Context, q *db.Queries, userID uuid.UUID, sourc
 func insertUnmatched(ctx context.Context, q *db.Queries, sourceID string, se *sourcev1.Series) (db.Work, error) {
 	status := workStatus(se.GetStatus())
 	w, err := q.InsertUnmatchedWork(ctx, db.InsertUnmatchedWorkParams{
-		Title: se.GetTitle(), SortTitle: textmatch.Normalize(se.GetTitle()), Status: status, CoverUrl: se.GetCoverUrl(),
+		Title: se.GetTitle(), SortTitle: cut(textmatch.Normalize(se.GetTitle()), maxTitle), Status: status, CoverUrl: se.GetCoverUrl(),
 	})
 	if err != nil {
 		return db.Work{}, err
@@ -218,21 +218,53 @@ func insertUnmatched(ctx context.Context, q *db.Queries, sourceID string, se *so
 	})
 }
 
-// storable is what a source said without NUL characters, which PostgreSQL
-// can't store.
+// How much of what a source says is kept, in characters and list entries.
+// A title is also indexed, and all of it goes into every download's
+// ComicInfo.
+const (
+	maxTitle       = 500
+	maxTitles      = 50
+	maxName        = 200
+	maxNames       = 50
+	maxGenres      = 100
+	maxDescription = 20_000
+)
+
+// storable is what a source said, cut to size, trimmed, and without NUL
+// characters, which PostgreSQL can't store.
 func storable(se *sourcev1.Series) *sourcev1.Series {
 	clean := func(s string) string { return strings.ReplaceAll(s, "\x00", "") }
-	all := func(in []string) []string {
-		out := make([]string, len(in))
-		for i, s := range in {
-			out[i] = clean(s)
+	text := func(s string, n int) string { return cut(strings.TrimSpace(clean(s)), n) }
+	list := func(in []string, entries, n int) []string {
+		out := []string{}
+		for _, s := range in {
+			if len(out) == entries {
+				break
+			}
+			if s = text(s, n); s != "" {
+				out = append(out, s)
+			}
 		}
 		return out
 	}
 	return &sourcev1.Series{
-		Key: se.GetKey(), Title: clean(se.GetTitle()), AltTitles: all(se.GetAltTitles()), Authors: all(se.GetAuthors()), Artists: all(se.GetArtists()),
-		Genres: all(se.GetGenres()), Description: clean(se.GetDescription()), Status: se.GetStatus(), CoverUrl: clean(se.GetCoverUrl()), Url: clean(se.GetUrl()),
+		Key: se.GetKey(), Title: text(se.GetTitle(), maxTitle), AltTitles: list(se.GetAltTitles(), maxTitles, maxTitle),
+		Authors: list(se.GetAuthors(), maxNames, maxName), Artists: list(se.GetArtists(), maxNames, maxName),
+		Genres: list(se.GetGenres(), maxGenres, maxName), Description: text(se.GetDescription(), maxDescription),
+		Status: se.GetStatus(), CoverUrl: clean(se.GetCoverUrl()), Url: clean(se.GetUrl()),
 	}
+}
+
+// cut is the first n characters of s.
+func cut(s string, n int) string {
+	i := 0
+	for at := range s {
+		if i == n {
+			return strings.TrimSpace(s[:at])
+		}
+		i++
+	}
+	return s
 }
 
 // workStatus is a source's status in the words entries use, so that a

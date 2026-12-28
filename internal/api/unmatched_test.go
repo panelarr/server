@@ -10,8 +10,10 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -152,11 +154,11 @@ func TestAddAgainAfterDetach(t *testing.T) {
 	ctx := context.Background()
 	detach := func(work uuid.UUID) {
 		t.Helper()
-		series, err := f.h.st.ListSourceSeries(ctx, work)
-		if err != nil || len(series) != 1 {
-			t.Fatalf("series %+v (%v)", series, err)
+		var series uuid.UUID
+		if err := f.h.st.Pool.QueryRow(ctx, "SELECT id FROM source_series WHERE work_id = $1 AND source_id = 'fake:1001'", work).Scan(&series); err != nil {
+			t.Fatal(err)
 		}
-		call[apigen.SourceSeries](f.admin, http.MethodPost, fmt.Sprintf("/api/v1/works/%s/series/%s/detach", work, series[0].ID), nil, 200)
+		call[apigen.SourceSeries](f.admin, http.MethodPost, fmt.Sprintf("/api/v1/works/%s/series/%s/detach", work, series), nil, 200)
 	}
 	other := call[apigen.LibraryEntry](f.user, http.MethodPost, "/api/v1/library", map[string]any{
 		"entry_id": "e1", "source": map[string]string{"source_id": "fake:1001", "key": "/series/3"}}, 201).Work.Id
@@ -171,8 +173,49 @@ func TestAddAgainAfterDetach(t *testing.T) {
 		t.Errorf("again %+v", again.Work)
 	}
 	waitChapters(t, f.user, work.String(), threeChapters)
-	if series, err := f.h.st.ListSourceSeries(ctx, other); err != nil || len(series) != 1 || series[0].State != "rejected" {
-		t.Errorf("on the other work %+v (%v)", series, err)
+	var state string
+	if err := f.h.st.Pool.QueryRow(ctx, "SELECT state FROM source_series WHERE work_id = $1 AND source_id = 'fake:1001'", other).Scan(&state); err != nil || state != "rejected" {
+		t.Errorf("on the other work %q (%v)", state, err)
+	}
+}
+
+// TestWithoutEntryCutsWhatASourceSays: a source can't make an add fail, or
+// a work huge, by saying too much.
+func TestWithoutEntryCutsWhatASourceSays(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixture(t)
+	se := f.plugin.Sources[0].Series[2].Series
+	// Random, or the index would compress it; the last character becomes
+	// many when the title is normalized for sorting.
+	var long strings.Builder
+	for long.Len() < 40_000 {
+		long.WriteString(uuid.NewString())
+		long.WriteString("ﷺ")
+	}
+	se.Title = "  " + long.String()
+	se.AltTitles = append([]string{" ", " Stille Bahn "}, slices.Repeat([]string{long.String()}, 60)...)
+	se.Authors = slices.Repeat([]string{long.String()}, 60)
+	se.Artists = []string{""}
+	se.Genres = slices.Repeat([]string{"Adventure"}, 100_000)
+	se.Description = strings.Repeat("é", 1<<20)
+
+	w := call[apigen.Work](f.user, http.MethodGet, "/api/v1/works/"+addOrbit(t, f.user).Work.Id.String(), nil, 200)
+	d := w.Details
+	n := utf8.RuneCountInString
+	if n(w.Title) != 500 || len(d.AltTitles) != 50 || d.AltTitles[0] != "Stille Bahn" || n(d.AltTitles[1]) != 500 ||
+		len(d.Authors) != 50 || n(d.Authors[0]) != 200 || len(d.Artists) != 0 || len(d.Genres) != 100 || n(deref(d.Description)) != 20_000 {
+		t.Errorf("title %d, %d titles, %d authors, %d artists, %d genres, description %d",
+			n(w.Title), len(d.AltTitles), len(d.Authors), len(d.Artists), len(d.Genres), n(deref(d.Description)))
+	}
+}
+
+// TestWithoutEntryBlankTitle: a title of spaces is no title.
+func TestWithoutEntryBlankTitle(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixture(t)
+	f.plugin.Sources[0].Series[2].Series.Title = "   "
+	if e := addOrbit(t, f.user); e.Work.Title != "/series/3" {
+		t.Errorf("title %q", e.Work.Title)
 	}
 }
 

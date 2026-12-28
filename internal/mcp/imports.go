@@ -404,7 +404,7 @@ var importPreviewTool = Tool[importPreviewInput, importInfo]{
 		"call import_status until the state is preview (a long list takes minutes). No items can be added afterwards. " +
 		"It also goes on with a preview that was cancelled or failed. " +
 		"If a site couldn't be reached to check an ID (an item's message says so), rematch needs_choice before answering those one by one. " +
-		"With rematch, it instead matches the items with these outcomes again, for example after the catalogue changed; items chosen, skipped or applied stay.",
+		"With rematch, it instead matches the items with these outcomes again, for example after the catalogue changed; items chosen, skipped or applied stay. A backup takes not_allowed, and needs_choice for the series its source didn't answer for.",
 	Scope: auth.ScopeWrite,
 	Input: object([]string{"import_id"}, map[string]*jsonschema.Schema{
 		"import_id": importIDSchema(),

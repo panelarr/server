@@ -292,9 +292,9 @@ func (s *Service) StartPreview(ctx context.Context, userID, id uuid.UUID) (db.Im
 
 // Rematch matches the items of a list again that have one of the outcomes
 // (not_found, needs_choice, not_allowed) and weren't chosen, skipped or
-// applied, once its preview or apply is over. A backup takes not_allowed
-// only. The import then is in preview again, and
-// applying it goes on with what is new.
+// applied, once its preview or apply is over. A backup takes not_allowed,
+// and needs_choice for the series its source didn't answer for. The import
+// then is in preview again, and applying it goes on with what is new.
 func (s *Service) Rematch(ctx context.Context, userID, id uuid.UUID, outcomes []string) (db.Import, error) {
 	if _, err := s.Get(ctx, userID, id); err != nil { // settles dead imports, too
 		return db.Import{}, err
@@ -309,15 +309,23 @@ func (s *Service) Rematch(ctx context.Context, userID, id uuid.UUID, outcomes []
 		if err != nil {
 			return err
 		}
+		backup := cur.Format != FormatList
 		switch {
-		// A backup is matched again only for what the content limit or the
-		// account's grants refused: they may allow it by now.
-		case cur.State == StateDraft || (cur.Format != FormatList && !slices.Equal(outcomes, []string{OutcomeNotAllowed})):
+		// A backup is matched again only for what may turn out otherwise by
+		// now: what the content limit or the account's grants refused, and
+		// what its source didn't answer for.
+		case cur.State == StateDraft || (backup && slices.ContainsFunc(outcomes, func(o string) bool {
+			return o != OutcomeNotAllowed && o != OutcomeNeedsChoice
+		})):
 			return ErrRematchState
 		case cur.State == StatePreviewing || cur.State == StateApplying:
 			return ErrRunning
 		}
-		if n, err = q.ResetImportItems(ctx, db.ResetImportItemsParams{ImportID: id, Outcomes: outcomes}); err != nil {
+		reset := db.ResetImportItemsParams{ImportID: id, Outcomes: outcomes}
+		if backup {
+			reset.Unanswered = []string{whyNoAnswer, whyGivenUp, whyNoAnswerOld}
+		}
+		if n, err = q.ResetImportItems(ctx, reset); err != nil {
 			return err
 		}
 		if n == 0 {

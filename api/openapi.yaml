@@ -5347,12 +5347,15 @@ paths:
         changed. Items you chose or skipped, and those applied, stay as they
         are.
 
+        A backup takes `not_allowed`, and `needs_choice` for the series its
+        source didn't answer for (their message says so): only those are
+        asked about again.
+
         Answers `202` with the import in state `previewing`, then it is in
         `preview` again, also when it was `done`: apply it again to import
-        what was found, and only that. A backup can be matched again for
-        `not_allowed` alone. A list that is a draft, and a backup asked for
-        anything else, answer `409`, code `import_state`; when no item is left with
-        these outcomes, `409`, code `import_nothing_to_match`; while an
+        what was found, and only that. A list that is a draft, and a backup asked
+        for `not_found`, answer `409`, code `import_state`; when no item is left
+        with these outcomes, `409`, code `import_nothing_to_match`; while an
         import of yours runs, `409`, code `import_running`.
       x-panelarr-access: user
       requestBody:

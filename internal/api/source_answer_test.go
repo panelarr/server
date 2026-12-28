@@ -34,6 +34,8 @@ type readSources struct {
 	fail  error
 	reads []readAt
 	stop  chan struct{}
+	// bad limits delay, hang and fail to keys starting with it.
+	bad string
 }
 
 type readAt struct {
@@ -46,13 +48,14 @@ func newReadSources(fk *plugintest.Fake, limit *sourcev1.Limits) *readSources {
 }
 
 func (r *readSources) GetSeries(ctx context.Context, q *sourcev1.GetSeriesRequest) (*sourcev1.GetSeriesResponse, error) {
-	if q.GetSourceId() != "1001" {
-		return r.limitedSources.GetSeries(ctx, q)
-	}
 	r.mu.Lock()
 	r.reads = append(r.reads, readAt{q.GetKey(), time.Now()})
 	delay, hang, fail := r.delay, r.hang, r.fail
+	ok := q.GetSourceId() != "1001" || !strings.HasPrefix(q.GetKey(), r.bad)
 	r.mu.Unlock()
+	if ok {
+		return r.limitedSources.GetSeries(ctx, q)
+	}
 	if hang {
 		select {
 		case <-ctx.Done():
@@ -86,6 +89,19 @@ func (r *readSources) end() {
 	default:
 		close(r.stop)
 	}
+}
+
+// keys lists the keys read that start with prefix, in order.
+func (r *readSources) keys(prefix string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, a := range r.reads {
+		if strings.HasPrefix(a.key, prefix) {
+			out = append(out, a.key)
+		}
+	}
+	return out
 }
 
 // read lists when series with keys starting with prefix were read.
@@ -139,9 +155,14 @@ func pauseMatching(t *testing.T, h *harness) {
 // appliedImport is unreadBackup applied: every series waits to be chosen.
 func appliedImport(t *testing.T, f importFixture) string {
 	t.Helper()
+	return appliedImportOf(t, f, unreadBackup())
+}
+
+func appliedImportOf(t *testing.T, f importFixture, b backuptest.Backup) string {
+	t.Helper()
 	// Matching the works added by a choice would take turns at the source too.
 	pauseMatching(t, f.h)
-	imp := waitImport(t, f.user, f.user.uploadImport(unreadBackup().File(), 202).Id)
+	imp := waitImport(t, f.user, f.user.uploadImport(b.File(), 202).Id)
 	path := "/api/v1/me/imports/" + imp.Id.String()
 	call[apigen.Import](f.user, http.MethodPost, path+"/apply", nil, 202)
 	eventually(t, func() bool {
@@ -329,7 +350,7 @@ func TestImportSilentSource(t *testing.T) {
 			b.Series = append(b.Series, backuptest.Series{SourceID: 1001, URL: "/none/6", Title: "Salt and Iron", Author: "Somebody Else"})
 			imp := waitImport(t, f.user, f.user.uploadImport(b.File(), 202).Id)
 			items := importItems(t, f.user, imp.Id, "")
-			if it := items[0]; it.Outcome != apigen.ImportOutcomeNeedsChoice || !strings.Contains(deref(it.Message), "didn't answer in time") {
+			if it := items[0]; it.Outcome != apigen.ImportOutcomeNeedsChoice || !strings.Contains(deref(it.Message), "didn't answer for this series") {
 				t.Errorf("unanswered: %s %q", it.Outcome, deref(it.Message))
 			}
 			// The backup's own title is enough here.

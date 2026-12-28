@@ -30,6 +30,15 @@ ORDER BY created_at DESC, id DESC LIMIT @lim;
 -- name: CountImports :one
 SELECT count(*)::int FROM imports WHERE user_id = $1;
 
+-- name: SetImportSummaryKey :exec
+UPDATE imports SET summary = jsonb_set(summary, ARRAY[@key::text], @value::jsonb) WHERE id = @id;
+
+-- name: AddImportUnanswered :exec
+-- Records a series its source was asked for in vain, once.
+UPDATE imports SET summary = jsonb_set(summary, '{unanswered_series}',
+    coalesce(summary->'unanswered_series', '[]'::jsonb) || to_jsonb(@idx::int))
+WHERE id = @id AND NOT coalesce(summary->'unanswered_series', '[]'::jsonb) @> to_jsonb(@idx::int);
+
 -- name: SetImportTask :exec
 UPDATE imports SET task_id = @task_id WHERE id = @id;
 
@@ -48,9 +57,11 @@ INSERT INTO import_items (import_id, idx, title, author, artist, source_compat_i
 VALUES (@import_id, @idx, @title, @author, @artist, @source_compat_id, @source_name, @series_key, @added_at, @categories, @chapters, @chapters_read, @bookmarks);
 
 -- name: PendingImportItems :many
--- The next series the preview hasn't matched yet.
+-- The next series the preview hasn't matched yet: those in late, or those
+-- not in it.
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, list
 FROM import_items WHERE import_id = @import_id AND outcome = 'pending' AND idx > @after
+    AND (idx = ANY(@late::int[])) = @is_late::boolean
 ORDER BY idx LIMIT @lim;
 
 -- name: SetImportItemMatch :exec
@@ -113,7 +124,7 @@ WHERE i.user_id = @user_id AND i.state IN ('previewing', 'applying')
 -- name: StartImportApply :one
 -- From preview, or again after a cancel or a failure (it resumes): once
 -- every series was matched.
-UPDATE imports SET state = 'applying', message = '', finished_at = NULL
+UPDATE imports SET state = 'applying', message = '', finished_at = NULL, summary = summary - 'source_streaks'
 WHERE id = @id AND user_id = @user_id AND state IN ('preview', 'cancelled', 'failed')
   AND NOT EXISTS (SELECT 1 FROM import_items WHERE import_id = imports.id AND outcome = 'pending')
 RETURNING *;
@@ -352,14 +363,17 @@ SELECT * FROM imports WHERE user_id = $1 AND state = 'draft';
 SELECT * FROM imports WHERE id = @id AND user_id = @user_id FOR UPDATE;
 
 -- name: StartListPreview :one
-UPDATE imports SET state = 'previewing', message = '', finished_at = NULL
+-- A new run: it counts a source's failed reads anew.
+UPDATE imports SET state = 'previewing', message = '', finished_at = NULL, summary = summary - 'source_streaks'
 WHERE id = @id
 RETURNING *;
 
 -- name: ResetImportItems :execrows
--- A list's items to match again: only those nothing was decided for.
+-- Items to match again: only those nothing was decided for. With
+-- unanswered, needs_choice takes those with one of these messages only.
 UPDATE import_items SET outcome = 'pending', message = '', candidates = '[]'
-WHERE import_id = @import_id AND result = '' AND outcome = ANY(@outcomes::text[]);
+WHERE import_id = @import_id AND result = '' AND outcome = ANY(@outcomes::text[])
+    AND (outcome <> 'needs_choice' OR sqlc.narg(unanswered)::text[] IS NULL OR message = ANY(sqlc.narg(unanswered)::text[]));
 
 -- name: LibraryEntriesOf :many
 -- Which of some catalogue entries have a work in the user's library. A work

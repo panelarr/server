@@ -195,15 +195,38 @@ slower; it is never taken for a source that didn't answer. So a large import fro
 background: at the default limits (2 requests at once, 2 a second) 1,000 series take roughly 10 minutes to preview and
 30 to apply, where the first matching and chapter checks of the new works share the source's rate.
 
-A source has 5 minutes to answer (a plugin may take two for one call). A series it doesn't answer for is never
+A source has 5 minutes to answer (a plugin may take two for one call). Every failed read except "no such series"
+counts as no answer: a timeout, a source that is down, rate limiting, a challenge. Such a series is never
 `not_found`: unless the backup's own title finds the work for certain, it is `needs_choice`, with a message that says
 so. A series that is attached to its work already isn't read again.
+
+#### A source that doesn't answer
+
+A preview or an apply stops asking a source when its reads keep failing, with no answer in between ("no such series"
+is an answer):
+
+| | When | Why |
+|---|---|---|
+| It hangs | 3 reads failed that each took 30 seconds or more, or ran out of time | Each one holds the import, one of the source's slots and one of the two preview places for minutes |
+| It refuses | 20 reads in a row failed, over at least 2 minutes | A refusal costs next to nothing, and the source may only be restarting or have asked us to slow down |
+
+So a silent source costs a run at most about 15 minutes, however many series it has (6 when its plugin gives up
+after two), and a hiccup shorter than a minute and a half never ends it. The other sources go on. In a preview the
+source's other series are matched by the backup's title, and those left open say that the source wasn't asked. In
+an apply they are imported without being attached, and say so. What was counted is kept with the import, so a
+restart goes on from there; the next run starts anew.
+
+**Match again** (`POST …/rematch` with `needs_choice`) asks about the series a preview left open because of their
+source, and only those of a backup's. Series that were asked for in vain come last, so ones that always hang don't
+keep the others from being asked. It can't revisit a series an apply imported without attaching it: that one is
+attached by hand on its work, if matching the work doesn't find it.
 
 Choosing an entry on an import that was applied already has somebody waiting: it answers `429 source_busy` after a few
 seconds, or `502 source_failed` when the source doesn't answer, and changes nothing. Many choices in one call don't
 wait for that over and over: after a source gave one of them no turn or no answer, the later ones for it are refused
 without asking, and after 30 seconds so is every further choice that needs a source. The others go through, and the
-refused ones can be sent again.
+refused ones can be sent again. A series its source didn't answer for before goes after the other choices of the
+call, so one that always hangs holds them up only once.
 
 Matching never guesses. A work counts as clear only with exactly one catalogue entry that has the exact title and a
 shared author; anything else is a set of candidates. The catalogue is searched past the user's content rating limit,
@@ -621,7 +644,8 @@ user's library already.
 
 **Matching again.** `POST /me/imports/{id}/rematch` matches a list's `not_found` items once more, or its `needs_choice` ones
 (`{"outcomes": ["needs_choice"]}`), for example after duplicates were merged or a provider is back, or its `not_allowed` ones after
-an admin raised the content limit (a backup can be matched again for `not_allowed` too, and nothing else). Chosen, skipped and applied
+an admin raised the content limit (a backup can be matched again for `not_allowed` too, and for
+[series its source didn't answer for](#a-source-that-doesnt-answer)). Chosen, skipped and applied
 items stay as they are. The import goes back to `previewing`, then `preview`; applying it again goes on with what is new.
 
 **Many choices at once.** `POST /me/imports/{id}/items/resolve` takes up to 100 choices and answers for each: `resolved`,

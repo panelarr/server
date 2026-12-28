@@ -40,6 +40,8 @@ import (
 type node struct {
 	q    *queue.Queue
 	imp  *Service
+	lib  *library.Service
+	host *plugins.Host
 	stop func()
 }
 
@@ -64,7 +66,7 @@ func newNode(t *testing.T, st *store.Store, metaURL, keyDir string) *node {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = q.Run(runCtx) }()
 	var once sync.Once
-	n := &node{q: q, imp: imp, stop: func() { once.Do(func() { cancel(); <-done }) }}
+	n := &node{q: q, imp: imp, lib: lib, host: host, stop: func() { once.Do(func() { cancel(); <-done }) }}
 	t.Cleanup(n.stop)
 	return n
 }

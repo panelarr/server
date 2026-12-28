@@ -109,6 +109,8 @@ func (s *Service) preview(ctx context.Context, t *queue.Task, imp db.Import) err
 		}
 	}
 	m := s.newMatcher(v)
+	known := internalOf(imp)
+	m.read = s.patient(imp.ID, known.Streaks, m.read)
 	var last time.Time
 	report := func(force bool) {
 		t.SetProgress(queue.Progress{Phase: "matching", Done: done, Total: total, Unit: "series"})
@@ -118,33 +120,40 @@ func (s *Service) preview(ctx context.Context, t *queue.Task, imp db.Import) err
 		}
 	}
 	report(true)
-	after := int32(-1)
-	for {
-		rows, err := s.st.PendingImportItems(ctx, db.PendingImportItemsParams{ImportID: imp.ID, After: after, Lim: 50})
-		if err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			break
-		}
-		for _, it := range rows {
-			after = it.Idx
-			res, err := m.match(ctx, it)
+	// Series a source didn't answer for before come last.
+	late := append([]int32{}, known.Unanswered...)
+	for _, isLate := range []bool{false, true} {
+		after := int32(-1)
+		for {
+			rows, err := s.st.PendingImportItems(ctx, db.PendingImportItemsParams{ImportID: imp.ID, After: after, Late: late, IsLate: isLate, Lim: 50})
 			if err != nil {
 				return err
 			}
-			cands, err := json.Marshal(res.candidates)
-			if err != nil {
-				return err
+			if len(rows) == 0 {
+				break
 			}
-			if err := s.st.SetImportItemMatch(ctx, db.SetImportItemMatchParams{
-				ImportID: imp.ID, Idx: it.Idx, Outcome: res.outcome, WorkID: res.workID, EntryID: res.entryID,
-				SourceID: res.sourceID, SourceState: res.sourceState, Candidates: cands, Message: res.message,
-			}); err != nil {
-				return err
+			for _, it := range rows {
+				after = it.Idx
+				res, err := m.match(ctx, it)
+				if err != nil {
+					return err
+				}
+				cands, err := json.Marshal(res.candidates)
+				if err != nil {
+					return err
+				}
+				if res.askedInVain {
+					s.noteUnanswered(ctx, imp.ID, it.Idx)
+				}
+				if err := s.st.SetImportItemMatch(ctx, db.SetImportItemMatchParams{
+					ImportID: imp.ID, Idx: it.Idx, Outcome: res.outcome, WorkID: res.workID, EntryID: res.entryID,
+					SourceID: res.sourceID, SourceState: res.sourceState, Candidates: cands, Message: res.message,
+				}); err != nil {
+					return err
+				}
+				done++
+				report(false)
 			}
-			done++
-			report(false)
 		}
 	}
 	report(true)
@@ -217,6 +226,8 @@ type matchResult struct {
 	outcome, entryID, sourceID, sourceState, message string
 	workID                                           uuid.NullUUID
 	candidates                                       []Candidate
+	// askedInVain: the source was asked for the series and didn't answer.
+	askedInVain bool
 }
 
 func (m *matcher) source(ctx context.Context, compatID string) (sourceInfo, error) {
@@ -372,9 +383,10 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			}
 		}
 	}
-	// unanswered: the source didn't answer in time, so only the backup's own
-	// title was looked up.
-	var unanswered bool
+	// unanswered is why the source's own details are missing, when it isn't
+	// that the source has no such series: only the backup's own title was
+	// looked up then.
+	var unanswered string
 	if list == nil && workID == uuid.Nil {
 		names, people := []string{it.Title}, append(splitPeople(it.Author), splitPeople(it.Artist)...)
 		if si.usable != nil {
@@ -390,7 +402,12 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			} else if ctx.Err() != nil {
 				return matchResult{}, ctx.Err()
 			} else {
-				unanswered = errors.Is(err, library.ErrSourceSilent)
+				switch {
+				case errors.Is(err, errGivenUp):
+					unanswered = whyGivenUp
+				case !noSuchSeries(err):
+					unanswered, res.askedInVain = whyNoAnswer, true
+				}
 				m.s.log.InfoContext(ctx, "import: series details unavailable, matching by the backup's title", "source", si.usable.ID, "err", err)
 			}
 		}
@@ -443,14 +460,14 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 	case kept != "":
 		// Not "not found": raising the limit and matching again offers them.
 		return m.notAllowed(res, kept), nil
-	case unanswered:
+	case unanswered != "":
 		// Not "not found": the source may know it by another title.
 		res.outcome = OutcomeNeedsChoice
 	default:
 		res.outcome = OutcomeNotFound
 	}
-	if unanswered && res.outcome == OutcomeNeedsChoice {
-		res.message = whyNotAsked
+	if res.outcome == OutcomeNeedsChoice && unanswered != "" {
+		res.message = unanswered
 	}
 	return res, nil
 }

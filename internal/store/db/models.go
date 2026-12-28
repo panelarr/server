@@ -453,7 +453,7 @@ type UserPreference struct {
 
 type Work struct {
 	ID               uuid.UUID
-	MetaEntryID      string
+	MetaEntryID      pgtype.Text
 	Title            string
 	SortTitle        string
 	Type             string
@@ -504,6 +504,21 @@ type WorkJoinRow struct {
 	TableName string
 	Side      string
 	Data      []byte
+}
+
+type WorkSourceDetail struct {
+	WorkID      uuid.UUID
+	SourceID    string
+	Key         string
+	Title       string
+	AltTitles   []string
+	Authors     []string
+	Artists     []string
+	Genres      []string
+	Description string
+	Status      string
+	CoverRef    string
+	FetchedAt   time.Time
 }
 
 type WorkSourceMatch struct {

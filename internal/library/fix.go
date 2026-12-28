@@ -166,8 +166,8 @@ func (s *Service) AttachURL(ctx context.Context, v Viewer, workID uuid.UUID, raw
 		// Against all of the work's titles when the catalogue answers (a
 		// site may use the original-language one), else its main title.
 		titles := []string{w.Title}
-		if e, err := s.meta.GetEntry(ctx, w.MetaEntryID, "", v.meta()); err == nil {
-			titles = entryTitles(e, "")
+		if n, err := s.namesOf(ctx, w.Work, "", v); err == nil {
+			titles = n.titles
 		}
 		names := append([]string{r.Series.GetTitle()}, r.Series.GetAltTitles()...)
 		score, matched, entryTitle := textmatch.Best(names, titles)
@@ -240,14 +240,20 @@ type FromSource struct {
 
 // AddFromSource finds the catalogue entry of a series seen on a source and,
 // when it is clear (the exact title and a shared author, one such entry),
-// adds that work with the series attached.
-func (s *Service) AddFromSource(ctx context.Context, v Viewer, ref SourceRef) (FromSource, error) {
+// adds that work with the series attached. When it isn't clear, or the
+// catalogue doesn't answer, withoutEntry adds the series as a work without an
+// entry (see addUnmatched) instead of offering entries.
+func (s *Service) AddFromSource(ctx context.Context, v Viewer, ref SourceRef, withoutEntry bool) (FromSource, error) {
 	se, err := s.host.Series(ctx, v.plugins(), ref.SourceID, ref.Key)
 	if err != nil {
 		return FromSource{}, err
 	}
 	names := append([]string{se.GetTitle()}, se.GetAltTitles()...)
-	m, err := s.MatchEntry(ctx, v, names, append(slices.Clone(se.GetAuthors()), se.GetArtists()...))
+	people := append(slices.Clone(se.GetAuthors()), se.GetArtists()...)
+	if withoutEntry {
+		return s.addWithoutEntry(ctx, v, ref, se, names, people)
+	}
+	m, err := s.MatchEntry(ctx, v, names, people)
 	if err != nil {
 		return FromSource{}, err
 	}

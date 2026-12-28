@@ -68,7 +68,7 @@ func workCover(w db.Work) *string {
 
 func toWorkSummary(w db.Work, attached int) apigen.WorkSummary {
 	out := apigen.WorkSummary{
-		Id: w.ID, EntryId: w.MetaEntryID, Title: w.Title, Type: nonEmpty(w.Type), Status: nonEmpty(w.Status),
+		Id: w.ID, EntryId: w.MetaEntryID.String, Title: w.Title, Type: nonEmpty(w.Type), Status: nonEmpty(w.Status),
 		ContentRating: apigen.EntryContentRating(w.ContentRating), CoverUrl: workCover(w), AttachedSources: attached,
 	}
 	if w.Year != nil {
@@ -167,7 +167,7 @@ func (s *Server) AddFromSource(ctx context.Context, req apigen.AddFromSourceRequ
 	if err := requireGrant(ctx, "may_add", mayAdd); err != nil {
 		return nil, err
 	}
-	res, err := s.deps.Library.AddFromSource(ctx, s.libraryViewer(ctx), *seriesRef(req.Body))
+	res, err := s.deps.Library.AddFromSource(ctx, s.libraryViewer(ctx), *seriesRef(req.Body), false)
 	if err != nil {
 		return nil, libraryError(ctx, err)
 	}
@@ -200,7 +200,7 @@ func (s *Server) GetWork(ctx context.Context, req apigen.GetWorkRequestObject) (
 	}
 	attached := 0
 	out := apigen.Work{
-		Id: w.ID, EntryId: w.MetaEntryID, Title: w.Title, Type: nonEmpty(w.Type), Status: nonEmpty(w.Status),
+		Id: w.ID, EntryId: w.MetaEntryID.String, Title: w.Title, Type: nonEmpty(w.Type), Status: nonEmpty(w.Status),
 		ContentRating: apigen.EntryContentRating(w.ContentRating), CoverUrl: workCover(w.Work),
 		InLibrary: w.InLibrary, AddedAt: w.AddedAt, Sources: make([]apigen.WorkSourceState, 0, len(w.Sources)),
 	}

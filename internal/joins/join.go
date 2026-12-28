@@ -122,7 +122,10 @@ func load(ctx context.Context, q *db.Queries, pair db.WorkJoin, lock bool) (*pla
 	if slices.ContainsFunc(p.tasks, func(t db.Task) bool { return t.State == queue.StateRunning }) {
 		return nil, ErrBusy
 	}
-	if inUse, err := q.JoinBusy(ctx, db.JoinBusyParams{Ids: ids, EntryIds: []string{p.kept.MetaEntryID, p.joined.MetaEntryID}}); err != nil {
+	// A work without an entry has none that an import could be adding: an
+	// empty one here would hit every import item that has no entry yet.
+	entries := slices.DeleteFunc([]string{p.kept.MetaEntryID.String, p.joined.MetaEntryID.String}, func(e string) bool { return e == "" })
+	if inUse, err := q.JoinBusy(ctx, db.JoinBusyParams{Ids: ids, EntryIds: entries}); err != nil {
 		return nil, err
 	} else if inUse {
 		return nil, ErrBusy
@@ -170,7 +173,7 @@ func load(ctx context.Context, q *db.Queries, pair db.WorkJoin, lock bool) (*pla
 // the series each has and the reasons against joining. Counts that grow by
 // themselves (chapters, files) are left out, or nothing could ever be joined.
 func (p *plan) revision(reasons []string) string {
-	parts := []string{p.kept.ID.String(), p.joined.ID.String(), p.kept.MetaEntryID, p.joined.MetaEntryID}
+	parts := []string{p.kept.ID.String(), p.joined.ID.String(), p.kept.MetaEntryID.String, p.joined.MetaEntryID.String}
 	var series []string
 	for _, se := range p.series {
 		if se.State == library.StateAttached {
@@ -190,7 +193,7 @@ func (p *plan) current() error {
 	if p.pair.State == StateApart {
 		return nil
 	}
-	if p.kept.MetaEntryID != p.pair.KeptEntryID || p.joined.MetaEntryID != p.pair.JoinedEntryID {
+	if p.kept.MetaEntryID.String != p.pair.KeptEntryID || p.joined.MetaEntryID.String != p.pair.JoinedEntryID {
 		return ErrGone
 	}
 	return nil
@@ -694,7 +697,7 @@ func (p *plan) joinSettings(ctx context.Context, q *db.Queries) error {
 	if err := q.DropJoinedReaderSettings(ctx, p.joined.ID); err != nil {
 		return err
 	}
-	return q.MoveImportItems(ctx, db.MoveImportItemsParams{Kept: p.kept.ID, KeptEntry: p.kept.MetaEntryID, Joined: p.joined.ID})
+	return q.MoveImportItems(ctx, db.MoveImportItemsParams{Kept: p.kept.ID, KeptEntry: p.kept.MetaEntryID.String, Joined: p.joined.ID})
 }
 
 // joinTasks points the waiting tasks at what stays, or cancels them where the
@@ -839,13 +842,13 @@ func (p *plan) finish(ctx context.Context, q *db.Queries) error {
 	if err := q.ExpectJoin(ctx, db.ExpectJoinParams{TaskID: p.pair.TaskID, ID: p.pair.ID, Kept: kept.ID, Joined: joined}); err != nil {
 		return err
 	}
-	if err := q.FollowJoin(ctx, db.FollowJoinParams{Kept: kept.ID, KeptEntry: kept.MetaEntryID, KeptTitle: kept.Title, Joined: joined}); err != nil {
+	if err := q.FollowJoin(ctx, db.FollowJoinParams{Kept: kept.ID, KeptEntry: kept.MetaEntryID.String, KeptTitle: kept.Title, Joined: joined}); err != nil {
 		return err
 	}
 	if err := q.DropDoubleApart(ctx, db.DropDoubleApartParams{Kept: kept.ID, Joined: joined}); err != nil {
 		return err
 	}
-	if err := q.FollowApart(ctx, db.FollowApartParams{Kept: kept.ID, KeptEntry: kept.MetaEntryID, KeptTitle: kept.Title, Joined: joined}); err != nil {
+	if err := q.FollowApart(ctx, db.FollowApartParams{Kept: kept.ID, KeptEntry: kept.MetaEntryID.String, KeptTitle: kept.Title, Joined: joined}); err != nil {
 		return err
 	}
 	if err := q.DropApartJoins(ctx, kept.ID); err != nil {

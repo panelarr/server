@@ -34,11 +34,11 @@ func (c *catalog) CheckEntry(ctx context.Context, w db.Work) (library.EntryMove,
 	if err := c.fail[w.ID]; err != nil {
 		return library.EntryMove{}, err
 	}
-	into := w.MetaEntryID
+	into := w.MetaEntryID.String
 	for next, ok := c.merged[into]; ok; next, ok = c.merged[into] {
 		into = next
 	}
-	if into == w.MetaEntryID {
+	if into == w.MetaEntryID.String {
 		return library.EntryMove{Entry: into}, nil
 	}
 	if one[bool](c.f, `SELECT EXISTS (SELECT 1 FROM works WHERE meta_entry_id = $1)`, into) {
@@ -356,6 +356,8 @@ func TestSteps(t *testing.T) {
 	f, c := finder(t)
 	ctx := context.Background()
 	f.exec(`INSERT INTO works (meta_entry_id, title, sort_title) SELECT 'n' || i, 'n', 'n' FROM generate_series(1, 298) i`)
+	// Works without an entry have nothing to ask about and don't count.
+	f.exec(`INSERT INTO works (title, sort_title) SELECT 'u', 'u' FROM generate_series(1, 200)`)
 	for range 100 {
 		if n, _, err := f.svc.Step(ctx, 0); err != nil || n != 3 {
 			t.Fatal(n, err) // 300 works over 144 steps

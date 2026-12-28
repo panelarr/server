@@ -41,7 +41,7 @@ func TestEveryReferenceIsHandled(t *testing.T) {
 		"history_hidden.work_id > works", "import_items.work_id > works", "join_known_chapters.chapter_id > chapters", "library_entries.work_id > works",
 		"progress.chapter_id > chapters", "progress.work_id > works",
 		"source_chapters.chapter_id > chapters", "source_chapters.source_series_id > source_series",
-		"source_series.work_id > works", "work_aliases.work_id > works", "work_source_matches.work_id > works",
+		"source_series.work_id > works", "work_aliases.work_id > works", "work_source_details.work_id > works", "work_source_matches.work_id > works",
 	}
 	slices.Sort(got)
 	slices.Sort(want)

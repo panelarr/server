@@ -209,15 +209,25 @@ func entryTitles(e *metav1.Entry, sourceLang string) []string {
 		cs = append(cs, cand{t.GetText(), rank})
 	}
 	slices.SortStableFunc(cs, func(a, b cand) int { return a.rank - b.rank })
+	texts := make([]string, len(cs))
+	for i, c := range cs {
+		texts[i] = c.text
+	}
+	return distinct(texts)
+}
+
+// distinct drops titles that are empty or, normalized, the same as one
+// before them.
+func distinct(titles []string) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, c := range cs {
-		k := textmatch.Normalize(c.text)
+	for _, t := range titles {
+		k := textmatch.Normalize(t)
 		if k == "" || seen[k] {
 			continue
 		}
 		seen[k] = true
-		out = append(out, c.text)
+		out = append(out, t)
 	}
 	return out
 }
@@ -246,6 +256,32 @@ func entryPeople(e *metav1.Entry) []string {
 		}
 	}
 	return out
+}
+
+// workNames are what a work is looked for by.
+type workNames struct {
+	main           string
+	titles, people []string
+}
+
+// namesOf are a work's titles, those in lang first, and its creators: from
+// its metadata entry as v sees it or, without one, as its source told them.
+func (s *Service) namesOf(ctx context.Context, w db.Work, lang string, v Viewer) (workNames, error) {
+	if Unmatched(w) {
+		d, err := s.SourceDetails(ctx, w.ID)
+		if err != nil {
+			return workNames{}, err
+		}
+		return workNames{
+			main: w.Title, titles: distinct(append([]string{w.Title}, d.AltTitles...)),
+			people: textmatch.RealNames(slices.Concat(d.Authors, d.Artists)),
+		}, nil
+	}
+	e, err := s.meta.GetEntry(ctx, w.MetaEntryID.String, "", v.meta())
+	if err != nil {
+		return workNames{}, err
+	}
+	return workNames{main: e.GetTitle(), titles: entryTitles(e, lang), people: textmatch.RealNames(entryPeople(e))}, nil
 }
 
 type candidate struct {
@@ -289,13 +325,12 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	if err != nil {
 		return nil, err
 	}
-	e, err := s.meta.GetEntry(ctx, w.MetaEntryID, "", adminViewer.meta())
+	names, err := s.namesOf(ctx, w, src.Lang, adminViewer)
 	if err != nil {
 		return nil, err // meta down: retry later
 	}
 	cfg := s.matchSettings(ctx)
-	titles := entryTitles(e, src.Lang)
-	people := textmatch.RealNames(entryPeople(e))
+	titles, people := names.titles, names.people
 	key := s.limits.For("source:" + src.ID)
 
 	var (
@@ -369,7 +404,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	// Full details of the best few: people (and alternative titles) and
 	// how many chapters there are.
 	for i, c := range cands {
-		c.evidence = Evidence{EntryTitle: e.GetTitle(), MatchedTitle: c.matched, Query: c.query, TitleScore: round(c.score)}
+		c.evidence = Evidence{EntryTitle: names.main, MatchedTitle: c.matched, Query: c.query, TitleScore: round(c.score)}
 		if i >= cfg.Details {
 			continue
 		}

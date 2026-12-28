@@ -37,7 +37,8 @@ type Querier interface {
 	AssignVariants(ctx context.Context, arg AssignVariantsParams) error
 	AttachedOnSource(ctx context.Context, arg AttachedOnSourceParams) (SourceSeries, error)
 	// A work that has the series (by key) attached on one of the sources,
-	// preferring the sources in the order given.
+	// preferring the sources in the order given, then a work in the user's
+	// library, then one the catalogue knows.
 	AttachedSeriesByKey(ctx context.Context, arg AttachedSeriesByKeyParams) (AttachedSeriesByKeyRow, error)
 	// Attached series of works someone follows: what scheduled update checks
 	// look at.
@@ -94,6 +95,8 @@ type Querier interface {
 	// has ended counts as found. Whoever adds, repoints or decides about a pair
 	// holds the locks of its works, as a join does: so there is never an open pair
 	// of two works that are kept apart.
+	// Those the pass asks the catalogue about: works without an entry have none
+	// that could be merged.
 	CountWorks(ctx context.Context) (int64, error)
 	CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (ApiKey, error)
 	CreateImport(ctx context.Context, arg CreateImportParams) (Import, error)
@@ -204,7 +207,8 @@ type Querier interface {
 	FollowApart(ctx context.Context, arg FollowApartParams) error
 	// Pairs that were waiting to be joined into the work that is gone now.
 	FollowJoin(ctx context.Context, arg FollowJoinParams) error
-	// Works someone follows, least recently refreshed first.
+	// Works someone follows, least recently refreshed first. Those without an
+	// entry have nothing to refresh from.
 	FollowedWorksBySync(ctx context.Context, lim int32) ([]Work, error)
 	// Records that two works became one; again, it only refreshes the pair.
 	FoundJoin(ctx context.Context, arg FoundJoinParams) (WorkJoin, error)
@@ -245,6 +249,7 @@ type Querier interface {
 	GetUserForUpdate(ctx context.Context, id uuid.UUID) (User, error)
 	GetWork(ctx context.Context, id uuid.UUID) (Work, error)
 	GetWorkByEntry(ctx context.Context, metaEntryID string) (Work, error)
+	GetWorkSourceDetails(ctx context.Context, workID uuid.UUID) (WorkSourceDetail, error)
 	GiveTaskJoins(ctx context.Context, taskID uuid.NullUUID) error
 	HideHistory(ctx context.Context, arg HideHistoryParams) error
 	// A user's reading, newest first, without what they took out of view;
@@ -299,7 +304,7 @@ type Querier interface {
 	// Series per result of apply (those apply went through or skipped).
 	ImportResultCounts(ctx context.Context, importID uuid.UUID) ([]ImportResultCountsRow, error)
 	// A short name for what apply would go by: it changes with every item's
-	// outcome, chosen entry and result.
+	// outcome, chosen entry (for a work without one: the work) and result.
 	ImportRevision(ctx context.Context, importID uuid.UUID) (string, error)
 	// Imported reading the backup has no time for (it gets the upload's): it
 	// may add a missing row, and mark an existing one read, but never moves
@@ -317,6 +322,9 @@ type Querier interface {
 	InsertSolver(ctx context.Context, arg InsertSolverParams) (NetworkSolver, error)
 	// Returns no row when a live task with the same dedupe key exists.
 	InsertTask(ctx context.Context, arg InsertTaskParams) (Task, error)
+	// A work without an entry, and so without a content rating.
+	InsertUnmatchedWork(ctx context.Context, arg InsertUnmatchedWorkParams) (Work, error)
+	InsertWorkSourceDetails(ctx context.Context, arg InsertWorkSourceDetailsParams) error
 	// What else must not run meanwhile: moving files while one of the works has
 	// some, and an import with one of the works or their entries.
 	JoinBusy(ctx context.Context, arg JoinBusyParams) (bool, error)
@@ -429,6 +437,9 @@ type Querier interface {
 	// them, placing imported reading), which would otherwise lock the same
 	// rows in different orders.
 	LockReading(ctx context.Context, arg LockReadingParams) error
+	// Whoever adds a series of a source as a work of its own holds this, so that
+	// two people adding it at once share one work.
+	LockSeriesAdd(ctx context.Context, arg LockSeriesAddParams) error
 	// Every transaction that writes a work's source_series (attach, demote,
 	// candidates) or its chapters takes this first, so that they queue on the
 	// work instead of deadlocking on each other's rows. Single-statement
@@ -636,6 +647,9 @@ type Querier interface {
 	// preferred variant.
 	WorkVariants(ctx context.Context, workID uuid.UUID) ([]WorkVariantsRow, error)
 	WorksAfter(ctx context.Context, arg WorksAfterParams) ([]Work, error)
+	// The works a series is attached to: those in the user's library first, then
+	// those the catalogue knows, then the oldest.
+	WorksOfSeries(ctx context.Context, arg WorksOfSeriesParams) ([]Work, error)
 	// Works with a series attached on any of these sources.
 	WorksOnSources(ctx context.Context, sourceIds []string) ([]uuid.UUID, error)
 	WorksWithAttachedSeries(ctx context.Context) ([]uuid.UUID, error)

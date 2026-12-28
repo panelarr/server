@@ -48,12 +48,15 @@ func (q *Queries) AddImportDroppedDates(ctx context.Context, arg AddImportDroppe
 }
 
 const attachedSeriesByKey = `-- name: AttachedSeriesByKey :one
-SELECT work_id, source_id FROM source_series
-WHERE source_id = ANY($1::text[]) AND key = $2 AND state = 'attached'
-ORDER BY array_position($1::text[], source_id) LIMIT 1
+SELECT s.work_id, s.source_id FROM source_series s
+JOIN works w ON w.id = s.work_id
+LEFT JOIN library_entries l ON l.work_id = s.work_id AND l.user_id = $1
+WHERE s.source_id = ANY($2::text[]) AND s.key = $3 AND s.state = 'attached'
+ORDER BY array_position($2::text[], s.source_id), (l.user_id IS NULL), (w.meta_entry_id IS NULL), w.created_at, w.id LIMIT 1
 `
 
 type AttachedSeriesByKeyParams struct {
+	UserID    uuid.UUID
 	SourceIds []string
 	Key       string
 }
@@ -64,9 +67,10 @@ type AttachedSeriesByKeyRow struct {
 }
 
 // A work that has the series (by key) attached on one of the sources,
-// preferring the sources in the order given.
+// preferring the sources in the order given, then a work in the user's
+// library, then one the catalogue knows.
 func (q *Queries) AttachedSeriesByKey(ctx context.Context, arg AttachedSeriesByKeyParams) (AttachedSeriesByKeyRow, error) {
-	row := q.db.QueryRow(ctx, attachedSeriesByKey, arg.SourceIds, arg.Key)
+	row := q.db.QueryRow(ctx, attachedSeriesByKey, arg.UserID, arg.SourceIds, arg.Key)
 	var i AttachedSeriesByKeyRow
 	err := row.Scan(&i.WorkID, &i.SourceID)
 	return i, err
@@ -1066,12 +1070,13 @@ func (q *Queries) ImportResultCounts(ctx context.Context, importID uuid.UUID) ([
 }
 
 const importRevision = `-- name: ImportRevision :one
-SELECT left(md5(coalesce(string_agg(idx::text || ' ' || outcome || ' ' || result || ' ' || entry_id, E'\n' ORDER BY idx), '')), 12)::text
+SELECT left(md5(coalesce(string_agg(idx::text || ' ' || outcome || ' ' || result || ' ' ||
+    CASE WHEN entry_id = '' THEN coalesce(work_id::text, '') ELSE entry_id END, E'\n' ORDER BY idx), '')), 12)::text
 FROM import_items WHERE import_id = $1
 `
 
 // A short name for what apply would go by: it changes with every item's
-// outcome, chosen entry and result.
+// outcome, chosen entry (for a work without one: the work) and result.
 func (q *Queries) ImportRevision(ctx context.Context, importID uuid.UUID) (string, error) {
 	row := q.db.QueryRow(ctx, importRevision, importID)
 	var column_1 string
@@ -1164,10 +1169,10 @@ type InsertImportItemsParams struct {
 }
 
 const libraryEntriesOf = `-- name: LibraryEntriesOf :many
-SELECT w.meta_entry_id FROM library_entries l JOIN works w ON w.id = l.work_id
+SELECT w.meta_entry_id::text AS meta_entry_id FROM library_entries l JOIN works w ON w.id = l.work_id
 WHERE l.user_id = $1 AND w.meta_entry_id = ANY($2::text[])
 UNION
-SELECT o.meta_entry_id FROM work_joins j
+SELECT o.meta_entry_id::text FROM work_joins j
 JOIN works o ON o.id IN (j.kept_work_id, j.joined_work_id)
 JOIN library_entries l ON l.work_id IN (j.kept_work_id, j.joined_work_id) AND l.work_id <> o.id
 WHERE j.state IN ('found', 'asked') AND l.user_id = $1 AND o.meta_entry_id = ANY($2::text[])

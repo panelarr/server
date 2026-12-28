@@ -1,6 +1,6 @@
 -- name: UpsertWork :one
 INSERT INTO works (meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url)
-VALUES (@meta_entry_id, @title, @sort_title, @type, @status, @content_rating, @year, @original_language, @cover_url)
+VALUES (@meta_entry_id::text, @title, @sort_title, @type, @status, @content_rating, @year, @original_language, @cover_url)
 ON CONFLICT (meta_entry_id) DO UPDATE SET
     title = EXCLUDED.title, sort_title = EXCLUDED.sort_title, type = EXCLUDED.type, status = EXCLUDED.status,
     content_rating = EXCLUDED.content_rating, year = EXCLUDED.year, original_language = EXCLUDED.original_language,
@@ -11,7 +11,34 @@ RETURNING *, (xmax = 0) AS inserted;
 SELECT * FROM works WHERE id = $1;
 
 -- name: GetWorkByEntry :one
-SELECT * FROM works WHERE meta_entry_id = $1;
+SELECT * FROM works WHERE meta_entry_id = @meta_entry_id::text;
+
+-- name: LockSeriesAdd :exec
+-- Whoever adds a series of a source as a work of its own holds this, so that
+-- two people adding it at once share one work.
+SELECT pg_advisory_xact_lock(hashtextextended('panelarr.series_add:' || @source_id::text || E'\n' || @key::text, 0));
+
+-- name: WorksOfSeries :many
+-- The works a series is attached to: those in the user's library first, then
+-- those the catalogue knows, then the oldest.
+SELECT works.* FROM source_series
+JOIN works ON works.id = source_series.work_id
+LEFT JOIN library_entries ON library_entries.work_id = works.id AND library_entries.user_id = @user_id
+WHERE source_series.source_id = @source_id AND source_series.key = @key AND source_series.state = 'attached'
+ORDER BY (library_entries.user_id IS NULL), (works.meta_entry_id IS NULL), works.created_at, works.id;
+
+-- name: InsertUnmatchedWork :one
+-- A work without an entry, and so without a content rating.
+INSERT INTO works (title, sort_title, status, cover_url)
+VALUES (@title, @sort_title, @status, @cover_url)
+RETURNING *;
+
+-- name: InsertWorkSourceDetails :exec
+INSERT INTO work_source_details (work_id, source_id, key, title, alt_titles, authors, artists, genres, description, status, cover_ref)
+VALUES (@work_id, @source_id, @key, @title, @alt_titles, @authors, @artists, @genres, @description, @status, @cover_ref);
+
+-- name: GetWorkSourceDetails :one
+SELECT * FROM work_source_details WHERE work_id = $1;
 
 -- name: AddLibraryEntry :one
 -- added_at defaults to now (an import passes the date from its backup).
@@ -93,22 +120,23 @@ SELECT work_id, source_id FROM source_series
 WHERE state = 'attached' AND work_id = ANY(@work_ids::uuid[]);
 
 -- name: UpdateWorkDisplay :one
-UPDATE works SET meta_entry_id = @meta_entry_id, title = @title, sort_title = @sort_title, type = @type,
+UPDATE works SET meta_entry_id = @meta_entry_id::text, title = @title, sort_title = @sort_title, type = @type,
     status = @status, content_rating = @content_rating, year = @year, original_language = @original_language,
     cover_url = @cover_url, meta_synced_at = now(), updated_at = now()
 WHERE id = @id
 RETURNING *;
 
 -- name: FollowedWorksBySync :many
--- Works someone follows, least recently refreshed first.
+-- Works someone follows, least recently refreshed first. Those without an
+-- entry have nothing to refresh from.
 SELECT * FROM works
-WHERE EXISTS (SELECT 1 FROM library_entries WHERE library_entries.work_id = works.id)
+WHERE meta_entry_id IS NOT NULL AND EXISTS (SELECT 1 FROM library_entries WHERE library_entries.work_id = works.id)
 ORDER BY meta_synced_at
 LIMIT @lim;
 
 -- name: LibraryWorksByEntries :many
 -- Which of these catalogue entries are in a user's library, as which work.
-SELECT works.id, works.meta_entry_id FROM works
+SELECT works.id, works.meta_entry_id::text AS meta_entry_id FROM works
 JOIN library_entries ON library_entries.work_id = works.id
 WHERE library_entries.user_id = @user_id AND works.meta_entry_id = ANY(@entry_ids::text[]);
 

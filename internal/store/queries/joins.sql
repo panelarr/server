@@ -488,13 +488,15 @@ UPDATE work_joins SET settled_at = now() WHERE id = $1;
 -- of two works that are kept apart.
 
 -- name: CountWorks :one
-SELECT count(*) FROM works;
+-- Those the pass asks the catalogue about: works without an entry have none
+-- that could be merged.
+SELECT count(*) FROM works WHERE meta_entry_id IS NOT NULL;
 
 -- name: WorksAfter :many
-SELECT * FROM works WHERE id > @after ORDER BY id LIMIT @lim;
+SELECT * FROM works WHERE id > @after AND meta_entry_id IS NOT NULL ORDER BY id LIMIT @lim;
 
 -- name: WorkOfEntry :one
-SELECT * FROM works WHERE meta_entry_id = $1;
+SELECT * FROM works WHERE meta_entry_id = @meta_entry_id::text;
 
 -- name: KeptApart :one
 SELECT EXISTS (SELECT 1 FROM work_joins WHERE state = 'apart'

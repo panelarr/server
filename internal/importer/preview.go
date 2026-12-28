@@ -265,7 +265,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 	}
 	var workID uuid.UUID
 	if len(si.ids) > 0 {
-		row, err := m.s.st.AttachedSeriesByKey(ctx, db.AttachedSeriesByKeyParams{SourceIds: si.ids, Key: it.SeriesKey})
+		row, err := m.s.st.AttachedSeriesByKey(ctx, db.AttachedSeriesByKeyParams{UserID: m.v.UserID, SourceIds: si.ids, Key: it.SeriesKey})
 		switch {
 		case err == nil:
 			workID = row.WorkID
@@ -420,7 +420,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			return matchResult{}, err
 		}
 		res.workID = uuid.NullUUID{UUID: w.ID, Valid: true}
-		res.entryID = w.MetaEntryID
+		res.entryID = w.MetaEntryID.String
 		inLibrary = w.InLibrary
 	}
 	switch {

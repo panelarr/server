@@ -323,7 +323,7 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		case err != nil:
 			return prepared{}, err
 		}
-		inLibrary, p.entryID, p.workID.UUID = w.InLibrary, w.MetaEntryID, w.ID
+		inLibrary, p.entryID, p.workID.UUID = w.InLibrary, w.MetaEntryID.String, w.ID
 	}
 	if p.entryID == "" {
 		p.outcome, p.message = OutcomeNotFound, ""
@@ -1041,7 +1041,7 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 		if err != nil {
 			return db.ImportItem{}, err
 		}
-		choice.EntryID, choice.WorkID, inLibrary = lw.MetaEntryID, uuid.NullUUID{UUID: lw.ID, Valid: true}, lw.InLibrary
+		choice.EntryID, choice.WorkID, inLibrary = lw.MetaEntryID.String, uuid.NullUUID{UUID: lw.ID, Valid: true}, lw.InLibrary
 	case !errors.Is(err, pgx.ErrNoRows):
 		return db.ImportItem{}, err
 	}

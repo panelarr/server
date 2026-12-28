@@ -15,6 +15,7 @@ refreshed first takes the entry and stays. Three works are joined one after the 
 | `library_entries` | work | One entry per user, see below |
 | `source_series` | work | Moved; the same series on both becomes one |
 | `work_source_matches` | work | The staying work's, else the other's; "matched" where a series is attached |
+| `work_source_details` | work | Goes with the joined work. Only a work without a metadata entry has one, and no such work is in a pair: pairs come from merged entries |
 | `chapters` | work | The same number becomes one chapter, the rest move and keep their ID |
 | `progress`, `bookmarks` | work, chapter | Combined per user and chapter, see below |
 | `history_hidden` | work | Kept; the later moment when both have one |

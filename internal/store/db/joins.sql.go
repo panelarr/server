@@ -380,7 +380,7 @@ func (q *Queries) CountJoins(ctx context.Context) (CountJoinsRow, error) {
 
 const countWorks = `-- name: CountWorks :one
 
-SELECT count(*) FROM works
+SELECT count(*) FROM works WHERE meta_entry_id IS NOT NULL
 `
 
 // Finding pairs and asking for joins. A pair is "current" while both works
@@ -388,6 +388,8 @@ SELECT count(*) FROM works
 // has ended counts as found. Whoever adds, repoints or decides about a pair
 // holds the locks of its works, as a join does: so there is never an open pair
 // of two works that are kept apart.
+// Those the pass asks the catalogue about: works without an entry have none
+// that could be merged.
 func (q *Queries) CountWorks(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countWorks)
 	var count int64
@@ -2413,7 +2415,7 @@ func (q *Queries) UsersByID(ctx context.Context, ids []uuid.UUID) ([]User, error
 }
 
 const workOfEntry = `-- name: WorkOfEntry :one
-SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works WHERE meta_entry_id = $1
+SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works WHERE meta_entry_id = $1::text
 `
 
 func (q *Queries) WorkOfEntry(ctx context.Context, metaEntryID string) (Work, error) {
@@ -2438,7 +2440,7 @@ func (q *Queries) WorkOfEntry(ctx context.Context, metaEntryID string) (Work, er
 }
 
 const worksAfter = `-- name: WorksAfter :many
-SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works WHERE id > $1 ORDER BY id LIMIT $2
+SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works WHERE id > $1 AND meta_entry_id IS NOT NULL ORDER BY id LIMIT $2
 `
 
 type WorksAfterParams struct {

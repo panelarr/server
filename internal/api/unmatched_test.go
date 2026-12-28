@@ -155,7 +155,7 @@ func TestAddAgainAfterDetach(t *testing.T) {
 	detach := func(work uuid.UUID) {
 		t.Helper()
 		var series uuid.UUID
-		if err := f.h.st.Pool.QueryRow(ctx, "SELECT id FROM source_series WHERE work_id = $1 AND source_id = 'fake:1001'", work).Scan(&series); err != nil {
+		if err := f.h.st.Pool.QueryRow(ctx, "SELECT id FROM source_series WHERE work_id = $1 AND source_id = 'fake:1001' AND key = '/series/3'", work).Scan(&series); err != nil {
 			t.Fatal(err)
 		}
 		call[apigen.SourceSeries](f.admin, http.MethodPost, fmt.Sprintf("/api/v1/works/%s/series/%s/detach", work, series), nil, 200)
@@ -174,7 +174,7 @@ func TestAddAgainAfterDetach(t *testing.T) {
 	}
 	waitChapters(t, f.user, work.String(), threeChapters)
 	var state string
-	if err := f.h.st.Pool.QueryRow(ctx, "SELECT state FROM source_series WHERE work_id = $1 AND source_id = 'fake:1001'", other).Scan(&state); err != nil || state != "rejected" {
+	if err := f.h.st.Pool.QueryRow(ctx, "SELECT state FROM source_series WHERE work_id = $1 AND source_id = 'fake:1001' AND key = '/series/3'", other).Scan(&state); err != nil || state != "rejected" {
 		t.Errorf("on the other work %q (%v)", state, err)
 	}
 }

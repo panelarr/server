@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -168,6 +169,141 @@ func TestSourceComesBack(t *testing.T) {
 	}
 	if en := sourceOf(t, got, "fake:1001"); en.Attached == nil || en.Attached.Key != orbit.Key {
 		t.Errorf("attached %+v", en)
+	}
+}
+
+// TestSourceComesBackToAnotherSource: the work got a series on another source
+// while its own was gone. It is still the same work, unless a person detached
+// the series there.
+func TestSourceComesBackToAnotherSource(t *testing.T) {
+	t.Parallel()
+	for name, detached := range map[string]bool{"source removed": false, "detached by hand": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			ctx := context.Background()
+			w := addOrbit(t, f)
+			if detached {
+				if _, err := f.lib.Detach(ctx, f.user, w.ID, attachedOn(t, f, w.ID, orbit.SourceID).ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := f.st.Pool.Exec(ctx, `DELETE FROM source_series`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.lib.AttachRef(ctx, f.user, w.ID, library.SourceRef{SourceID: "fake:2001", Key: "/series/3"}, library.OriginManual); err != nil {
+				t.Fatal(err)
+			}
+			res, err := f.lib.AddFromSource(ctx, f.user, orbit, true)
+			if err != nil || res.Added == nil || (res.Added.Work.ID == w.ID) == detached {
+				t.Fatalf("again: %v %+v", err, res)
+			}
+			attachedOn(t, f, res.Added.Work.ID, orbit.SourceID)
+		})
+	}
+}
+
+// TestSourceComesBackDuringAnAttach: another series of the same source is
+// attached while the add waits for the work. That one stays, and the series
+// becomes a work of its own.
+func TestSourceComesBackDuringAnAttach(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	w := addOrbit(t, f)
+	tx, err := f.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := f.st.Pool.Exec(ctx, `DELETE FROM source_series`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM works WHERE id = $1 FOR UPDATE`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	var res library.FromSource
+	go func() {
+		var err error
+		res, err = f.lib.AddFromSource(ctx, f.user, orbit, true)
+		done <- err
+	}()
+	waitForLock(t, f, 1)
+	if _, err := tx.Exec(ctx, `INSERT INTO source_series (work_id, source_id, key, title, state, origin) VALUES ($1, 'fake:1001', '/series/4', 'x', 'attached', 'manual')`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || res.Added == nil || res.Added.Work.ID == w.ID {
+		t.Fatalf("add: %v %+v", err, res)
+	}
+	if se := attachedOn(t, f, w.ID, "fake:1001"); se.Key != "/series/4" {
+		t.Errorf("the work's series is %s", se.Key)
+	}
+}
+
+// waitForLock waits until n statements wait for a lock.
+func waitForLock(t *testing.T, f *fixture, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := f.st.Pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d statements wait for a lock, want %d", waiting, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func attachedOn(t *testing.T, f *fixture, work uuid.UUID, source string) db.SourceSeries {
+	t.Helper()
+	se, err := f.st.AttachedOnSource(context.Background(), db.AttachedOnSourceParams{WorkID: work, SourceID: source})
+	if err != nil {
+		t.Fatalf("attached on %s: %v", source, err)
+	}
+	return se
+}
+
+// recordedHooks notes what the chapters service is told.
+type recordedHooks struct {
+	mu                sync.Mutex
+	attached, changed []uuid.UUID
+}
+
+func (h *recordedHooks) SeriesAttached(_ context.Context, se db.SourceSeries, _ bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.attached = append(h.attached, se.ID)
+}
+
+func (h *recordedHooks) WorkChanged(_ context.Context, work uuid.UUID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.changed = append(h.changed, work)
+}
+
+// TestAddAgainRebuildsChapters: a series that comes back has its chapters
+// built from what is stored, also when its source doesn't answer the check.
+func TestAddAgainRebuildsChapters(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	w := addOrbit(t, f)
+	if _, err := f.lib.Detach(ctx, f.user, w.ID, attachedOn(t, f, w.ID, orbit.SourceID).ID); err != nil {
+		t.Fatal(err)
+	}
+	h := &recordedHooks{}
+	f.lib.SetChapterHooks(h)
+	addOrbit(t, f)
+	if len(h.attached) != 1 || !slices.Equal(h.changed, []uuid.UUID{w.ID}) {
+		t.Errorf("told about series %v and works %v", h.attached, h.changed)
 	}
 }
 

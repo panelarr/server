@@ -125,10 +125,12 @@ UPDATE work_joins j SET state = 'asked', task_id = NULL, ask_force = false,
 WHERE (j.state = 'found' OR j.state = 'asked' AND (j.automatic AND NOT $2
            OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = j.task_id AND t.state IN ('queued', 'running'))))
   AND j.reasons = '{}'
-  AND (NOT $2::boolean OR j.problem <> 'failed')
+  AND (NOT $2::boolean OR j.problem <> 'failed' AND j.joined_entry_id <> ''
+    AND NOT EXISTS (SELECT 1 FROM work_entry_matches m
+        WHERE m.work_id IN (j.kept_work_id, j.joined_work_id) AND m.automatic))
   AND ($1::timestamptz IS NULL OR j.changed_at <= $1::timestamptz AND j.revision <> '')
   AND EXISTS (SELECT 1 FROM works k WHERE k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id)
-  AND EXISTS (SELECT 1 FROM works o WHERE o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id)
+  AND EXISTS (SELECT 1 FROM works o WHERE o.id = j.joined_work_id AND coalesce(o.meta_entry_id, '') = j.joined_entry_id)
 `
 
 type AskSafeJoinsParams struct {
@@ -140,8 +142,10 @@ type AskSafeJoinsParams struct {
 // Every current pair nothing speaks against and no admin has asked for yet:
 // an admin takes over what the setting queued. Asked for from a list, a pair
 // counts as it was then (found_before, and its revision). The setting leaves
-// out those that failed before. GiveTaskJoins then names their task, in the
-// same transaction.
+// out those that failed before, works without an entry (that these are one is a
+// person's word only) and works that the server matched by itself (nobody
+// said what they are). GiveTaskJoins then names their task, in the same
+// transaction.
 func (q *Queries) AskSafeJoins(ctx context.Context, arg AskSafeJoinsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, askSafeJoins, arg.FoundBefore, arg.Automatic, arg.DecidedBy)
 	if err != nil {
@@ -353,7 +357,7 @@ SELECT count(*) FILTER (WHERE (j.state = 'found' OR j.state = 'asked' AND t.id I
 FROM work_joins j
 LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
 LEFT JOIN works k ON k.id = j.kept_work_id AND (k.meta_entry_id = j.kept_entry_id OR j.state = 'apart')
-LEFT JOIN works o ON o.id = j.joined_work_id AND (o.meta_entry_id = j.joined_entry_id OR j.state = 'apart')
+LEFT JOIN works o ON o.id = j.joined_work_id AND (coalesce(o.meta_entry_id, '') = j.joined_entry_id OR j.state = 'apart')
 WHERE j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL)
 `
 
@@ -384,7 +388,8 @@ SELECT count(*) FROM works WHERE meta_entry_id IS NOT NULL
 `
 
 // Finding pairs and asking for joins. A pair is "current" while both works
-// are there with the entries it was found with. An "asked" pair whose task
+// are there with the entries it was found with; a work without an entry, which
+// a person matched to the other one's, has ” there. An "asked" pair whose task
 // has ended counts as found. Whoever adds, repoints or decides about a pair
 // holds the locks of its works, as a join does: so there is never an open pair
 // of two works that are kept apart.
@@ -609,10 +614,11 @@ func (q *Queries) DropOtherJoins(ctx context.Context, arg DropOtherJoinsParams) 
 }
 
 const dropResolvedJoin = `-- name: DropResolvedJoin :exec
-DELETE FROM work_joins WHERE joined_work_id = $1 AND state NOT IN ('joined', 'apart')
+DELETE FROM work_joins WHERE joined_work_id = $1 AND joined_entry_id <> '' AND state NOT IN ('joined', 'apart')
 `
 
-// The work's entry isn't another work's any more.
+// The work's entry isn't another work's any more. A pair that a person made
+// of a work without an entry has none to go by.
 func (q *Queries) DropResolvedJoin(ctx context.Context, joinedWorkID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, dropResolvedJoin, joinedWorkID)
 	return err
@@ -1049,7 +1055,7 @@ func (q *Queries) JoinReaders(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID
 }
 
 const joinSides = `-- name: JoinSides :many
-SELECT w.id,
+SELECT w.id, (w.meta_entry_id IS NULL)::boolean AS unmatched,
        (SELECT count(*) FROM library_entries e WHERE e.work_id = w.id) AS followers,
        (SELECT count(*) FROM chapters c WHERE c.work_id = w.id) AS chapters,
        (SELECT count(*) FROM chapters c JOIN chapter_files f ON f.chapter_id = c.id WHERE c.work_id = w.id) AS files,
@@ -1059,6 +1065,7 @@ FROM works w WHERE w.id = ANY($1::uuid[])
 
 type JoinSidesRow struct {
 	ID        uuid.UUID
+	Unmatched bool
 	Followers int64
 	Chapters  int64
 	Files     int64
@@ -1077,6 +1084,7 @@ func (q *Queries) JoinSides(ctx context.Context, ids []uuid.UUID) ([]JoinSidesRo
 		var i JoinSidesRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Unmatched,
 			&i.Followers,
 			&i.Chapters,
 			&i.Files,
@@ -1134,7 +1142,7 @@ SELECT j.id, j.kept_work_id, j.joined_work_id, j.kept_entry_id, j.joined_entry_i
 FROM work_joins j
 LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
 LEFT JOIN works k ON k.id = j.kept_work_id AND (k.meta_entry_id = j.kept_entry_id OR j.state = 'apart')
-LEFT JOIN works o ON o.id = j.joined_work_id AND (o.meta_entry_id = j.joined_entry_id OR j.state = 'apart')
+LEFT JOIN works o ON o.id = j.joined_work_id AND (coalesce(o.meta_entry_id, '') = j.joined_entry_id OR j.state = 'apart')
 WHERE (j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL))
   AND CASE $1::text
         WHEN 'joined' THEN j.state = 'joined'
@@ -1705,6 +1713,8 @@ SELECT $1::uuid, x.table_name, x.side, x.data FROM (
     UNION ALL
     SELECT 'work_source_matches', CASE WHEN m.work_id = $2 THEN 'kept' ELSE 'joined' END, to_jsonb(m)
     FROM work_source_matches m WHERE m.work_id = ANY(ARRAY[$2::uuid, $3::uuid])
+    UNION ALL
+    SELECT 'work_source_details', 'joined', to_jsonb(d) FROM work_source_details d WHERE d.work_id = $3
     UNION ALL
     SELECT 'chapters', CASE WHEN c.work_id = $2 THEN 'kept' ELSE 'joined' END, to_jsonb(c)
     FROM chapters c WHERE c.id = ANY($4::uuid[])
@@ -2308,7 +2318,7 @@ func (q *Queries) TaskJoins(ctx context.Context, taskID uuid.NullUUID) ([]WorkJo
 
 const unsetJoinApart = `-- name: UnsetJoinApart :execrows
 UPDATE work_joins a SET state = 'found', revision = '', changed_at = now(), decided_by = $1
-WHERE a.id = $2 AND a.state = 'apart' AND NOT EXISTS (
+WHERE a.id = $2 AND a.state = 'apart' AND a.kept_entry_id <> '' AND NOT EXISTS (
     SELECT 1 FROM work_joins o WHERE o.joined_work_id = a.joined_work_id AND o.state <> 'apart')
 `
 
@@ -2318,6 +2328,7 @@ type UnsetJoinApartParams struct {
 }
 
 // Open again, unless the joined work was found to be one with another since.
+// One whose first work has no entry any more isn't a pair.
 func (q *Queries) UnsetJoinApart(ctx context.Context, arg UnsetJoinApartParams) (int64, error) {
 	result, err := q.db.Exec(ctx, unsetJoinApart, arg.DecidedBy, arg.ID)
 	if err != nil {

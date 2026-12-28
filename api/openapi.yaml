@@ -3559,6 +3559,31 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
 
+  /system/entry-matches:
+    get:
+      operationId: listEntryMatches
+      tags: [joins]
+      summary: Matches to a catalogue entry that wait for an admin
+      description: |
+        Works without an entry that somebody wants to match, where only an
+        admin may decide, oldest first. `GET /works/{work_id}/entry/preview`
+        says why; `PUT /works/{work_id}/entry` with `force` matches it and
+        `DELETE` declines it. Two works to be joined are listed under
+        `/system/joins` instead.
+      x-panelarr-access: admin
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: The matches.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntryMatchList"
+        default:
+          $ref: "#/components/responses/Problem"
+
   /system/joins/settings:
     get:
       operationId: getWorkJoinSettings
@@ -3581,7 +3606,9 @@ paths:
       description: |
         Off unless an admin turns it on. While on, pairs nothing speaks
         against are joined one at a time, behind what people ask for,
-        including those listed already. **A join can't be undone** with a
+        including those listed already. Pairs with a work without a
+        catalogue entry, or with one the server matched by itself, are left
+        for an admin. **A join can't be undone** with a
         button: back up the database before turning this on the first
         time. Turning it off stops what hasn't started.
       x-panelarr-access: admin
@@ -3669,7 +3696,9 @@ paths:
         A join that waits is dropped, and the two works aren't joined until
         an admin takes this back, whatever entries are merged later. When
         one of them is joined with a third work, the work that stays is kept
-        apart from the other. `404` when the pair isn't listed any more:
+        apart from the other. When one of them has no catalogue entry, the
+        other one's entry also counts as rejected for it, so the server
+        doesn't take it by itself. `404` when the pair isn't listed any more:
         read the list again. `409`, code `already_joined`, when it is done.
       x-panelarr-access: admin
       parameters:
@@ -3683,7 +3712,7 @@ paths:
       operationId: allowWorksJoin
       tags: [joins]
       summary: Take "keep apart" back
-      description: The pair is listed as open again, or its works with another one when they were found to be one with that since. With joining automatically on, a safe pair is then joined like any other.
+      description: An entry rejected for a work by keeping it apart stays rejected. The pair is listed as open again, or its works with another one when they were found to be one with that since. A pair whose first work has no catalogue entry any more is forgotten. With joining automatically on, a safe pair is then joined like any other.
       x-panelarr-access: admin
       parameters:
         - $ref: "#/components/parameters/JoinId"
@@ -3714,11 +3743,11 @@ paths:
         | `task.queued`, `task.started`, `task.progress`, `task.updated` | admins, the task's requester | `TaskEvent` |
         | `job.started`, `job.progress`, `job.done`, `job.failed` | admins | `JobEvent` |
         | `plugin.health` | admins | `PluginEvent` (after each check of a plugin; refetch it for its sources) |
-        | `work.updated` | admins, the work's followers | `WorkEvent` |
+        | `work.updated` | admins, the work's followers, and who changed its match to the catalogue | `WorkEvent` |
         | `chapters.new` | admins, the work's followers | `WorkEvent` (`new`) |
         | `chapter.downloaded` | admins, the work's followers | `WorkEvent` (`chapter_id`) |
         | `library.changed` | the user | `WorkEvent` |
-        | `work.joined` | admins, the followers of either work | `WorkJoinedEvent` (`work_id` is now `into`) |
+        | `work.joined` | admins, the followers of either work, and who asked for it | `WorkJoinedEvent` (`work_id` is now `into`) |
         | `progress.synced` | the user (all devices) | `WorkEvent` (`chapter_id`, `page`, `completed` when one chapter changed) |
         | `bookmarks.changed` | the user (all devices) | `WorkEvent` |
         | `library_views.changed` | the user (all devices) | `LibraryViewsEvent` |
@@ -3914,6 +3943,160 @@ paths:
               schema:
                 type: string
                 format: binary
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /works/{work_id}/entry:
+    get:
+      operationId: getWorkEntry
+      tags: [library]
+      summary: How a work stands with the catalogue
+      description: |
+        For a work without a catalogue entry: the entries that may be it,
+        those that were rejected, and a match that waits. For a work that
+        got its entry later: how, and whether that can be taken back.
+        Entries above your content rating limit are left out. Needs
+        `may_manage_matches`.
+      x-panelarr-access: user
+      parameters:
+        - $ref: "#/components/parameters/WorkId"
+      responses:
+        "200":
+          description: The state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkEntryState"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: setWorkEntry
+      tags: [library]
+      summary: Match a work without an entry to one
+      description: |
+        Does what `GET /works/{work_id}/entry/preview` said, whose
+        `revision` it needs. When no work has the entry, the work takes it
+        and keeps its ID, chapters, files and everyone's reading. When
+        another work has it, a task joins this one into that; **a join
+        can't be undone**. What only an admin may decide is left waiting
+        for one (`state` `waiting`).
+        `409` with code `match_changed` when something changed since the
+        preview (ask for it again), `has_entry` when the work has another
+        entry by now, `kept_apart` when an admin keeps the two works apart,
+        and, for admins only, `match_held` when there are reasons against
+        it and `force` isn't set. Needs `may_manage_matches`; `force` is
+        for admins (`403`, `admin_required`).
+      x-panelarr-access: user
+      parameters:
+        - $ref: "#/components/parameters/WorkId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetWorkEntryRequest"
+      responses:
+        "200":
+          description: What became of it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkEntryResult"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: takeBackWorkEntry
+      tags: [library]
+      summary: Take a match back
+      description: |
+        A work that was matched later, by a person or by the server, is
+        again as its source described it. A series that a person attached
+        since stays, and so does all reading; what matching attached
+        because of the entry becomes a candidate. A match that still waits
+        is withdrawn. Either way the entry counts as rejected. `409` with
+        code `match_kept` when somebody else added the series to their
+        library since, or another work was joined into it; `404` with code
+        `no_match` when there is nothing to take back. Needs
+        `may_manage_matches`.
+        An admin may set `force` when the only reason against it is that
+        others added the series since (`403`, `admin_required`, for others).
+        Those keep the series in their library, as its source described it:
+        its title, cover and rating change for them too, and a series that
+        matching attached because of the entry becomes a candidate, so
+        somebody who can use only that source no longer sees the work.
+        A join is never taken back.
+      x-panelarr-access: user
+      parameters:
+        - $ref: "#/components/parameters/WorkId"
+        - name: force
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "204":
+          description: Taken back.
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /works/{work_id}/entry/preview:
+    get:
+      operationId: previewWorkEntry
+      tags: [library]
+      summary: What matching a work to an entry would do
+      description: |
+        Changes nothing. `409` with code `has_entry` when the work has an
+        entry. Needs `may_manage_matches`.
+      x-panelarr-access: user
+      parameters:
+        - $ref: "#/components/parameters/WorkId"
+        - name: entry_id
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+      responses:
+        "200":
+          description: The preview.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkEntryPreview"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /works/{work_id}/entry/rejected/{entry_id}:
+    put:
+      operationId: rejectWorkEntry
+      tags: [library]
+      summary: Say that an entry isn't the work
+      description: |
+        It isn't suggested or matched by itself again; a person can still
+        match it. Withdraws a match to it that waits. `409` with code
+        `has_entry` when the work has an entry. Needs
+        `may_manage_matches`.
+      x-panelarr-access: user
+      parameters:
+        - $ref: "#/components/parameters/WorkId"
+        - $ref: "#/components/parameters/EntryId"
+      responses:
+        "204":
+          description: Rejected.
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: allowWorkEntry
+      tags: [library]
+      summary: Take rejecting an entry back
+      description: It can be suggested again. Needs `may_manage_matches`.
+      x-panelarr-access: user
+      parameters:
+        - $ref: "#/components/parameters/WorkId"
+        - $ref: "#/components/parameters/EntryId"
+      responses:
+        "204":
+          description: No longer rejected.
         default:
           $ref: "#/components/responses/Problem"
 
@@ -7413,6 +7596,8 @@ components:
           description: The work has no catalogue entry; `details` says what its source knows.
         details:
           $ref: "#/components/schemas/WorkDetails"
+        entry_match:
+          $ref: "#/components/schemas/WorkEntryMatch"
         title:
           type: string
         type:
@@ -7436,6 +7621,144 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/WorkSourceState"
+    WorkEntryMatch:
+      type: object
+      description: The work was added without a catalogue entry and matched to its entry later.
+      required: [automatic, matched_at, can_take_back]
+      properties:
+        automatic:
+          type: boolean
+          description: The server matched it by itself, not a person.
+        matched_at:
+          type: string
+          format: date-time
+        can_take_back:
+          type: boolean
+          description: You may take it back now (`DELETE /works/{work_id}/entry`).
+        kept_because:
+          type: string
+          description: |
+            For users with `may_manage_matches`, why it can't be taken
+            back: `added_since` (somebody else added the series since; an admin
+            can still take it back with `force`) or `joined_since` (another
+            work was joined into it since).
+    WorkEntryState:
+      type: object
+      required: [entry_id, suggestions, rejected]
+      properties:
+        entry_id:
+          type: string
+          description: The work's entry; empty when it has none.
+        match:
+          $ref: "#/components/schemas/WorkEntryMatch"
+        waiting:
+          $ref: "#/components/schemas/WorkEntryWaiting"
+        suggestions:
+          type: array
+          description: Entries that may be the work, best first.
+          items:
+            $ref: "#/components/schemas/EntryCandidate"
+        rejected:
+          type: array
+          description: Entries somebody said the work isn't.
+          items:
+            $ref: "#/components/schemas/CatalogEntrySummary"
+    WorkEntryWaiting:
+      type: object
+      description: A match that was asked for and isn't done.
+      required: [state, asked_at]
+      properties:
+        state:
+          type: string
+          description: "`waiting`: an admin has to decide. `joining`: the work is about to be joined into the entry's."
+        entry:
+          $ref: "#/components/schemas/CatalogEntrySummary"
+        into:
+          type: string
+          format: uuid
+          description: The work it is to be joined into, when you may see that.
+        asked_at:
+          type: string
+          format: date-time
+    WorkEntryPreview:
+      type: object
+      required: [entry, outcome, revision]
+      properties:
+        entry:
+          $ref: "#/components/schemas/CatalogEntrySummary"
+        outcome:
+          type: string
+          description: |
+            `match`: the work takes the entry and keeps everything.
+            `join`: the work is joined into the one that has the entry,
+            which can't be undone. `held`: an admin has to decide.
+            `apart`: an admin keeps the two works apart.
+        into:
+          type: string
+          format: uuid
+          description: The work that has the entry, when you may see it.
+        into_title:
+          type: string
+        reasons:
+          type: array
+          description: |
+            For admins only, why it is held: `hides_work` (somebody who
+            follows the work could no longer see it) or the reasons of a
+            pair of works (see `WorkJoin`).
+          items:
+            type: string
+        revision:
+          type: string
+          description: Send back to do it.
+    SetWorkEntryRequest:
+      type: object
+      required: [entry_id, revision]
+      properties:
+        entry_id:
+          type: string
+          minLength: 1
+          maxLength: 100
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The preview's `revision`.
+        force:
+          type: boolean
+          description: Admins only. Do it although there are reasons against it.
+      additionalProperties: false
+    WorkEntryResult:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          description: "`matched`, `joining` (a `work.joined` event follows) or `waiting` (an admin has to decide)."
+        into:
+          type: string
+          format: uuid
+          description: While joining, the work it is joined into.
+    EntryMatchList:
+      type: object
+      required: [matches, next_page_token]
+      properties:
+        matches:
+          type: array
+          items:
+            $ref: "#/components/schemas/EntryMatchRequest"
+        next_page_token:
+          type: string
+    EntryMatchRequest:
+      type: object
+      required: [work, entry, asked_at]
+      properties:
+        work:
+          $ref: "#/components/schemas/WorkSummary"
+        entry:
+          $ref: "#/components/schemas/CatalogEntrySummary"
+        asked_at:
+          type: string
+          format: date-time
     MatchWorkRequest:
       type: object
       properties:
@@ -9138,6 +9461,9 @@ components:
           type: integer
           format: int64
           description: Attached source series.
+        unmatched:
+          type: boolean
+          description: The work has no catalogue entry; a person matched it to the other one's.
     WorkJoin:
       type: object
       required: [id, state, reasons, kept, joined, found_at, automatic, forced]

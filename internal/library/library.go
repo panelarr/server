@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
 
+	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/meta"
@@ -141,6 +143,13 @@ func (v Viewer) plugins() plugins.Viewer {
 	return plugins.Viewer{Grants: v.Grants, Admin: v.Admin, HideUnknown: v.HideUnknown, Attached: v.attached}
 }
 
+// ViewerOf is a user as the library sees them, for looking at what is in
+// their library: without the instance's highest rating, which doesn't narrow
+// that.
+func ViewerOf(u db.User, hideUnknown bool) Viewer {
+	return Viewer{UserID: u.ID, Grants: users.Effective(u), Admin: u.Role == auth.RoleAdmin, HideUnknown: hideUnknown}
+}
+
 // adminViewer sees everything; background work (matching) uses it.
 var adminViewer = Viewer{Admin: true, System: true, Grants: users.AdminGrants()}
 
@@ -158,6 +167,7 @@ type Service struct {
 	// onMerged is told about works that are one with another work.
 	onMerged func(ctx context.Context, w db.Work, entry string) error
 	searches searches
+	joiner   Joiner
 }
 
 // ChapterHooks lets the chapters service follow a work's series.
@@ -280,6 +290,21 @@ func (s *Service) Add(ctx context.Context, v Viewer, entryID string, attach *Sou
 
 // AddWith is Add with options.
 func (s *Service) AddWith(ctx context.Context, v Viewer, entryID string, attach *SourceRef, opts AddOptions) (Added, error) {
+	return again(func() (Added, error) { return s.addEntry(ctx, v, entryID, attach, opts) })
+}
+
+// again runs an add that met its work changing over: it lost its entry again
+// (TakeBack) or was joined into another one between reading and adding it.
+func again(add func() (Added, error)) (Added, error) {
+	for range 3 {
+		if out, err := add(); !errors.Is(err, errWorkMoved) {
+			return out, err
+		}
+	}
+	return add()
+}
+
+func (s *Service) addEntry(ctx context.Context, v Viewer, entryID string, attach *SourceRef, opts AddOptions) (Added, error) {
 	e, err := s.meta.GetEntry(ctx, entryID, "", v.meta())
 	if err != nil {
 		return Added{}, err
@@ -318,6 +343,10 @@ func (s *Service) AddWith(ctx context.Context, v Viewer, entryID string, attach 
 // AddExisting puts a work that exists into v's library again: a work v may
 // see, with or without a metadata entry. Nobody is asked about it.
 func (s *Service) AddExisting(ctx context.Context, v Viewer, workID uuid.UUID, opts AddOptions) (Added, error) {
+	return again(func() (Added, error) { return s.addExisting(ctx, v, workID, opts) })
+}
+
+func (s *Service) addExisting(ctx context.Context, v Viewer, workID uuid.UUID, opts AddOptions) (Added, error) {
 	w, err := s.Get(ctx, v, workID)
 	if err != nil {
 		return Added{}, err
@@ -334,21 +363,39 @@ func (s *Service) AddExisting(ctx context.Context, v Viewer, workID uuid.UUID, o
 	return out, nil
 }
 
+// errWorkMoved: the work doesn't have the entry it was read with any more, or
+// is gone.
+var errWorkMoved = fmt.Errorf("%w: it changed meanwhile", ErrNotFound)
+
 // putInLibrary adds a work to v's library, unless it is there already.
 func (s *Service) putInLibrary(ctx context.Context, v Viewer, w db.Work, opts AddOptions) (Added, error) {
 	out := Added{Work: w}
-	le, err := s.st.AddLibraryEntry(ctx, db.AddLibraryEntryParams{UserID: v.UserID, WorkID: w.ID, AddedAt: opts.AddedAt})
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		cur, gerr := s.st.GetLibraryEntry(ctx, db.GetLibraryEntryParams{UserID: v.UserID, WorkID: w.ID})
-		if gerr != nil {
-			return Added{}, gerr
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		// So that a match isn't taken back under somebody who adds the
+		// work because of it.
+		now, err := q.ShareWorkRow(ctx, w.ID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && now.MetaEntryID != w.MetaEntryID {
+			return errWorkMoved
 		}
-		out.AddedAt = cur.AddedAt
-	case err != nil:
-		return Added{}, err
-	default:
+		if err != nil {
+			return err
+		}
+		le, err := q.AddLibraryEntry(ctx, db.AddLibraryEntryParams{UserID: v.UserID, WorkID: w.ID, AddedAt: opts.AddedAt})
+		if errors.Is(err, pgx.ErrNoRows) {
+			cur, err := q.GetLibraryEntry(ctx, db.GetLibraryEntryParams{UserID: v.UserID, WorkID: w.ID})
+			out.New, out.AddedAt = false, cur.AddedAt
+			return err
+		}
+		if err != nil {
+			return err
+		}
 		out.New, out.AddedAt = true, le.AddedAt
+		return q.MarkAddedSince(ctx, db.MarkAddedSinceParams{WorkID: w.ID, UserID: v.UserID})
+	})
+	if err != nil {
+		return Added{}, err
+	}
+	if out.New {
 		s.hub.Publish("library.changed", map[string]any{"work_id": w.ID}, events.Audience{Users: []uuid.UUID{v.UserID}})
 	}
 	return out, nil
@@ -685,17 +732,18 @@ func (s *Service) CheckEntry(ctx context.Context, w db.Work) (EntryMove, error) 
 
 // follow stores the display fields of e, the work's entry as it is now.
 func (s *Service) follow(ctx context.Context, w db.Work, e *metav1.Entry) (EntryMove, error) {
-	p := workParams(e)
-	up := db.UpdateWorkDisplayParams{
-		ID: w.ID, MetaEntryID: p.MetaEntryID, Title: p.Title, SortTitle: p.SortTitle, Type: p.Type, Status: p.Status,
-		ContentRating: p.ContentRating, Year: p.Year, OriginalLanguage: p.OriginalLanguage, CoverUrl: p.CoverUrl,
-	}
-	move := EntryMove{Entry: p.MetaEntryID}
+	up := displayOf(w, e)
+	move := EntryMove{Entry: up.MetaEntryID}
 	_, err := s.st.UpdateWorkDisplay(ctx, up)
 	if isUniqueViolation(err) {
 		move.Taken = true
 		up.MetaEntryID = w.MetaEntryID.String
 		_, err = s.st.UpdateWorkDisplay(ctx, up)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Gone, or its match was taken back since it was read: it isn't this
+		// entry any more.
+		return EntryMove{Entry: w.MetaEntryID.String}, nil
 	}
 	if err != nil {
 		return EntryMove{}, err
@@ -704,6 +752,15 @@ func (s *Service) follow(ctx context.Context, w db.Work, e *metav1.Entry) (Entry
 		err = s.st.RenameJoinEntry(ctx, db.RenameJoinEntryParams{WorkID: w.ID, EntryID: move.Entry})
 	}
 	return move, err
+}
+
+// displayOf is what a work, as it was read, shows of an entry.
+func displayOf(w db.Work, e *metav1.Entry) db.UpdateWorkDisplayParams {
+	p := workParams(e)
+	return db.UpdateWorkDisplayParams{
+		ID: w.ID, Was: w.MetaEntryID, MetaEntryID: p.MetaEntryID, Title: p.Title, SortTitle: p.SortTitle, Type: p.Type, Status: p.Status,
+		ContentRating: p.ContentRating, Year: p.Year, OriginalLanguage: p.OriginalLanguage, CoverUrl: p.CoverUrl,
+	}
 }
 
 func isUniqueViolation(err error) bool {

@@ -222,6 +222,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	jn.SetCatalog(lib)
 	jn.SetQueue(q)
 	lib.OnMerged(jn.Merged)
+	lib.SetJoiner(jn)
 	// Finish joins that a stopped process left without their last step.
 	if err := jn.Settle(ctx); err != nil {
 		log.Warn("finish interrupted joins", "component", "joins", "err", err)

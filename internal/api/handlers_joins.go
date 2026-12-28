@@ -81,6 +81,7 @@ func toWorkJoin(p joins.Pair) apigen.WorkJoin {
 		out := apigen.WorkJoinSide{WorkId: s.WorkID, Title: s.Title}
 		if c := s.Counts; c != nil {
 			out.Followers, out.Chapters, out.Files, out.Sources = &c.Followers, &c.Chapters, &c.Files, &c.Sources
+			out.Unmatched = &c.Unmatched
 		}
 		return out
 	}

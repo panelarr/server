@@ -1,12 +1,13 @@
 # Joining two works that became one
 
 The metadata service merges catalogue entries that are the same title. When both had a work here, a user has the series
-twice, with their reading split. The server can then join the two works, **once an admin says so**. Reading is personal and files can't be downloaded
+twice, with their reading split. The server can then join the two works, **once an admin says so**. The same happens when
+somebody matches a [work without an entry](matching.md#matching-it-later) to an entry that another work has. Reading is personal and files can't be downloaded
 again when a source is gone, so where a rule had to choose, it keeps more rather than less, and leaves both works alone
 when joining could mix up two different series.
 
 The work that already has the surviving entry **stays**; the other one is **joined into** it. If neither has it, the one
-refreshed first takes the entry and stays. Three works are joined one after the other.
+refreshed first takes the entry and stays. A work without an entry is always the one that is joined into the other. Three works are joined one after the other.
 
 ## What refers to a work
 
@@ -15,7 +16,8 @@ refreshed first takes the entry and stays. Three works are joined one after the 
 | `library_entries` | work | One entry per user, see below |
 | `source_series` | work | Moved; the same series on both becomes one |
 | `work_source_matches` | work | The staying work's, else the other's; "matched" where a series is attached |
-| `work_source_details` | work | Goes with the joined work. Only a work without a metadata entry has one, and no such work is in a pair: pairs come from merged entries |
+| `work_source_details` | work | Goes with the joined work; the record below keeps it. The staying work's, if it was matched later, stays |
+| `work_entry_matches`, `work_entry_suggestions`, `work_entry_requests` | work | Go with the joined work: they are about finding its entry. The staying work's match can't be taken back any more |
 | `chapters` | work | The same number becomes one chapter, the rest move and keep their ID |
 | `progress`, `bookmarks` | work, chapter | Combined per user and chapter, see below |
 | `history_hidden` | work | Kept; the later moment when both have one |
@@ -104,6 +106,12 @@ are a pair. The metadata service has no list of its merges, so each work is aske
 
 After an update of the server, merges from before it are listed as the first pass reaches them.
 
+**A work without an entry** has none that could be merged, so the pass neither finds nor drops a pair with it. Such a pair is
+recorded when a person matches the work to the other one's entry, and has `unmatched` on that side. When nothing speaks
+against it and that person may see both works, it is joined right away; else it waits here for an admin. Joining
+automatically leaves it out, as only a person said that the two are one. Keeping such a pair apart also says that the
+entry isn't that work's: the server doesn't take it by itself, also not after the catalogue merged it into another one.
+
 ## Deciding
 
 Admins see the pairs under `/api/v1/system/joins`: what each side has as numbers (followers, chapters, files, attached
@@ -119,9 +127,12 @@ sources), never who, and why a pair is left apart.
 - **"Keep apart" is about the two works**, not about the entries they had then, and only an admin takes it back. It holds
   whatever entries are merged later, whichever of the two would stay, and whoever asks for the join; the join looks once more
   with both works locked. When one of the two is joined with a third work, the work that stays is kept apart from the
-  other. The pair stays listed under `apart` all along.
+  other. The pair stays listed under `apart` all along. When its first work has no entry any more, because a match was taken
+  back, allowing the join again just forgets the pair.
 - **Join automatically** is a setting, **off by default**, also after an update. While on, safe pairs are joined one at
-  a time, behind what people ask for. Held ones and ones that failed wait for an admin. Turning it off stops what hasn't
+  a time, behind what people ask for. Held ones and ones that failed wait for an admin, and so does a pair with a work that
+  the server [matched to its entry by itself](matching.md#looking-for-the-entry): a join can't be undone, and nobody has
+  said yet what that work is. Turning it off stops what hasn't
   started.
 
 **Joining can't be undone with a button. Back up the database before the first time**, and before turning the setting

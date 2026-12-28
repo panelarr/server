@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,13 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/db"
-	"github.com/panelarr/server/internal/users"
 )
 
 // States of a pair.
@@ -121,35 +120,40 @@ func NewService(st *store.Store, chs Chapters, hub *events.Hub, hideUnknown func
 func (s *Service) Found(ctx context.Context, kept, joined db.Work) (db.WorkJoin, error) {
 	var pair db.WorkJoin
 	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-		works, err := q.LockJoinWorks(ctx, []uuid.UUID{kept.ID, joined.ID})
-		if err != nil {
-			return err
-		}
-		if len(works) != 2 {
-			return ErrGone
-		}
-		for _, w := range works {
-			if w.ID == kept.ID && w.MetaEntryID.String != kept.MetaEntryID.String || w.ID == joined.ID && w.MetaEntryID.String != joined.MetaEntryID.String {
-				return ErrGone
-			}
-		}
-		if err := q.DropOtherJoins(ctx, db.DropOtherJoinsParams{Kept: kept.ID, Joined: joined.ID}); err != nil {
-			return err
-		}
-		pair, err = q.RefreshApart(ctx, db.RefreshApartParams{
-			Kept: kept.ID, Joined: joined.ID, KeptEntryID: kept.MetaEntryID.String, JoinedEntryID: joined.MetaEntryID.String,
-			KeptTitle: kept.Title, JoinedTitle: joined.Title,
-		})
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		pair, err = q.FoundJoin(ctx, db.FoundJoinParams{
-			KeptWorkID: kept.ID, JoinedWorkID: joined.ID, KeptEntryID: kept.MetaEntryID.String, JoinedEntryID: joined.MetaEntryID.String,
-			KeptTitle: kept.Title, JoinedTitle: joined.Title,
-		})
+		var err error
+		pair, err = found(ctx, q, kept, joined)
 		return err
 	})
 	return pair, err
+}
+
+func found(ctx context.Context, q *db.Queries, kept, joined db.Work) (db.WorkJoin, error) {
+	works, err := q.LockJoinWorks(ctx, []uuid.UUID{kept.ID, joined.ID})
+	if err != nil {
+		return db.WorkJoin{}, err
+	}
+	if len(works) != 2 {
+		return db.WorkJoin{}, ErrGone
+	}
+	for _, w := range works {
+		if w.ID == kept.ID && w.MetaEntryID.String != kept.MetaEntryID.String || w.ID == joined.ID && w.MetaEntryID.String != joined.MetaEntryID.String {
+			return db.WorkJoin{}, ErrGone
+		}
+	}
+	if err := q.DropOtherJoins(ctx, db.DropOtherJoinsParams{Kept: kept.ID, Joined: joined.ID}); err != nil {
+		return db.WorkJoin{}, err
+	}
+	pair, err := q.RefreshApart(ctx, db.RefreshApartParams{
+		Kept: kept.ID, Joined: joined.ID, KeptEntryID: kept.MetaEntryID.String, JoinedEntryID: joined.MetaEntryID.String,
+		KeptTitle: kept.Title, JoinedTitle: joined.Title,
+	})
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return pair, err
+	}
+	return q.FoundJoin(ctx, db.FoundJoinParams{
+		KeptWorkID: kept.ID, JoinedWorkID: joined.ID, KeptEntryID: kept.MetaEntryID.String, JoinedEntryID: joined.MetaEntryID.String,
+		KeptTitle: kept.Title, JoinedTitle: joined.Title,
+	})
 }
 
 // lockTimeout is how long a join waits for a lock somebody holds, while they
@@ -311,6 +315,10 @@ func (s *Service) settle(ctx context.Context, j db.WorkJoin) error {
 		return err
 	}
 	to := events.Audience{Admins: true, Users: ids}
+	// Whoever asked for it may follow neither work.
+	if by := j.DecidedBy; by.Valid && !slices.Contains(ids, by.UUID) {
+		to.Users = append(slices.Clone(ids), by.UUID)
+	}
 	s.hub.Publish(EventJoined, JoinedEvent{WorkID: j.JoinedWorkID, Into: into}, to)
 	s.hub.Publish("library.changed", map[string]any{"work_id": into}, events.Audience{Users: ids})
 	return s.st.SettleJoin(ctx, j.ID)
@@ -333,5 +341,5 @@ func busy(err error) error {
 }
 
 func viewerOf(u db.User, hideUnknown bool) library.Viewer {
-	return library.Viewer{UserID: u.ID, Grants: users.Effective(u), Admin: u.Role == auth.RoleAdmin, HideUnknown: hideUnknown}
+	return library.ViewerOf(u, hideUnknown)
 }

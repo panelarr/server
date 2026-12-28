@@ -193,7 +193,9 @@ func (q *Queries) DemoteAttached(ctx context.Context, arg DemoteAttachedParams) 
 }
 
 const dropCandidates = `-- name: DropCandidates :exec
-DELETE FROM source_series WHERE work_id = $1 AND source_id = $2 AND state = 'candidate'
+DELETE FROM source_series s WHERE s.work_id = $1 AND s.source_id = $2 AND s.state = 'candidate' AND s.priority = 0
+  AND NOT EXISTS (SELECT 1 FROM source_chapters c JOIN chapters h ON h.pinned_variant_id = c.id
+      WHERE c.source_series_id = s.id)
 `
 
 type DropCandidatesParams struct {
@@ -201,7 +203,8 @@ type DropCandidatesParams struct {
 	SourceID string
 }
 
-// Candidates of a source are replaced on every matching run.
+// Candidates of a source are replaced on every matching run. One that carries
+// a choice made by hand, its priority or a chapter pinned to its copy, stays.
 func (q *Queries) DropCandidates(ctx context.Context, arg DropCandidatesParams) error {
 	_, err := q.db.Exec(ctx, dropCandidates, arg.WorkID, arg.SourceID)
 	return err
@@ -387,7 +390,7 @@ func (q *Queries) GetWorkByEntry(ctx context.Context, metaEntryID string) (Work,
 }
 
 const getWorkSourceDetails = `-- name: GetWorkSourceDetails :one
-SELECT work_id, source_id, key, title, alt_titles, authors, artists, genres, description, status, cover_ref, fetched_at FROM work_source_details WHERE work_id = $1
+SELECT work_id, source_id, key, title, alt_titles, authors, artists, genres, description, status, cover_ref, fetched_at, asked_at, ask_after, asks FROM work_source_details WHERE work_id = $1
 `
 
 func (q *Queries) GetWorkSourceDetails(ctx context.Context, workID uuid.UUID) (WorkSourceDetail, error) {
@@ -406,6 +409,9 @@ func (q *Queries) GetWorkSourceDetails(ctx context.Context, workID uuid.UUID) (W
 		&i.Status,
 		&i.CoverRef,
 		&i.FetchedAt,
+		&i.AskedAt,
+		&i.AskAfter,
+		&i.Asks,
 	)
 	return i, err
 }
@@ -819,7 +825,9 @@ const strandedWorkOfSeries = `-- name: StrandedWorkOfSeries :one
 SELECT works.id, works.meta_entry_id, works.title, works.sort_title, works.type, works.status, works.content_rating, works.year, works.original_language, works.cover_url, works.meta_synced_at, works.created_at, works.updated_at FROM work_source_details d
 JOIN works ON works.id = d.work_id
 WHERE d.source_id = $1 AND d.key = $2 AND works.meta_entry_id IS NULL
-  AND NOT EXISTS (SELECT 1 FROM source_series s WHERE s.work_id = works.id AND s.state = 'attached')
+  AND NOT EXISTS (SELECT 1 FROM source_series s WHERE s.work_id = works.id AND s.state = 'attached'
+      AND (s.source_id = $1 OR EXISTS (SELECT 1 FROM source_series r
+          WHERE r.work_id = works.id AND r.source_id = $1 AND r.key = $2 AND r.state = 'rejected')))
 ORDER BY works.created_at, works.id LIMIT 1 FOR UPDATE OF works
 `
 
@@ -828,8 +836,10 @@ type StrandedWorkOfSeriesParams struct {
 	Key      string
 }
 
-// The work without an entry that was added as this series and has none
-// attached any more: its source was removed, and may be back.
+// The work without an entry that was added as this series and lost it: its
+// source was removed, and may be back. It may have got a series on another
+// source meanwhile. Then a series that was detached by hand stays off it: the
+// other one took its place.
 func (q *Queries) StrandedWorkOfSeries(ctx context.Context, arg StrandedWorkOfSeriesParams) (Work, error) {
 	row := q.db.QueryRow(ctx, strandedWorkOfSeries, arg.SourceID, arg.Key)
 	var i Work
@@ -855,7 +865,7 @@ const updateWorkDisplay = `-- name: UpdateWorkDisplay :one
 UPDATE works SET meta_entry_id = $1::text, title = $2, sort_title = $3, type = $4,
     status = $5, content_rating = $6, year = $7, original_language = $8,
     cover_url = $9, meta_synced_at = now(), updated_at = now()
-WHERE id = $10
+WHERE id = $10 AND meta_entry_id IS NOT DISTINCT FROM $11::text
 RETURNING id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at
 `
 
@@ -870,8 +880,11 @@ type UpdateWorkDisplayParams struct {
 	OriginalLanguage string
 	CoverUrl         string
 	ID               uuid.UUID
+	Was              pgtype.Text
 }
 
+// Only while the work has the entry the caller read it with (none: null): its
+// match may have been taken back since.
 func (q *Queries) UpdateWorkDisplay(ctx context.Context, arg UpdateWorkDisplayParams) (Work, error) {
 	row := q.db.QueryRow(ctx, updateWorkDisplay,
 		arg.MetaEntryID,
@@ -884,6 +897,7 @@ func (q *Queries) UpdateWorkDisplay(ctx context.Context, arg UpdateWorkDisplayPa
 		arg.OriginalLanguage,
 		arg.CoverUrl,
 		arg.ID,
+		arg.Was,
 	)
 	var i Work
 	err := row.Scan(

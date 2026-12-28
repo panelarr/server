@@ -207,6 +207,9 @@ func TestWithoutEntryCutsWhatASourceSays(t *testing.T) {
 		t.Errorf("title %d, %d titles, %d authors, %d artists, %d genres, description %d",
 			n(w.Title), len(d.AltTitles), len(d.Authors), len(d.Artists), len(d.Genres), n(deref(d.Description)))
 	}
+	if row, err := f.h.st.GetWork(context.Background(), w.Id); err != nil || n(row.SortTitle) > 500 || n(row.SortTitle) < 499 { // a space at the cut goes
+		t.Errorf("sort title of %d characters (%v)", n(row.SortTitle), err)
+	}
 }
 
 // TestWithoutEntryBlankTitle: a title of spaces is no title.

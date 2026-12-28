@@ -443,7 +443,19 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 			strong = append(strong, c)
 		}
 	}
-	status, attached, err := s.saveMatches(ctx, p.WorkID, src.ID, cands, strong)
+	status, attached, err := s.saveMatches(ctx, w, src.ID, cands, strong)
+	if errors.Is(err, errWorkMoved) {
+		// The work was matched to an entry, or that was taken back, while the
+		// source was asked with its old names.
+		now, err := s.st.GetWork(ctx, p.WorkID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && Unmatched(now) {
+			return map[string]any{"status": "work changed"}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return s.handleMatchSource(ctx, t)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -464,19 +476,25 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 // saveMatches replaces a source's candidates for a work and attaches the
 // single strong one, unless a series is attached already or the strong
 // one was rejected before.
-func (s *Service) saveMatches(ctx context.Context, workID uuid.UUID, sourceID string, cands, strong []*candidate) (status string, attached *db.SourceSeries, err error) {
-	return s.saveMatchesPaused(ctx, workID, sourceID, cands, strong, nil)
+// errWorkMoved when the work doesn't have the entry it was read with any more.
+func (s *Service) saveMatches(ctx context.Context, w db.Work, sourceID string, cands, strong []*candidate) (status string, attached *db.SourceSeries, err error) {
+	return s.saveMatchesPaused(ctx, w, sourceID, cands, strong, nil)
 }
 
 // saveMatchesPaused is saveMatches; tests pass pause to run something
 // between dropping the old candidates and saving the new ones.
-func (s *Service) saveMatchesPaused(ctx context.Context, workID uuid.UUID, sourceID string, cands, strong []*candidate, pause func()) (status string, attached *db.SourceSeries, err error) {
+func (s *Service) saveMatchesPaused(ctx context.Context, w db.Work, sourceID string, cands, strong []*candidate, pause func()) (status string, attached *db.SourceSeries, err error) {
+	workID := w.ID
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		// The work's lock first, as every writer of its series takes it:
 		// without it, attaching one of these candidates by hand meanwhile
 		// could deadlock with this (the attach holds the work and waits on
 		// a dropped candidate; the insert below waits on the work).
-		if err := q.LockWork(ctx, workID); err != nil {
+		now, err := q.LockWorkRow(ctx, workID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && now.MetaEntryID != w.MetaEntryID {
+			return errWorkMoved
+		}
+		if err != nil {
 			return err
 		}
 		if err := q.DropCandidates(ctx, db.DropCandidatesParams{WorkID: workID, SourceID: sourceID}); err != nil {

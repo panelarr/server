@@ -87,6 +87,21 @@ or turns `automatic` on, and **a join can't be undone**: back up the database be
 | `PUT` / `DELETE /system/joins/{id}/apart` | Keep the two works apart / take that back |
 | `GET` / `PUT /system/joins/settings` | `{"automatic": false}` |
 
+## Matching a work without an entry
+
+For users with `may_manage_matches` ([matching.md](matching.md#matching-it-later) has the rules).
+
+| Request | What it does |
+|---|---|
+| `GET /works/{id}/entry` | Suggested and rejected entries, and what waits; for a work matched later, how and whether that can be taken back |
+| `GET /works/{id}/entry/preview?entry_id=` | What matching would do: `match`, `join`, `held` or `apart`, and its `revision` |
+| `PUT /works/{id}/entry` | `{"entry_id": …, "revision": …}`; answers `matched`, `joining` (a `work.joined` event follows) or `waiting` (for an admin). Admins may `force` a held one. **A join can't be undone** |
+| `DELETE /works/{id}/entry` | Take the match back, or withdraw what waits. Admins may add `?force=true` when others added the series since; never after a join |
+| `PUT` / `DELETE /works/{id}/entry/rejected/{entry_id}` | "Not this one" / take that back |
+| `GET /system/entry-matches` | Admins: matches in place that wait for a decision. Two works that wait to be joined are under `/system/joins` |
+
+`GET /works/{id}` has `entry_match` for a work that was matched later: `automatic` when the server did it, `matched_at`, and `can_take_back` for the caller. Each change sends `work.updated`.
+
 ## Changes within v1
 
 Endpoints and fields are only added within v1, with two deliberate exceptions:

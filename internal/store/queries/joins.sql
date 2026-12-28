@@ -165,6 +165,8 @@ SELECT @join_id::uuid, x.table_name, x.side, x.data FROM (
     SELECT 'work_source_matches', CASE WHEN m.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(m)
     FROM work_source_matches m WHERE m.work_id = ANY(ARRAY[@kept::uuid, @joined::uuid])
     UNION ALL
+    SELECT 'work_source_details', 'joined', to_jsonb(d) FROM work_source_details d WHERE d.work_id = @joined
+    UNION ALL
     SELECT 'chapters', CASE WHEN c.work_id = @kept THEN 'kept' ELSE 'joined' END, to_jsonb(c)
     FROM chapters c WHERE c.id = ANY(@merged_chapters::uuid[])
     UNION ALL
@@ -482,7 +484,8 @@ SELECT * FROM work_joins WHERE state = 'joined' AND settled_at IS NULL ORDER BY 
 UPDATE work_joins SET settled_at = now() WHERE id = $1;
 
 -- Finding pairs and asking for joins. A pair is "current" while both works
--- are there with the entries it was found with. An "asked" pair whose task
+-- are there with the entries it was found with; a work without an entry, which
+-- a person matched to the other one's, has '' there. An "asked" pair whose task
 -- has ended counts as found. Whoever adds, repoints or decides about a pair
 -- holds the locks of its works, as a join does: so there is never an open pair
 -- of two works that are kept apart.
@@ -519,8 +522,9 @@ WHERE state = 'apart' AND least(kept_work_id, joined_work_id) = least(@kept::uui
 RETURNING *;
 
 -- name: DropResolvedJoin :exec
--- The work's entry isn't another work's any more.
-DELETE FROM work_joins WHERE joined_work_id = $1 AND state NOT IN ('joined', 'apart');
+-- The work's entry isn't another work's any more. A pair that a person made
+-- of a work without an entry has none to go by.
+DELETE FROM work_joins WHERE joined_work_id = $1 AND joined_entry_id <> '' AND state NOT IN ('joined', 'apart');
 
 -- name: RenameJoinEntry :exec
 -- A work that stays has moved on to a newer entry, so what was merged into
@@ -540,7 +544,7 @@ SELECT sqlc.embed(j),
 FROM work_joins j
 LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
 LEFT JOIN works k ON k.id = j.kept_work_id AND (k.meta_entry_id = j.kept_entry_id OR j.state = 'apart')
-LEFT JOIN works o ON o.id = j.joined_work_id AND (o.meta_entry_id = j.joined_entry_id OR j.state = 'apart')
+LEFT JOIN works o ON o.id = j.joined_work_id AND (coalesce(o.meta_entry_id, '') = j.joined_entry_id OR j.state = 'apart')
 WHERE (j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL))
   AND CASE @filter::text
         WHEN 'joined' THEN j.state = 'joined'
@@ -564,12 +568,12 @@ SELECT count(*) FILTER (WHERE (j.state = 'found' OR j.state = 'asked' AND t.id I
 FROM work_joins j
 LEFT JOIN tasks t ON t.id = j.task_id AND t.state IN ('queued', 'running')
 LEFT JOIN works k ON k.id = j.kept_work_id AND (k.meta_entry_id = j.kept_entry_id OR j.state = 'apart')
-LEFT JOIN works o ON o.id = j.joined_work_id AND (o.meta_entry_id = j.joined_entry_id OR j.state = 'apart')
+LEFT JOIN works o ON o.id = j.joined_work_id AND (coalesce(o.meta_entry_id, '') = j.joined_entry_id OR j.state = 'apart')
 WHERE j.state = 'joined' OR (k.id IS NOT NULL AND o.id IS NOT NULL);
 
 -- name: JoinSides :many
 -- What each work has, as numbers: never who.
-SELECT w.id,
+SELECT w.id, (w.meta_entry_id IS NULL)::boolean AS unmatched,
        (SELECT count(*) FROM library_entries e WHERE e.work_id = w.id) AS followers,
        (SELECT count(*) FROM chapters c WHERE c.work_id = w.id) AS chapters,
        (SELECT count(*) FROM chapters c JOIN chapter_files f ON f.chapter_id = c.id WHERE c.work_id = w.id) AS files,
@@ -585,18 +589,22 @@ WHERE id = @id AND state IN ('found', 'asked');
 -- Every current pair nothing speaks against and no admin has asked for yet:
 -- an admin takes over what the setting queued. Asked for from a list, a pair
 -- counts as it was then (found_before, and its revision). The setting leaves
--- out those that failed before. GiveTaskJoins then names their task, in the
--- same transaction.
+-- out those that failed before, works without an entry (that these are one is a
+-- person's word only) and works that the server matched by itself (nobody
+-- said what they are). GiveTaskJoins then names their task, in the same
+-- transaction.
 UPDATE work_joins j SET state = 'asked', task_id = NULL, ask_force = false,
     ask_revision = CASE WHEN sqlc.narg('found_before')::timestamptz IS NULL THEN '' ELSE j.revision END,
     automatic = @automatic, problem = '', decided_by = sqlc.narg('decided_by')
 WHERE (j.state = 'found' OR j.state = 'asked' AND (j.automatic AND NOT @automatic
            OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = j.task_id AND t.state IN ('queued', 'running'))))
   AND j.reasons = '{}'
-  AND (NOT @automatic::boolean OR j.problem <> 'failed')
+  AND (NOT @automatic::boolean OR j.problem <> 'failed' AND j.joined_entry_id <> ''
+    AND NOT EXISTS (SELECT 1 FROM work_entry_matches m
+        WHERE m.work_id IN (j.kept_work_id, j.joined_work_id) AND m.automatic))
   AND (sqlc.narg('found_before')::timestamptz IS NULL OR j.changed_at <= sqlc.narg('found_before')::timestamptz AND j.revision <> '')
   AND EXISTS (SELECT 1 FROM works k WHERE k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id)
-  AND EXISTS (SELECT 1 FROM works o WHERE o.id = j.joined_work_id AND o.meta_entry_id = j.joined_entry_id);
+  AND EXISTS (SELECT 1 FROM works o WHERE o.id = j.joined_work_id AND coalesce(o.meta_entry_id, '') = j.joined_entry_id);
 
 -- name: GiveTaskJoins :exec
 UPDATE work_joins SET task_id = @task_id WHERE state = 'asked' AND task_id IS NULL;
@@ -621,7 +629,8 @@ WHERE id = @id AND state IN ('found', 'asked');
 -- name: UnsetJoinApart :execrows
 -- Open again, unless the joined work was found to be one with another since.
 UPDATE work_joins a SET state = 'found', revision = '', changed_at = now(), decided_by = sqlc.narg('decided_by')
-WHERE a.id = @id AND a.state = 'apart' AND NOT EXISTS (
+-- One whose first work has no entry any more isn't a pair.
+WHERE a.id = @id AND a.state = 'apart' AND a.kept_entry_id <> '' AND NOT EXISTS (
     SELECT 1 FROM work_joins o WHERE o.joined_work_id = a.joined_work_id AND o.state <> 'apart');
 
 -- name: DropApart :exec

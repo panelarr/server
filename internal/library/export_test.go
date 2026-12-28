@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
+
+	"github.com/panelarr/server/internal/store/db"
 )
 
 // SaveMatchesPaused saves series as a source's weak candidates for a work,
@@ -18,6 +20,20 @@ func SaveMatchesPaused(ctx context.Context, s *Service, workID uuid.UUID, source
 	for _, se := range series {
 		cands = append(cands, &candidate{series: se, score: 0.5})
 	}
-	_, _, err := s.saveMatchesPaused(ctx, workID, sourceID, cands, nil, pause)
+	w, err := s.st.GetWork(ctx, workID)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.saveMatchesPaused(ctx, w, sourceID, cands, nil, pause)
+	return err
+}
+
+// SaveMatchesOf saves series as candidates for a work as it was read.
+func SaveMatchesOf(ctx context.Context, s *Service, w db.Work, sourceID string, series ...*sourcev1.Series) error {
+	cands := make([]*candidate, 0, len(series))
+	for _, se := range series {
+		cands = append(cands, &candidate{series: se, score: 0.5})
+	}
+	_, _, err := s.saveMatches(ctx, w, sourceID, cands, nil)
 	return err
 }

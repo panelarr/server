@@ -41,7 +41,8 @@ func TestEveryReferenceIsHandled(t *testing.T) {
 		"history_hidden.work_id > works", "import_items.work_id > works", "join_known_chapters.chapter_id > chapters", "library_entries.work_id > works",
 		"progress.chapter_id > chapters", "progress.work_id > works",
 		"source_chapters.chapter_id > chapters", "source_chapters.source_series_id > source_series",
-		"source_series.work_id > works", "work_aliases.work_id > works", "work_source_details.work_id > works", "work_source_matches.work_id > works",
+		"source_series.work_id > works", "work_aliases.work_id > works",
+		"work_entry_matches.work_id > works", "work_entry_requests.work_id > works", "work_entry_suggestions.work_id > works", "work_source_details.work_id > works", "work_source_matches.work_id > works",
 	}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -52,9 +53,11 @@ func TestEveryReferenceIsHandled(t *testing.T) {
 
 // TestProgressRules has one chapter per rule: what each side has, and what is
 // left. Alice read both works, Robert only the joined one.
-func TestProgressRules(t *testing.T) {
+func TestProgressRules(t *testing.T) { bothSides(t, testProgressRules) }
+
+func testProgressRules(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	f.series(f.K, "s1", "k", "attached", "auto", 1, 2, 3, 4, 5, 6, 7, 8)
 	f.series(f.J, "s2", "j", "attached", "auto", 1, 2, 3, 4, 5, 6, 7, 8, 9)
 	epoch := time.Unix(0, 0).UTC()
@@ -91,7 +94,9 @@ func TestProgressRules(t *testing.T) {
 	f.want("robert keeps his as it was", f.progress(f.B, f.K), bob)
 }
 
-func TestContinueNeverMovesBack(t *testing.T) {
+func TestContinueNeverMovesBack(t *testing.T) { bothSides(t, testContinueNeverMovesBack) }
+
+func testContinueNeverMovesBack(t *testing.T, side string) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
@@ -123,7 +128,7 @@ func TestContinueNeverMovesBack(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := newFixture(t)
+			f := newFixtureOf(t, side)
 			f.series(f.K, "s1", "k", "attached", "auto", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 			f.series(f.J, "s2", "j", "attached", "auto", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 			c.set(f)
@@ -145,9 +150,11 @@ func TestContinueNeverMovesBack(t *testing.T) {
 
 // TestLibraryRules: the entry, its dates and switches, hidden history,
 // bookmarks and reader settings of two users.
-func TestLibraryRules(t *testing.T) {
+func TestLibraryRules(t *testing.T) { bothSides(t, testLibraryRules) }
+
+func testLibraryRules(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	f.series(f.K, "s1", "k", "attached", "auto", 1, 2)
 	f.series(f.J, "s2", "j", "attached", "auto", 2, 3)
 	f.exec(`UPDATE chapters SET created_at = $1`, day(0))
@@ -193,9 +200,11 @@ func TestLibraryRules(t *testing.T) {
 // TestNothingIsNews: chapters one side had are no "new" badge and no update
 // for somebody who followed the other, and those they had stay; nothing is
 // downloaded.
-func TestNothingIsNews(t *testing.T) {
+func TestNothingIsNews(t *testing.T) { bothSides(t, testNothingIsNews) }
+
+func testNothingIsNews(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	f.series(f.K, "s1", "k", "attached", "auto", 1, 2, 3)
 	f.series(f.J, "s2", "j", "attached", "auto", 1, 2, 3, 4, 5)
 	set := func(w uuid.UUID, n float64, created time.Time, appeared any) {
@@ -264,9 +273,11 @@ func TestNothingIsNews(t *testing.T) {
 // TestNewsStays: what a follower had as new, or in their feed, stays so when
 // the other work has newer chapters they never had; a chapter the rebuild
 // after the join makes is no news either.
-func TestNewsStays(t *testing.T) {
+func TestNewsStays(t *testing.T) { bothSides(t, testNewsStays) }
+
+func testNewsStays(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	f.series(f.K, "s1", "k", "attached", "auto", 1, 2, 5)
 	js := f.series(f.J, "s2", "j", "attached", "auto", 1, 2, 3)
 	f.exec(`UPDATE chapters SET created_at = $1`, day(0))
@@ -311,9 +322,11 @@ func TestNewsStays(t *testing.T) {
 
 // TestSourcesAndCopies: what happens with series, chapters and copies both
 // have, and the choices made by hand.
-func TestSourcesAndCopies(t *testing.T) {
+func TestSourcesAndCopies(t *testing.T) { bothSides(t, testSourcesAndCopies) }
+
+func testSourcesAndCopies(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	ctx := context.Background()
 	ks := f.series(f.K, "s1", "same", "attached", "auto", 1, 2)
 	js := f.series(f.J, "s1", "same", "attached", "manual", 1, 2, 3)
@@ -360,7 +373,9 @@ func TestSourcesAndCopies(t *testing.T) {
 }
 
 // TestHeld: what a pair is left apart for, and joining it all the same.
-func TestHeld(t *testing.T) {
+func TestHeld(t *testing.T) { bothSides(t, testHeld) }
+
+func testHeld(t *testing.T, side string) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, reason string
@@ -395,7 +410,7 @@ func TestHeld(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			f := newFixture(t)
+			f := newFixtureOf(t, side)
 			c.set(f)
 			for _, w := range []uuid.UUID{f.K, f.J} {
 				if one[int](f, `SELECT count(*) FROM chapters WHERE work_id = $1`, w) > 0 {
@@ -425,9 +440,11 @@ func TestHeld(t *testing.T) {
 }
 
 // TestFilesStay: records move, a second file of a chapter becomes a spare.
-func TestFilesStay(t *testing.T) {
+func TestFilesStay(t *testing.T) { bothSides(t, testFilesStay) }
+
+func testFilesStay(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	f.series(f.K, "s1", "k", "attached", "auto", 1, 2)
 	f.series(f.J, "s2", "j", "attached", "auto", 1, 2, 3)
 	f.file(f.chapter(f.K, 1), "Kept [k]/1.cbz")
@@ -459,9 +476,11 @@ func (f *fixture) task(kind, key, state, payload string) uuid.UUID {
 }
 
 // TestTasksFollow: waiting tasks work on what stays, once each.
-func TestTasksFollow(t *testing.T) {
+func TestTasksFollow(t *testing.T) { bothSides(t, testTasksFollow) }
+
+func testTasksFollow(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	ks := f.series(f.K, "s1", "same", "attached", "auto", 1, 2)
 	js := f.series(f.J, "s1", "same", "attached", "auto", 1, 2, 3)
 	f.exec(`DELETE FROM tasks`)
@@ -493,9 +512,11 @@ func TestTasksFollow(t *testing.T) {
 
 // TestBusy: a join waits for whatever uses one of the works, and changes
 // nothing until then.
-func TestBusy(t *testing.T) {
+func TestBusy(t *testing.T) { bothSides(t, testBusy) }
+
+func testBusy(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	ctx := context.Background()
 	js := f.series(f.J, "s1", "j", "attached", "auto", 1)
 	f.series(f.K, "s2", "k", "attached", "auto", 1)
@@ -525,7 +546,7 @@ func TestBusy(t *testing.T) {
 		f.exec(`DELETE FROM tasks WHERE id = $1`, task)
 	}
 	imp := one[uuid.UUID](f, `INSERT INTO imports (user_id, format, file_sha256, state) VALUES ($1, 'mihon_backup', 'x', 'applying') RETURNING id`, f.A)
-	f.exec(`INSERT INTO import_items (import_id, idx, title, source_compat_id, series_key, chapters, entry_id) VALUES ($1, 0, 'x', 's', 'k', '[]', 'ej')`, imp)
+	f.exec(`INSERT INTO import_items (import_id, idx, title, source_compat_id, series_key, chapters, entry_id) VALUES ($1, 0, 'x', 's', 'k', '[]', 'ek')`, imp)
 	busy("an import that is about to add it")
 	f.exec(`UPDATE imports SET state = 'done'`)
 	// Somebody holds a lock on a chapter for longer than a join waits.
@@ -583,9 +604,11 @@ func (f *fixture) full() {
 
 // TestInterrupted ends a join before each of its steps, and before the commit:
 // nothing has changed, and the next attempt joins the works.
-func TestInterrupted(t *testing.T) {
+func TestInterrupted(t *testing.T) { bothSides(t, testInterrupted) }
+
+func testInterrupted(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	ctx := context.Background()
 	f.full()
 	id, before := f.found(), f.dump()
@@ -634,8 +657,12 @@ func TestInterrupted(t *testing.T) {
 	}
 	// The record has every kind of row the joined work had, and goes with
 	// its user.
+	details := ""
+	if side == "unmatched" {
+		details = "work_source_details "
+	}
 	f.want("recorded", one[string](f, `SELECT string_agg(DISTINCT table_name COLLATE "C", ' ' ORDER BY table_name COLLATE "C") FROM work_join_rows WHERE side = 'joined'`),
-		"bookmarks chapter_files chapters chapters_moved continue_points history_hidden import_items library_entries progress reader_settings source_chapters source_series work_source_matches works")
+		"bookmarks chapter_files chapters chapters_moved continue_points history_hidden import_items library_entries progress reader_settings source_chapters source_series "+details+"work_source_matches works")
 	f.exec(`DELETE FROM users WHERE id = $1`, f.B)
 	if n := one[int](f, `SELECT count(*) FROM work_join_rows WHERE data::text LIKE '%' || $1::uuid || '%'`, f.B); n != 0 {
 		t.Errorf("%d rows of a deleted user are left", n)
@@ -704,9 +731,11 @@ func TestThreeWorks(t *testing.T) {
 // TestRandomLibraries joins made-up pairs and checks what must hold for each:
 // nothing read becomes unread, no date is lost, "Continue" doesn't move back,
 // every bookmark, file and chapter number is there.
-func TestRandomLibraries(t *testing.T) {
+func TestRandomLibraries(t *testing.T) { bothSides(t, testRandomLibraries) }
+
+func testRandomLibraries(t *testing.T, side string) {
 	t.Parallel()
-	f := newFixture(t)
+	f := newFixtureOf(t, side)
 	users := []uuid.UUID{f.A, f.B}
 	for seed := range uint64(60) {
 		r := rand.New(rand.NewPCG(seed, 1)) //nolint:gosec // a test's data

@@ -58,6 +58,14 @@ func Normalize(s string) string {
 	return b.String()
 }
 
+// SameTitle reports whether two titles differ in nothing but upper and lower
+// case and spaces. Unlike Normalize it keeps punctuation and diacritics, which
+// can be all that tells a series from its sequel.
+func SameTitle(a, b string) bool {
+	fold := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(norm.NFC.String(s))), " ") }
+	return fold(a) != "" && fold(a) == fold(b)
+}
+
 // Similarity scores how alike two titles are, from 0 to 1: 1 when they
 // normalize the same; otherwise the best of an edit-distance ratio and a
 // word-set ratio (which forgives reordered or extra words such as a

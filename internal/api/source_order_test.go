@@ -23,6 +23,7 @@ import (
 	"github.com/panelarr/server/internal/imagecache"
 	"github.com/panelarr/server/internal/importer/mihonbackup/backuptest"
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/plugins"
 )
 
@@ -304,20 +305,166 @@ func TestCoversTakeImageSlots(t *testing.T) {
 	}
 }
 
+// slotFree tells whether an image slot of fake:1001 is free now.
+func slotFree(h *harness) bool {
+	key := h.limits.For(plugins.ImageKey("fake:1001"))
+	if !key.TryAcquire() {
+		return false
+	}
+	key.ReleaseQueued()
+	return true
+}
+
+// Covers that wait for the rate leave the slots to the pages people read.
+func TestCoverWaitsForRateWithoutSlot(t *testing.T) {
+	t.Parallel()
+	limit := oneSlot()
+	limit.MaxImageConcurrencyPerSource = 1
+	limit.ImageRateLimit = perSecond(1)
+	limit.ImageRateLimit.Period = durationpb.New(3 * time.Second)
+	src, wrap := ordered(limit)
+	f := newLibraryFixture(t, wrap)
+	if res := f.user.do(http.MethodGet, coverLink("test:1"), nil); res.status != 200 {
+		t.Fatalf("%d", res.status)
+	}
+	done := make(chan int, 1)
+	go func() { done <- f.user.do(http.MethodGet, coverLink("test:2"), nil).status }()
+	time.Sleep(300 * time.Millisecond) // it is in line by now
+	free := slotFree(f.h)
+	if len(src.asked()) == 1 && !free {
+		t.Error("the cover holds the slot while it waits for the rate")
+	}
+	if status := <-done; status != 200 {
+		t.Errorf("the cover: %d", status)
+	}
+}
+
+// Of the covers that wait for an image slot one is in line for it, without
+// using up the rate for the others, and a page goes before it.
+func TestPageBeforeCoverAtImageSlot(t *testing.T) {
+	t.Parallel()
+	limit := oneSlot()
+	limit.MaxImageConcurrencyPerSource = 1
+	src, wrap := ordered(limit)
+	f := newLibraryFixture(t, wrap)
+	work := addOrbit(t, f.user).Work.Id.String()
+	chs := waitChapters(t, f.user, work, threeChapters)
+	pages := call[apigen.ChapterPages](f.user, http.MethodGet, "/api/v1/chapters/"+chs[0].Id.String()+"/pages", nil, 200)
+	waitQuiet(t, f.h)
+	hold := make(chan struct{})
+	open := sync.OnceFunc(func() { close(hold) })
+	defer open()
+	src.set(func() { src.hold = hold })
+	key := f.h.limits.For(plugins.ImageKey("fake:1001"))
+	var all sync.WaitGroup
+	get := func(path string) {
+		all.Go(func() {
+			if res := f.user.do(http.MethodGet, path, nil); res.status != 200 {
+				t.Errorf("an image: %d", res.status)
+			}
+		})
+	}
+	get(coverLink("test:0"))
+	eventually(t, func() bool { return len(src.asked()) == 1 })
+	for i := range 3 {
+		get(coverLink(fmt.Sprintf("test:%d", i+1)))
+	}
+	eventually(t, func() bool { return key.Waiting() > 0 })
+	time.Sleep(200 * time.Millisecond)
+	if n := key.Waiting(); n != 1 {
+		t.Errorf("%d covers in line for the slot", n)
+	}
+	before := key.Waiting()
+	get(pages.Pages[0].Url)
+	eventually(t, func() bool { return key.Waiting() == before+1 })
+	open()
+	all.Wait()
+	if got := src.asked(); len(got) != 5 || !strings.HasPrefix(got[1], "page:") {
+		t.Errorf("fetched %q", got)
+	}
+}
+
+// Who waits for a source's rate as a person, and who as background work.
+func TestWhoWaitsForRate(t *testing.T) {
+	t.Parallel()
+	const every = 4 * time.Second
+	const source, images = "source:fake:1001", "image:fake:1001"
+	for name, c := range map[string]struct {
+		key    string
+		person bool
+		ask    func(f libraryFixture, lib *library.Service, work, chapter string)
+	}{
+		"a chapter's pages": {source, true, func(f libraryFixture, _ *library.Service, _, chapter string) {
+			f.user.do(http.MethodGet, "/api/v1/chapters/"+chapter+"/pages", nil)
+		}},
+		"a download's list": {source, false, func(f libraryFixture, _ *library.Service, work, chapter string) {
+			f.admin.do(http.MethodPost, "/api/v1/works/"+work+"/downloads", map[string]any{"chapter_ids": []string{chapter}})
+		}},
+		"a download's pages": {images, false, func(f libraryFixture, _ *library.Service, work, chapter string) {
+			f.admin.do(http.MethodPost, "/api/v1/works/"+work+"/downloads", map[string]any{"chapter_ids": []string{chapter}})
+		}},
+		"a cover": {images, false, func(f libraryFixture, _ *library.Service, _, _ string) {
+			f.user.do(http.MethodGet, coverLink("test:1"), nil)
+		}},
+		"an import": {source, false, func(_ libraryFixture, lib *library.Service, _, _ string) {
+			_, _ = lib.QueuedSeries(context.Background(), plugins.Viewer{Admin: true}, library.SourceRef{SourceID: "fake:1001", Key: "/series/1"})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var lib *library.Service
+			f := newLibraryFixtureOn(t, newHarness(t, func(d *Deps) { lib = d.Library }))
+			work := addOrbit(t, f.user).Work.Id.String()
+			chapter := waitChapters(t, f.user, work, threeChapters)[0].Id.String()
+			waitQuiet(t, f.h)
+
+			f.h.limits.Set(c.key, limits.Limit{Concurrency: 1, Every: every, Burst: 1})
+			key := f.h.limits.For(c.key)
+			if err := key.Wait(context.Background(), limits.Person); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); c.ask(f, lib, work, chapter) }()
+			// A person's next request comes after those of other people, not
+			// after background work.
+			behind := false
+			for deadline := time.Now().Add(every / 4); !behind && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				behind = key.Delay() > every
+			}
+			if behind != c.person {
+				t.Errorf("waits as a person: %v", behind)
+			}
+			<-done
+		})
+	}
+}
+
 // A cover whose turn can't come in time says that the source is busy.
 func TestCoverTooLate(t *testing.T) {
 	t.Parallel()
 	limit := oneSlot()
+	limit.MaxImageConcurrencyPerSource = 1
 	limit.ImageRateLimit = perSecond(1)
 	limit.ImageRateLimit.Period = durationpb.New(time.Hour)
 	_, wrap := ordered(limit)
 	f := newLibraryFixture(t, wrap)
 	if res := f.user.do(http.MethodGet, coverLink("test:1"), nil); res.status != 200 {
-		t.Fatalf("%d %s", res.status, res.body)
+		t.Fatalf("%d", res.status)
 	}
-	res := f.user.do(http.MethodGet, coverLink("test:2"), nil)
-	if res.status != 429 || res.problem(t).Code != "source_busy" || res.header.Get("Retry-After") == "" {
-		t.Errorf("%d %q", res.status, res.header)
+	begin := time.Now()
+	for _, ref := range []string{"test:2", "test:3"} {
+		res := f.user.do(http.MethodGet, coverLink(ref), nil)
+		if res.status != 429 || res.problem(t).Code != "source_busy" || res.header.Get("Retry-After") == "" {
+			t.Errorf("%s: %d %q", ref, res.status, res.header)
+		}
+	}
+	// It leaves nothing taken: the next one is told at once, too, and the
+	// slot is free.
+	if took := time.Since(begin); took > 20*time.Second {
+		t.Errorf("told after %s", took)
+	}
+	if !slotFree(f.h) {
+		t.Error("the image slot is still taken")
 	}
 	// One that is there already needs no turn.
 	if res := f.user.do(http.MethodGet, coverLink("test:1"), nil); res.status != 200 {

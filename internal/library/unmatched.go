@@ -71,12 +71,22 @@ func (s *Service) CoverTurn(ctx context.Context, sourceID string) (done func(), 
 		}
 		return ErrSourceBusy
 	}
-	key := s.limits.For(name)
-	if err := key.Acquire(ctx, limits.Background); err != nil {
+	// The rate first, then the slot: a cover that holds a slot while it waits
+	// for the rate would keep a page from it. One cover at a time does both, or
+	// many could have their turn at the rate, wait for a slot, and then go at
+	// once.
+	front := "cover:" + sourceID
+	s.limits.Set(front, limits.Limit{Concurrency: 1})
+	first := s.limits.For(front)
+	if err := first.Acquire(ctx, limits.Background); err != nil {
 		return nil, busy(err)
 	}
+	defer first.Release()
+	key := s.limits.For(name)
 	if err := key.Wait(ctx, limits.Background); err != nil {
-		key.Release()
+		return nil, busy(err)
+	}
+	if err := key.Acquire(ctx, limits.Background); err != nil {
 		return nil, busy(err)
 	}
 	return key.Release, nil

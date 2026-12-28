@@ -51,6 +51,7 @@ Everything that waits at a source stands in one line, for a slot as for the sour
 - **People go first**, each class in the order they came. A call that is going on is never cut short, so with one slot a person waits for that one to end.
 - **Background work isn't shut out:** while it waits, it gets a turn after every four people, however many more come.
 - **Tasks and imports take turns** among the background work. A task holds no slot while it waits; one is kept for it when its turn comes (see [Background work](configuration.md#background-work)).
+- **Covers wait for the rate first and take a slot only then**, one cover at a time, so a cover that waits doesn't keep a slot from a page.
 - **Who gives up leaves the line** without using a turn: a person after 10 seconds, a cover after 30, and a cover nobody's browser waits for any more at once. A wait for the rate that can't end in time isn't begun. A cover without a turn answers `429 source_busy` (a work's own cover `502 image_unavailable`), and the next request for it tries again.
 
 What this doesn't do: a download keeps its slot at the source for the whole chapter, so where a source has only one, people may find it busy during a download. Downloaded pages keep the image rate but take no image slot.

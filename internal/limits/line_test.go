@@ -57,6 +57,31 @@ func TestLineOrder(t *testing.T) {
 	}
 }
 
+// People who went before background work that left don't count for the one that
+// comes later.
+func TestLineCountsAnew(t *testing.T) {
+	var l line
+	people := func(n int) {
+		t.Helper()
+		for range n {
+			l.join(Person, last)
+			if w := l.next(); w == nil || w.who != Person {
+				t.Fatal("not a person's turn")
+			}
+		}
+	}
+	gone := l.join(Background, last)
+	people(3)
+	l.leave(gone)
+	people(1)
+	l.join(Background, last)
+	people(4)
+	l.join(Person, last)
+	if l.next().who != Background {
+		t.Fatal("not the background's turn")
+	}
+}
+
 // A person gets the next free slot, before background callers and a slot
 // kept for queued work, which take turns.
 func TestPersonBeforeBackground(t *testing.T) {

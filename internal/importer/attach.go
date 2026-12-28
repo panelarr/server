@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/store/db"
 )
 
@@ -76,6 +78,33 @@ func (s *Service) Attach(ctx context.Context, userID, id uuid.UUID) (db.Import, 
 
 // attachItem asks again for the source of one applied series.
 func (s *Service) attachItem(ctx context.Context, m *matcher, _ db.Import, it db.ImportItem) error {
+	err := s.attachQueuedItem(ctx, m, it)
+	if err == nil || ctx.Err() != nil || !it.WorkID.Valid {
+		return err
+	}
+	// A work deleted while its source was asked isn't a failure of the run.
+	if _, gone := s.st.ShareWork(ctx, it.WorkID.UUID); !errors.Is(gone, pgx.ErrNoRows) {
+		return err
+	}
+	cur, gerr := s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: it.ImportID, Idx: it.Idx})
+	if errors.Is(gerr, pgx.ErrNoRows) {
+		return nil
+	}
+	if gerr != nil {
+		return errors.Join(err, gerr)
+	}
+	return s.st.SetImportItemAttach(ctx, db.SetImportItemAttachParams{
+		ImportID: cur.ImportID, Idx: cur.Idx, Result: cur.Result, WorkID: cur.WorkID, SourceID: cur.SourceID,
+		Message: cur.Message, Unplaced: cur.Unplaced, Pending: cur.Pending, PendingChapters: cur.PendingChapters, PendingUntil: cur.PendingUntil,
+	})
+}
+
+func (s *Service) attachQueuedItem(ctx context.Context, m *matcher, it db.ImportItem) error {
+	// Before anything attaches the series: what the work has now is what
+	// could have been placed.
+	if err := s.keepGivenUp(ctx, it); err != nil {
+		return err
+	}
 	set := db.SetImportItemAttachParams{
 		ImportID: it.ImportID, Idx: it.Idx, Attach: attachWanted, Result: it.Result, WorkID: it.WorkID, SourceID: it.SourceID,
 		Message: it.Message, Unplaced: it.Unplaced, Pending: it.Pending, PendingChapters: it.PendingChapters, PendingUntil: it.PendingUntil,
@@ -160,6 +189,94 @@ func (s *Service) attachItem(ctx context.Context, m *matcher, _ db.Import, it db
 		}
 	}
 	return nil
+}
+
+// keepGivenUp restores, for a series applied by a version that dropped the
+// chapters it gave up on, those with a number the work doesn't have. They are
+// kept as given up, for reviveChapters. Chapters the work has are left alone:
+// they may have been placed, and marked unread since.
+func (s *Service) keepGivenUp(ctx context.Context, it db.ImportItem) error {
+	if !it.WorkID.Valid || it.List != nil {
+		return nil // lists never give up
+	}
+	return s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := lockWork(ctx, q, it.WorkID.UUID); err != nil {
+			return err
+		}
+		row, err := q.LockImportItem(ctx, db.LockImportItemParams{ImportID: it.ImportID, Idx: it.Idx})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		cur := row.ImportItem
+		if cur.Attach != attachQueued || cur.WorkID != it.WorkID || cur.Pending != 0 || cur.PendingChapters != nil {
+			return nil
+		}
+		var all, numbered []Chapter
+		if err := json.Unmarshal(cur.Chapters, &all); err != nil {
+			return err
+		}
+		for _, c := range all {
+			if c.Number >= 0 {
+				numbered = append(numbered, c)
+			}
+		}
+		// Only chapters without a number were never waiting.
+		if int(cur.Unplaced) <= len(all)-len(numbered) {
+			return nil
+		}
+		nums, err := q.ChapterNumbers(ctx, it.WorkID.UUID)
+		if err != nil {
+			return err
+		}
+		has := make(map[float64]bool, len(nums))
+		for _, n := range nums {
+			has[n.Number] = true
+		}
+		numbered = slices.DeleteFunc(numbered, func(c Chapter) bool { return has[number(c.Number)] })
+		if len(numbered) == 0 {
+			return nil
+		}
+		raw, err := json.Marshal(numbered)
+		if err != nil {
+			return err
+		}
+		return q.SetImportItemPending(ctx, db.SetImportItemPendingParams{
+			ImportID: cur.ImportID, Idx: cur.Idx, Placed: cur.Placed, Unplaced: cur.Unplaced, Message: cur.Message,
+			PendingChapters: raw, ReadNumbers: cur.ReadNumbers, ReadMarked: cur.ReadMarked,
+		})
+	})
+}
+
+// stillOffered reports whether the source is still listed, asking its plugin
+// anew: one that stopped offering a source (its language was turned off, say)
+// answers for its series as for one it doesn't have. When in doubt it isn't,
+// so that the series can be asked again. A run asks once per source.
+func (s *Service) stillOffered(ctx context.Context, m *matcher, sourceID string) bool {
+	if offered, ok := m.offered[sourceID]; ok {
+		return offered
+	}
+	pv := m.v.Plugins()
+	offered := false
+	src, err := s.host.Source(ctx, sourceID, pv)
+	if err == nil {
+		var p plugins.Plugin
+		if p, err = s.host.Sync(ctx, src.PluginID); err == nil && p.Health != "down" {
+			_, err = s.host.Source(ctx, sourceID, pv)
+			offered = err == nil
+		}
+	}
+	if err != nil && !errors.Is(err, plugins.ErrNotFound) {
+		s.log.WarnContext(ctx, "import: check that a source is still offered", "source", sourceID, "err", err)
+		return false
+	}
+	if m.offered == nil {
+		m.offered = map[string]bool{}
+	}
+	m.offered[sourceID] = offered
+	return offered
 }
 
 // reviveChapters puts back among the waiting chapters those that only the

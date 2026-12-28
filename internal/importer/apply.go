@@ -480,7 +480,7 @@ func (s *Service) attachSource(ctx context.Context, m *matcher, it db.ImportItem
 	case state != library.ImportUnavailable:
 	case errors.Is(failed, errGivenUp):
 		why = whyNotTried
-	case noSuchSeries(failed):
+	case noSuchSeries(failed) && s.stillOffered(ctx, m, sourceID):
 		why = whyNoSuchSeries
 	default:
 		why = whyUnavailable
@@ -1193,10 +1193,7 @@ func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	if imp.State != StatePreview {
 		// Applied already: apply this series now.
 		err := s.applyChosen(ctx, m, imp, idx)
-		if replacing {
-			err = s.keepOldChoice(ctx, it, choice.EntryID, err)
-		}
-		if err != nil {
+		if err = s.keepOldChoice(ctx, it, choice.EntryID, err); err != nil {
 			return db.ImportItem{}, err
 		}
 		s.schedulePending(ctx, id, userID)
@@ -1239,7 +1236,7 @@ func (s *Service) keepOldChoice(ctx context.Context, before db.ImportItem, entry
 		}
 	}
 	if err := s.st.RestoreImportItem(ctx, db.RestoreImportItemParams{
-		ImportID: before.ImportID, Idx: before.Idx, Chosen: entryID, Outcome: before.Outcome, WorkID: before.WorkID, EntryID: before.EntryID,
+		ImportID: before.ImportID, Idx: before.Idx, Chosen: entryID, Outcome: before.Outcome, Result: before.Result, WorkID: before.WorkID, EntryID: before.EntryID,
 		SourceID: before.SourceID, SourceState: before.SourceState, Message: before.Message, Added: before.Added, AppliedAt: before.AppliedAt,
 	}); err != nil {
 		return errors.Join(failed, err)

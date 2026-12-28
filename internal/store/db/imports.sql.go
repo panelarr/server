@@ -1812,14 +1812,15 @@ func (q *Queries) ResetImportItems(ctx context.Context, arg ResetImportItemsPara
 }
 
 const restoreImportItem = `-- name: RestoreImportItem :exec
-UPDATE import_items SET outcome = $1, work_id = $2, entry_id = $3, source_id = $4,
-    source_state = $5, message = $6, added = $7, applied_at = $8
-WHERE import_id = $9 AND idx = $10 AND result = '' AND entry_id = $11
+UPDATE import_items SET outcome = $1, result = $2, work_id = $3, entry_id = $4, source_id = $5,
+    source_state = $6, message = $7, added = $8, applied_at = $9
+WHERE import_id = $10 AND idx = $11 AND result = '' AND entry_id = $12
   AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE)
 `
 
 type RestoreImportItemParams struct {
 	Outcome     string
+	Result      string
 	WorkID      uuid.NullUUID
 	EntryID     string
 	SourceID    string
@@ -1837,6 +1838,7 @@ type RestoreImportItemParams struct {
 func (q *Queries) RestoreImportItem(ctx context.Context, arg RestoreImportItemParams) error {
 	_, err := q.db.Exec(ctx, restoreImportItem,
 		arg.Outcome,
+		arg.Result,
 		arg.WorkID,
 		arg.EntryID,
 		arg.SourceID,

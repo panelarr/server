@@ -326,9 +326,12 @@ doesn't come back to it. The import counts these series (`without_source`) and e
 `POST /me/imports/{id}/attach` does, on an applied import: it runs as `applying` over those
 series only, asks each source again (those asked in vain last), and attaches by the rules above. It adds no work and
 places no chapter twice. What it adds is the reading only the source's own chapters can take: chapters without a
-number, and waiting chapters that were given up on meanwhile. It needs `may_add` or `may_manage_matches`. A series
+number, and waiting chapters that were given up on meanwhile. For a series applied before attaching again existed,
+those given up on were only counted: it takes back the numbered ones the work has no chapter for. The others are left
+as they are, since they may have been placed and marked unread since. It needs `may_add` or `may_manage_matches`. A series
 whose work is gone, or out of the user's library, is dropped from what can be asked again; one whose source still
-doesn't answer, or isn't usable now, stays.
+doesn't answer, or isn't usable now, stays. A source that stopped listing itself (its language was turned off, say)
+answers for a series as for one it doesn't have, so before believing that, the source's list is refreshed.
 
 Attaching a series by hand on its work (`POST /works/{id}/series`) is the other way, and needs
 `may_manage_matches`: an account that may only add works can ask the source again, but can't attach by hand.
@@ -400,6 +403,8 @@ chapter the user marks unread later stays unread.
 - Before apply, the series then waits for apply with the others.
 - After apply (`done`, `failed` or `cancelled`), it is applied at once, chapters and all, without uploading the
   backup again.
+- A choice that fails, or is refused, leaves the series as it was: not found, waiting for a choice or skipped. It can
+  be made again.
 - An applied series can't be resolved again: what it imported is the user's own to change.
 - A series that goes to a work without a [metadata entry](matching.md#works-without-a-metadata-entry) takes an entry in place of it in one step,
   while it isn't applied or skipped. Skipping it first would lose that work: no choice can name it. A refused choice

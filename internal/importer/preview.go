@@ -216,6 +216,8 @@ type matcher struct {
 	read func(context.Context, plugins.Viewer, library.SourceRef) (*sourcev1.Series, error)
 	// timeouts in a row looking up IDs, by site.
 	timeouts map[string]int
+	// offered is what stillOffered found, by source.
+	offered map[string]bool
 }
 
 func (s *Service) newMatcher(v library.Viewer) *matcher {

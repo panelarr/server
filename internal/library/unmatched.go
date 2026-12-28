@@ -147,7 +147,9 @@ func (s *Service) addUnmatched(ctx context.Context, v Viewer, sourceID string, s
 		return Added{}, ErrSeriesRefused
 	}
 	s.log.InfoContext(ctx, "work added without metadata", "component", "audit", "actor", v.UserID, "work", out.Work.ID, "source", sourceID)
-	s.hub.Publish("library.changed", map[string]any{"work_id": out.Work.ID}, events.Audience{Users: []uuid.UUID{v.UserID}})
+	if out.New {
+		s.hub.Publish("library.changed", map[string]any{"work_id": out.Work.ID}, events.Audience{Users: []uuid.UUID{v.UserID}})
+	}
 	s.hooks.SeriesAttached(ctx, series, false)
 	s.notify(ctx, out.Work.ID)
 	return out, nil
@@ -155,31 +157,24 @@ func (s *Service) addUnmatched(ctx context.Context, v Viewer, sourceID string, s
 
 // createUnmatched creates the work with its series attached, in the user's
 // library. In one transaction: a work without an entry always starts with the
-// series it is known by.
+// series it is known by. A work that lost this series with its source gets it
+// back instead.
 func createUnmatched(ctx context.Context, q *db.Queries, userID uuid.UUID, sourceID string, se *sourcev1.Series) (Added, db.SourceSeries, error) {
 	fail := func(err error) (Added, db.SourceSeries, error) { return Added{}, db.SourceSeries{}, err }
 	se = storable(se)
-	title := se.GetTitle()
-	if title == "" {
-		title = se.GetKey()
+	if se.GetTitle() == "" {
+		se.Title = se.GetKey()
 	}
-	status := workStatus(se.GetStatus())
-	w, err := q.InsertUnmatchedWork(ctx, db.InsertUnmatchedWorkParams{
-		Title: title, SortTitle: textmatch.Normalize(title), Status: status, CoverUrl: se.GetCoverUrl(),
-	})
+	w, err := q.StrandedWorkOfSeries(ctx, db.StrandedWorkOfSeriesParams{SourceID: sourceID, Key: se.GetKey()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		w, err = insertUnmatched(ctx, q, sourceID, se)
+	}
 	if err != nil {
 		return fail(err)
 	}
-	if err := q.InsertWorkSourceDetails(ctx, db.InsertWorkSourceDetailsParams{
-		WorkID: w.ID, SourceID: sourceID, Key: se.GetKey(), Title: title, AltTitles: se.GetAltTitles(),
-		Authors: se.GetAuthors(), Artists: se.GetArtists(), Genres: se.GetGenres(),
-		Description: se.GetDescription(), Status: status, CoverRef: se.GetCoverUrl(),
-	}); err != nil {
-		return fail(err)
-	}
 	series, err := q.UpsertSourceSeries(ctx, db.UpsertSourceSeriesParams{
-		WorkID: w.ID, SourceID: sourceID, Key: se.GetKey(), Title: title, Url: se.GetUrl(), CoverRef: se.GetCoverUrl(),
-		State: StateAttached, Origin: OriginManual, Score: 1, Evidence: Evidence{MatchedTitle: title, TitleScore: 1}.json(),
+		WorkID: w.ID, SourceID: sourceID, Key: se.GetKey(), Title: se.GetTitle(), Url: se.GetUrl(), CoverRef: se.GetCoverUrl(),
+		State: StateAttached, Origin: OriginManual, Score: 1, Evidence: Evidence{MatchedTitle: se.GetTitle(), TitleScore: 1}.json(),
 	})
 	if err != nil {
 		return fail(err)
@@ -189,11 +184,32 @@ func createUnmatched(ctx context.Context, q *db.Queries, userID uuid.UUID, sourc
 	}); err != nil {
 		return fail(err)
 	}
+	out := Added{Work: w, New: true}
 	le, err := q.AddLibraryEntry(ctx, db.AddLibraryEntryParams{UserID: userID, WorkID: w.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		out.New = false
+		le, err = q.GetLibraryEntry(ctx, db.GetLibraryEntryParams{UserID: userID, WorkID: w.ID})
+	}
 	if err != nil {
 		return fail(err)
 	}
-	return Added{Work: w, AddedAt: le.AddedAt, New: true}, series, nil
+	out.AddedAt = le.AddedAt
+	return out, series, nil
+}
+
+func insertUnmatched(ctx context.Context, q *db.Queries, sourceID string, se *sourcev1.Series) (db.Work, error) {
+	status := workStatus(se.GetStatus())
+	w, err := q.InsertUnmatchedWork(ctx, db.InsertUnmatchedWorkParams{
+		Title: se.GetTitle(), SortTitle: textmatch.Normalize(se.GetTitle()), Status: status, CoverUrl: se.GetCoverUrl(),
+	})
+	if err != nil {
+		return db.Work{}, err
+	}
+	return w, q.InsertWorkSourceDetails(ctx, db.InsertWorkSourceDetailsParams{
+		WorkID: w.ID, SourceID: sourceID, Key: se.GetKey(), Title: se.GetTitle(), AltTitles: se.GetAltTitles(),
+		Authors: se.GetAuthors(), Artists: se.GetArtists(), Genres: se.GetGenres(),
+		Description: se.GetDescription(), Status: status, CoverRef: se.GetCoverUrl(),
+	})
 }
 
 // storable is what a source said without NUL characters, which PostgreSQL

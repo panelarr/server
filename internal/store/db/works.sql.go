@@ -815,6 +815,42 @@ func (q *Queries) SetSourceSeriesState(ctx context.Context, arg SetSourceSeriesS
 	return i, err
 }
 
+const strandedWorkOfSeries = `-- name: StrandedWorkOfSeries :one
+SELECT works.id, works.meta_entry_id, works.title, works.sort_title, works.type, works.status, works.content_rating, works.year, works.original_language, works.cover_url, works.meta_synced_at, works.created_at, works.updated_at FROM work_source_details d
+JOIN works ON works.id = d.work_id
+WHERE d.source_id = $1 AND d.key = $2 AND works.meta_entry_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM source_series s WHERE s.work_id = works.id AND s.state = 'attached')
+ORDER BY works.created_at, works.id LIMIT 1 FOR UPDATE OF works
+`
+
+type StrandedWorkOfSeriesParams struct {
+	SourceID string
+	Key      string
+}
+
+// The work without an entry that was added as this series and has none
+// attached any more: its source was removed, and may be back.
+func (q *Queries) StrandedWorkOfSeries(ctx context.Context, arg StrandedWorkOfSeriesParams) (Work, error) {
+	row := q.db.QueryRow(ctx, strandedWorkOfSeries, arg.SourceID, arg.Key)
+	var i Work
+	err := row.Scan(
+		&i.ID,
+		&i.MetaEntryID,
+		&i.Title,
+		&i.SortTitle,
+		&i.Type,
+		&i.Status,
+		&i.ContentRating,
+		&i.Year,
+		&i.OriginalLanguage,
+		&i.CoverUrl,
+		&i.MetaSyncedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateWorkDisplay = `-- name: UpdateWorkDisplay :one
 UPDATE works SET meta_entry_id = $1::text, title = $2, sort_title = $3, type = $4,
     status = $5, content_rating = $6, year = $7, original_language = $8,

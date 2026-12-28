@@ -588,6 +588,9 @@ type Querier interface {
 	// Leases are written and compared by the database's clock, so that of the
 	// machine running the task doesn't matter.
 	StartTask(ctx context.Context, arg StartTaskParams) (Task, error)
+	// The work without an entry that was added as this series and has none
+	// attached any more: its source was removed, and may be back.
+	StrandedWorkOfSeries(ctx context.Context, arg StrandedWorkOfSeriesParams) (Work, error)
 	TaskJoinCounts(ctx context.Context, taskID uuid.NullUUID) (TaskJoinCountsRow, error)
 	TaskJoins(ctx context.Context, taskID uuid.NullUUID) ([]WorkJoin, error)
 	TaskStats(ctx context.Context) ([]TaskStatsRow, error)

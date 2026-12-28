@@ -148,6 +148,29 @@ func TestWithoutEntryUsesWhatIsThere(t *testing.T) {
 	}
 }
 
+// TestSourceComesBack: the series of a removed source go with it. Added
+// again once it is back, the series is the same work.
+func TestSourceComesBack(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	w := addOrbit(t, f)
+	if _, err := f.st.Pool.Exec(ctx, `DELETE FROM source_series`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.lib.AddFromSource(ctx, f.user, orbit, true)
+	if err != nil || res.Added == nil || res.Added.New || res.Added.Work.ID != w.ID {
+		t.Fatalf("again: %v %+v", err, res)
+	}
+	got, err := f.lib.Get(ctx, f.user, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if en := sourceOf(t, got, "fake:1001"); en.Attached == nil || en.Attached.Key != orbit.Key {
+		t.Errorf("attached %+v", en)
+	}
+}
+
 // TestWithoutEntryIsNoWayAroundARating: a series that clearly is an entry
 // above the user's ceiling, or attached only to a work they may not see,
 // isn't added without its rating. The answer is the same for both.

@@ -40,7 +40,7 @@ What happens, in order:
 
 1. A clear entry is used, as without `without_entry`.
 2. A work that has this series attached is used: one in the user's library first, then one with an entry, then the oldest, and only one the user may see.
-3. Otherwise a work without an entry is created with the series attached, and what the source says about it: title, other titles, authors, artists, description, genres, status and cover. Steps 2 and 3 hold a lock on the source and the series' key, so people who add it at the same moment share one work.
+3. Otherwise a work without an entry is created with the series attached, and what the source says about it: title, other titles, authors, artists, description, genres, status and cover. A work made from this series earlier that lost it, because its source was removed and is back, gets it again instead. Steps 2 and 3 hold a lock on the source and the series' key, so people who add it at the same moment share one work.
 
 The add is refused (`series_refused`) when the series clearly is an entry above the user's ceiling or the instance's limit (dropping the metadata would drop its rating), when only works the user may not see have it, and when the instance hides unrated works. The answer is the same each time, so that it says nothing about works the user may not see.
 

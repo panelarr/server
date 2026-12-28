@@ -27,6 +27,15 @@ LEFT JOIN library_entries ON library_entries.work_id = works.id AND library_entr
 WHERE source_series.source_id = @source_id AND source_series.key = @key AND source_series.state = 'attached'
 ORDER BY (library_entries.user_id IS NULL), (works.meta_entry_id IS NULL), works.created_at, works.id;
 
+-- name: StrandedWorkOfSeries :one
+-- The work without an entry that was added as this series and has none
+-- attached any more: its source was removed, and may be back.
+SELECT works.* FROM work_source_details d
+JOIN works ON works.id = d.work_id
+WHERE d.source_id = @source_id AND d.key = @key AND works.meta_entry_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM source_series s WHERE s.work_id = works.id AND s.state = 'attached')
+ORDER BY works.created_at, works.id LIMIT 1 FOR UPDATE OF works;
+
 -- name: InsertUnmatchedWork :one
 -- A work without an entry, and so without a content rating.
 INSERT INTO works (title, sort_title, status, cover_url)

@@ -329,6 +329,9 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	}
 	w, err := s.st.GetWork(ctx, p.WorkID)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if p.Retry != "" {
+			return map[string]any{"status": retrySkipped}, nil // deleted meanwhile
+		}
 		return nil, queue.Permanent(ErrNotFound)
 	}
 	if err != nil {

@@ -60,5 +60,9 @@ FROM tasks WHERE kind = 'match.source' AND payload->>'retry' = @retry::text
 GROUP BY 1, 2, 3;
 
 -- name: CancelRetriedTasks :exec
+-- Not the tasks of "pending" works: somebody asked to match those again and
+-- joined the task, which is theirs too now.
 UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
-WHERE kind = 'match.source' AND state = 'queued' AND payload->>'retry' = @retry::text;
+WHERE kind = 'match.source' AND state = 'queued' AND payload->>'retry' = @retry::text
+    AND NOT EXISTS (SELECT 1 FROM work_source_matches m WHERE m.status = 'pending'
+        AND m.work_id = (payload->>'work_id')::uuid AND m.source_id = payload->>'source_id');

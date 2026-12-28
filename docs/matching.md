@@ -36,7 +36,7 @@ A source that is down for a while (or its site shows a challenge, or the browser
 - It queues one task per work and source, at the priority of an import: behind everything people do and behind downloads, within each source's limits. A work that already has a task waiting gets no second one, however often the job is started.
 - A source that **fails 10 works in a row** is left alone for the rest of the run: its other works stay failed and aren't asked, and the run's notes say so. Run the job again later.
 - A work matched by hand while it waits is left as it is.
-- The run stays until its searches have ended and then says per source how many were asked again and how they ended. **Cancelling** it drops the searches that haven't started. **Stopping the server** doesn't: the queued searches continue after the restart (the run is marked interrupted; running the job again takes what has no task).
+- The run stays until its searches have ended and then says per source how many were asked again and how they ended. **Cancelling** it drops the searches that haven't started, except those of works somebody asked to match again meanwhile. **Stopping the server** doesn't drop any: the queued searches continue after the restart (the run is recorded as cancelled, or as failed, "interrupted", if the server didn't stop cleanly; running the job again takes what has no task).
 
 ## Searching the sources
 

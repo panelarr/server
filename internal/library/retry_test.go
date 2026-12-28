@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
@@ -359,6 +360,110 @@ func TestRetryMatchedMidSearch(t *testing.T) {
 				t.Errorf("%d series", n)
 			}
 		})
+	}
+}
+
+// TestRetryCancelKeepsRematch: a person's "match again" joins the queued
+// search; cancelling the run must not take it from them.
+func TestRetryCancelKeepsRematch(t *testing.T) {
+	t.Parallel()
+	f, _ := newOutage(t)
+	ctx := context.Background()
+	failedWorks(t, f, 2, upSource)
+	theirs := f.numbered(t, 1)
+	m := jobs.NewManager(f.st, events.NewHub(), nil, nil)
+	m.Register(f.lib.RetryFailedJob(20 * time.Millisecond))
+	runCtx, stop := context.WithCancel(ctx)
+	if err := m.Start(runCtx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stop(); m.Wait() })
+	if err := f.q.SetPaused(library.KindMatchSource, true); err != nil {
+		t.Fatal(err)
+	}
+	run, err := m.RunNow(ctx, "works.rematch-failed", nil, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the searches to be queued", func() bool { return f.count(t, liveSearches) == 2 })
+	if _, err := f.lib.Rematch(ctx, theirs, f.admin(t).UserID, false); err != nil {
+		t.Fatal(err)
+	}
+	// Both sources are asked for them; one task is the run's.
+	eventually(t, "their searches", func() bool { return f.count(t, liveSearches) == 3 })
+	if _, err := m.Cancel(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the run's other search to be dropped", func() bool { return f.count(t, liveSearches) == 2 })
+	if err := f.q.SetPaused(library.KindMatchSource, false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "their searches to end", func() bool { return f.count(t, liveSearches) == 0 })
+	if n := f.count(t, `SELECT count(*) FROM work_source_matches WHERE work_id = $1 AND status = 'pending'`, theirs); n != 0 {
+		t.Errorf("%d left pending with no task", n)
+	}
+}
+
+// TestRetryDeletedWork: a work deleted while it waits didn't fail.
+func TestRetryDeletedWork(t *testing.T) {
+	t.Parallel()
+	f, _ := newOutage(t)
+	failedWorks(t, f, 2, upSource)
+	if err := f.q.SetPaused(library.KindMatchSource, true); err != nil {
+		t.Fatal(err)
+	}
+	done := startRetry(context.Background(), f, upSource)
+	eventually(t, "the searches to be queued", func() bool { return f.count(t, liveSearches) == 2 })
+	f.exec(t, `DELETE FROM works WHERE id = $1`, f.numbered(t, 1))
+	if err := f.q.SetPaused(library.KindMatchSource, false); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if got := bySource(t, r.out, upSource); r.err != nil || got.Failed != 0 || got.Skipped != 1 {
+		t.Errorf("%+v %v", got, r.err)
+	}
+}
+
+// TestRetryCutOff: a run that ends while it is looking at its searches still
+// says what it knew, and ends with the context's error.
+func TestRetryCutOff(t *testing.T) {
+	t.Parallel()
+	f, _ := newOutage(t)
+	failedWorks(t, f, 2, upSource)
+	if err := f.q.SetPaused(library.KindMatchSource, true); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// From the first report on, the next look waits for the lock.
+	locked := make(chan pgx.Tx, 1)
+	var once sync.Once
+	done := make(chan retryRun, 1)
+	go func() {
+		out, waiting, err := f.lib.RetryFailed(ctx, upSource, 20*time.Millisecond, jobs.ErrCancelled, func([]library.RetrySource) {
+			once.Do(func() {
+				tx, err := f.st.Pool.Begin(context.Background())
+				if err == nil {
+					_, err = tx.Exec(context.Background(), `LOCK TABLE tasks IN ACCESS EXCLUSIVE MODE`)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				locked <- tx
+			})
+		})
+		done <- retryRun{out, waiting, err}
+	}()
+	tx := <-locked
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	eventually(t, "the look to wait", func() bool {
+		return f.count(t, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND query LIKE '-- name: RetriedTasks %'`) > 0
+	})
+	cancel()
+	r := <-done
+	if got := bySource(t, r.out, upSource); !errors.Is(r.err, context.Canceled) || got.Asked != 2 {
+		t.Errorf("%+v %v", got, r.err)
 	}
 }
 

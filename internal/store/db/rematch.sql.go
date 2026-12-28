@@ -15,8 +15,12 @@ import (
 const cancelRetriedTasks = `-- name: CancelRetriedTasks :exec
 UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
 WHERE kind = 'match.source' AND state = 'queued' AND payload->>'retry' = $1::text
+    AND NOT EXISTS (SELECT 1 FROM work_source_matches m WHERE m.status = 'pending'
+        AND m.work_id = (payload->>'work_id')::uuid AND m.source_id = payload->>'source_id')
 `
 
+// Not the tasks of "pending" works: somebody asked to match those again and
+// joined the task, which is theirs too now.
 func (q *Queries) CancelRetriedTasks(ctx context.Context, retry string) error {
 	_, err := q.db.Exec(ctx, cancelRetriedTasks, retry)
 	return err

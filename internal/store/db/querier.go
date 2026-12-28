@@ -55,6 +55,8 @@ type Querier interface {
 	BackdateChapter(ctx context.Context, id uuid.UUID) error
 	CancelImport(ctx context.Context, arg CancelImportParams) (Import, error)
 	CancelQueuedTask(ctx context.Context, id uuid.UUID) (Task, error)
+	// Not the tasks of "pending" works: somebody asked to match those again and
+	// joined the task, which is theirs too now.
 	CancelRetriedTasks(ctx context.Context, retry string) error
 	CancelWorkMatching(ctx context.Context, workID uuid.UUID) error
 	ChapterFileByKey(ctx context.Context, arg ChapterFileByKeyParams) (ChapterFile, error)

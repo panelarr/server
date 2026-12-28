@@ -143,12 +143,23 @@ func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.D
 			asked[w.SourceID]++
 		}
 	}
+	// What to report if the run ends before it first looked.
+	for _, src := range srcs {
+		if n := asked[src.ID]; n > 0 {
+			out = append(out, RetrySource{ID: src.ID, Name: src.Name, Asked: n, Waiting: n})
+		}
+	}
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		now, left, err := s.retryProgress(ctx, retry, srcs, asked)
 		if err != nil {
 			cancelled()
+			// A query cut off by the end of the run doesn't lose what is
+			// known, and needn't fail with the context's error.
+			if ctx.Err() != nil {
+				return out, waiting, ctx.Err()
+			}
 			return nil, waiting, err
 		}
 		out = now

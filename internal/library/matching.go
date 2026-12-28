@@ -460,6 +460,10 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 		return nil, err
 	}
 	msg := fmt.Sprintf("%d candidates", len(cands))
+	if len(cands) == 0 && status == MatchCandidates {
+		// The search found none; one chosen by hand stays.
+		msg = "nothing new found"
+	}
 	if attached != nil {
 		msg = "attached " + attached.Title
 		s.hooks.SeriesAttached(ctx, *attached, s.priorityNow(ctx, t) < 0)

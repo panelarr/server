@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package importer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/store/db"
+)
+
+// Attach starts asking again for the series of one of the user's applied
+// imports that were imported without their source, because it didn't answer.
+// The run is an apply that goes through those series only: it attaches them
+// where apply would have, and places the reading that only their source's
+// chapters could take. Nothing else is applied again.
+func (s *Service) Attach(ctx context.Context, userID, id uuid.UUID) (db.Import, error) {
+	imp, err := s.Get(ctx, userID, id)
+	if err != nil {
+		return db.Import{}, err
+	}
+	switch imp.State {
+	case StateDone, StateCancelled, StateFailed:
+	case StatePreviewing, StateApplying:
+		return db.Import{}, ErrRunning
+	default:
+		return db.Import{}, ErrAttachState
+	}
+	v, err := s.viewer(ctx, userID)
+	if err != nil {
+		return db.Import{}, err
+	}
+	if !mayAttach(v) {
+		return db.Import{}, &NotAllowedError{"your account may not add works or fix matches"}
+	}
+	var n int64
+	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		var err error
+		imp, err = q.StartImportAttach(ctx, db.StartImportAttachParams{ID: id, UserID: userID})
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrAttachState // something is left to apply, or it moved on meanwhile
+		case isUniqueViolation(err):
+			return ErrRunning
+		case err != nil:
+			return err
+		}
+		if n, err = q.QueueImportAttach(ctx, id); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNothingToAttach
+		}
+		return s.enqueueApply(ctx, q, &imp)
+	})
+	if err != nil {
+		return db.Import{}, err
+	}
+	s.log.InfoContext(ctx, "import asking sources again", "component", "audit", "actor", userID, "import", id, "series", n)
+	return imp, nil
+}
+
+// attachItem asks again for the source of one applied series.
+func (s *Service) attachItem(ctx context.Context, m *matcher, _ db.Import, it db.ImportItem) error {
+	set := db.SetImportItemAttachParams{
+		ImportID: it.ImportID, Idx: it.Idx, Attach: attachWanted, Result: it.Result, WorkID: it.WorkID, SourceID: it.SourceID,
+		Message: it.Message, Unplaced: it.Unplaced, Pending: it.Pending, PendingChapters: it.PendingChapters, PendingUntil: it.PendingUntil,
+	}
+	// record writes set, unless the series changed meanwhile.
+	record := func(lock *uuid.UUID) error {
+		return s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+			if lock != nil {
+				if err := lockWork(ctx, q, *lock); err != nil {
+					return err
+				}
+			}
+			row, err := q.LockImportItem(ctx, db.LockImportItemParams{ImportID: it.ImportID, Idx: it.Idx})
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.ImportItem.Attach != attachQueued) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			// Waiting chapters may have been placed since it was read.
+			cur := row.ImportItem
+			set.Unplaced, set.Pending, set.PendingChapters, set.PendingUntil = cur.Unplaced, cur.Pending, cur.PendingChapters, cur.PendingUntil
+			if set.SourceID != "" {
+				if err := reviveChapters(&set, cur); err != nil {
+					return err
+				}
+			}
+			return q.SetImportItemAttach(ctx, set)
+		})
+	}
+	si, err := m.source(ctx, it.SourceCompatID)
+	if err != nil {
+		return err
+	}
+	if !it.WorkID.Valid {
+		set.Attach = "" // the work is gone
+		return record(nil)
+	}
+	if si.usable == nil || !mayAttach(m.v) {
+		return record(nil) // not now
+	}
+	w, err := s.openWork(ctx, m.v, it.WorkID.UUID)
+	switch {
+	case errors.Is(err, library.ErrNotFound):
+		return record(nil)
+	case err != nil:
+		return err
+	case !w.InLibrary:
+		set.Attach = "" // they took it out of their library
+		return record(nil)
+	}
+	state, why, err := s.attachSource(ctx, m, it, w.ID, si.usable.ID)
+	if err != nil {
+		return err
+	}
+	// Why it isn't attached takes the place of why it wasn't before.
+	rest := dropNote(dropNote(it.Message, whyUnavailable), whyNotTried)
+	switch {
+	case why == "":
+		set.Message = rest
+	case rest == "":
+		set.Message = why
+	default:
+		set.Message = joinMessage(why, rest)
+	}
+	switch {
+	case state == library.ImportAttached || state == library.ImportAttachedBefore:
+		set.Attach, set.SourceID, set.WorkID = "", si.usable.ID, uuid.NullUUID{UUID: w.ID, Valid: true}
+		if state == library.ImportAttached {
+			set.Result = ResultApplied
+		}
+	case why != whyUnavailable && why != whyNotTried:
+		set.Attach = "" // it answered, or it isn't to be attached
+	}
+	if err := record(&w.ID); err != nil {
+		return err
+	}
+	if set.Attach == "" && set.Pending > 0 {
+		// The chapters may be known already; else as after apply.
+		if _, _, err := s.placePending(ctx, it.ImportID, it.Idx); err != nil {
+			s.log.WarnContext(ctx, "place imported chapters after attaching", "import", it.ImportID, "idx", it.Idx, "err", err)
+		}
+	}
+	return nil
+}
+
+// reviveChapters puts back among the waiting chapters those that only the
+// series' own source can place, now that it is attached: the ones without a
+// number, which apply counted as unplaced, and the ones it gave up on. A
+// chapter that was placed isn't among them.
+func reviveChapters(set *db.SetImportItemAttachParams, cur db.ImportItem) error {
+	var all, waiting []Chapter
+	if err := json.Unmarshal(cur.Chapters, &all); err != nil {
+		return err
+	}
+	if cur.PendingChapters != nil {
+		if err := json.Unmarshal(cur.PendingChapters, &waiting); err != nil {
+			return err
+		}
+	}
+	back := 0
+	if cur.Pending == 0 {
+		back = len(waiting) // given up
+	}
+	for _, c := range all {
+		if c.Number < 0 {
+			waiting = append(waiting, c)
+			back++
+		}
+	}
+	if back == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(waiting)
+	if err != nil {
+		return err
+	}
+	set.Message = dropNote(set.Message, fmt.Sprintf(whyNotPlacedFmt, cur.Unplaced))
+	set.Unplaced = max(cur.Unplaced-int32(back), 0) //nolint:gosec // a series' chapters
+	if set.Unplaced > 0 {
+		set.Message = joinMessage(set.Message, fmt.Sprintf(whyNotPlacedFmt, set.Unplaced))
+	}
+	set.Pending, set.PendingChapters, set.PendingUntil = int32(len(waiting)), raw, nil //nolint:gosec // a series' chapters
+	return nil
+}
+
+// dropNote takes a note out of a series' message (see joinMessage).
+func dropNote(message, note string) string {
+	if message == note {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(message, note+"; "); ok {
+		return rest
+	}
+	return strings.Replace(message, "; "+note, "", 1)
+}

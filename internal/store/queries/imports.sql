@@ -129,6 +129,28 @@ WHERE id = @id AND user_id = @user_id AND state IN ('preview', 'cancelled', 'fai
   AND NOT EXISTS (SELECT 1 FROM import_items WHERE import_id = imports.id AND outcome = 'pending')
 RETURNING *;
 
+-- name: StartImportAttach :one
+-- Another run over an applied import, to ask sources again: only once apply
+-- has nothing left to go through.
+UPDATE imports SET state = 'applying', message = '', finished_at = NULL, summary = summary - 'source_streaks'
+WHERE id = @id AND user_id = @user_id AND state IN ('done', 'cancelled', 'failed')
+  AND NOT EXISTS (SELECT 1 FROM import_items WHERE import_id = imports.id AND (outcome = 'pending'
+      OR (applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing'))))
+RETURNING *;
+
+-- name: QueueImportAttach :execrows
+UPDATE import_items SET attach = 'queued' WHERE import_id = @import_id AND attach <> '';
+
+-- name: UnqueueImportAttach :exec
+-- An apply isn't asked to try again: what a stopped run left queued waits.
+UPDATE import_items SET attach = 'wanted' WHERE import_id = @import_id AND attach = 'queued';
+
+-- name: SetImportItemAttach :exec
+-- What asking a series' source again came to.
+UPDATE import_items SET attach = @attach, result = @result, work_id = @work_id, source_id = @source_id, message = @message,
+    unplaced = @unplaced, pending = @pending, pending_chapters = @pending_chapters, pending_until = @pending_until
+WHERE import_id = @import_id AND idx = @idx;
+
 -- name: AddImportClampedTimes :exec
 -- Counts read times from the future that apply capped, for the report.
 UPDATE imports SET summary = jsonb_set(summary, '{clamped_times}',
@@ -153,15 +175,16 @@ WHERE id = @id AND user_id = @user_id AND state IN ('previewing', 'applying')
 RETURNING *;
 
 -- name: ImportItemsToApply :many
--- The next series apply hasn't gone through yet, in file order: those in
--- late, or those not in it.
+-- The next series apply hasn't gone through yet, or whose source is to be
+-- asked again, in file order: those in late, or those not in it.
 SELECT * FROM import_items
-WHERE import_id = @import_id AND applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing') AND idx > @after
-    AND (idx = ANY(@late::int[])) = @is_late::boolean
+WHERE import_id = @import_id AND (attach = 'queued'
+        OR (applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))
+    AND idx > @after AND (idx = ANY(@late::int[])) = @is_late::boolean
 ORDER BY idx LIMIT @lim;
 
 -- name: ImportApplyProgress :one
-SELECT count(*) FILTER (WHERE applied_at IS NOT NULL)::int AS done,
+SELECT count(*) FILTER (WHERE applied_at IS NOT NULL AND attach <> 'queued')::int AS done,
     count(*) FILTER (WHERE applied_at IS NOT NULL OR (result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))::int AS total
 FROM import_items WHERE import_id = $1;
 
@@ -183,7 +206,7 @@ FOR UPDATE OF import_items;
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
     message = @message, placed = @placed, unplaced = @unplaced, pending = @pending,
     pending_chapters = @pending_chapters, pending_until = @pending_until, added = @added,
-    read_numbers = @read_numbers, read_marked = @read_marked, applied_at = now()
+    read_numbers = @read_numbers, read_marked = @read_marked, attach = @attach, applied_at = now()
 WHERE import_id = @import_id AND idx = @idx;
 
 -- name: SetImportItemPending :exec

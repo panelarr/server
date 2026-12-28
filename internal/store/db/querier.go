@@ -306,8 +306,8 @@ type Querier interface {
 	ImportBookmarks(ctx context.Context, arg ImportBookmarksParams) (int64, error)
 	// Whether a preview still has items to match.
 	ImportHasPendingItems(ctx context.Context, importID uuid.UUID) (bool, error)
-	// The next series apply hasn't gone through yet, in file order: those in
-	// late, or those not in it.
+	// The next series apply hasn't gone through yet, or whose source is to be
+	// asked again, in file order: those in late, or those not in it.
 	ImportItemsToApply(ctx context.Context, arg ImportItemsToApplyParams) ([]ImportItem, error)
 	// The categories of a list's items with how many items each has.
 	ImportListCategories(ctx context.Context, importID uuid.UUID) ([]ImportListCategoriesRow, error)
@@ -532,6 +532,7 @@ type Querier interface {
 	PutSetting(ctx context.Context, arg PutSettingParams) error
 	// A rejected entry stays rejected.
 	PutSuggestion(ctx context.Context, arg PutSuggestionParams) error
+	QueueImportAttach(ctx context.Context, importID uuid.UUID) (int64, error)
 	// A work's chapters in reading order, as the chapter list has them.
 	ReadingOrder(ctx context.Context, workID uuid.UUID) ([]ReadingOrderRow, error)
 	// Rows everyone shares. Of chapters and copies that only move, the ID is
@@ -597,6 +598,8 @@ type Querier interface {
 	// Written before the work is added, so an apply that is interrupted right
 	// after still knows that it was the one.
 	SetImportItemAdded(ctx context.Context, arg SetImportItemAddedParams) error
+	// What asking a series' source again came to.
+	SetImportItemAttach(ctx context.Context, arg SetImportItemAttachParams) error
 	// A series resolved by hand, or skipped: not once it was applied, nor
 	// while its import runs.
 	SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error)
@@ -644,6 +647,9 @@ type Querier interface {
 	// From preview, or again after a cancel or a failure (it resumes): once
 	// every series was matched.
 	StartImportApply(ctx context.Context, arg StartImportApplyParams) (Import, error)
+	// Another run over an applied import, to ask sources again: only once apply
+	// has nothing left to go through.
+	StartImportAttach(ctx context.Context, arg StartImportAttachParams) (Import, error)
 	// A new run: it counts a source's failed reads anew.
 	StartListPreview(ctx context.Context, id uuid.UUID) (Import, error)
 	// Leases are written and compared by the database's clock, so that of the
@@ -666,6 +672,8 @@ type Querier interface {
 	// Works without an entry that somebody follows and that are due, least
 	// recently asked about first. Nothing is asked about one that waits already.
 	UnmatchedToAsk(ctx context.Context, lim int32) ([]Work, error)
+	// An apply isn't asked to try again: what a stopped run left queued waits.
+	UnqueueImportAttach(ctx context.Context, importID uuid.UUID) error
 	// Open again, unless the joined work was found to be one with another since.
 	// One whose first work has no entry any more isn't a pair.
 	UnsetJoinApart(ctx context.Context, arg UnsetJoinApartParams) (int64, error)

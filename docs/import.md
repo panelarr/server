@@ -213,15 +213,15 @@ is an answer):
 So a silent source costs a run at most about 15 minutes, however many series it has (6 when its plugin gives up
 after two), and a hiccup shorter than a minute and a half never ends it. The other sources go on. In a preview the
 source's other series are matched by the backup's title, and those left open say that the source wasn't asked. In
-an apply they are imported without being attached, and say so. What was counted is kept with the import, so a
+an apply they are imported without being attached, and say so ([they can be asked for again](#applying-importapply)). What was counted is kept with the import, so a
 restart goes on from there; the next run starts anew.
 
 Series that were asked for in vain, by the preview or an apply, come last in the next run, so ones that always hang
 don't keep the source's other series from being asked: an apply takes them after the others.
 
 **Match again** (`POST …/rematch` with `needs_choice`) asks about the series a preview left open because of their
-source, and only those of a backup's. It can't revisit a series an apply imported without attaching it: that one is
-attached by hand on its work, if matching the work doesn't find it.
+source, and only those of a backup's. It doesn't revisit a series an apply imported without attaching it:
+[attaching again](#applying-importapply) does.
 
 Choosing an entry on an import that was applied already has somebody waiting: it answers `429 source_busy` after a few
 seconds, or `502 source_failed` when the source doesn't answer, and changes nothing. Many choices in one call don't
@@ -320,6 +320,14 @@ The last row follows the manual paths: attaching a series by hand (`POST /works/
 `may_manage_matches`, and adding a work with a source (`POST /library`) needs `may_add`. An import never lets a user
 change a shared work in a way neither would allow. Their own reading is still imported, and the series' message says
 the series isn't attached.
+
+**Asking a source again.** A series whose source didn't answer is imported without being attached, and applying
+doesn't come back to it. `POST /me/imports/{id}/attach` does, on an applied import: it runs as `applying` over those
+series only, asks each source again (those asked in vain last), and attaches by the rules above. It adds no work and
+places no chapter twice. What it adds is the reading only the source's own chapters can take: chapters without a
+number, and waiting chapters that were given up on meanwhile. It needs `may_add` or `may_manage_matches`. A series
+whose work is gone, or out of the user's library, is dropped from what can be asked again; one whose source still
+doesn't answer, or isn't usable now, stays.
 
 **Placing chapters.** Each chapter with something to import goes on one of the work's chapters:
 

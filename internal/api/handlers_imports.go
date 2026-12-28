@@ -78,6 +78,10 @@ func importError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusConflict, "too_many_imports", "you keep "+strconv.Itoa(importer.MaxImports)+" imports already: delete one first")
 	case errors.Is(err, importer.ErrState):
 		return NewProblem(http.StatusConflict, "import_state", "only an import whose preview finished can be applied: in preview, or cancelled or failed after it")
+	case errors.Is(err, importer.ErrAttachState):
+		return NewProblem(http.StatusConflict, "import_state", "only an applied import can ask its sources again: apply it first, to the end")
+	case errors.Is(err, importer.ErrNothingToAttach):
+		return NewProblem(http.StatusConflict, "import_nothing_to_attach", "no series of this import is without its source for want of an answer")
 	case errors.Is(err, importer.ErrChanged):
 		return NewProblem(http.StatusConflict, "import_changed", "the import changed since you looked at it: read it again before applying")
 	case errors.Is(err, importer.ErrNotRunning):
@@ -235,6 +239,20 @@ func (s *Server) ApplyMyImport(ctx context.Context, req apigen.ApplyMyImportRequ
 		return nil, err
 	}
 	return apigen.ApplyMyImport202JSONResponse(out), nil
+}
+
+// AttachMyImport asks again for the series of an applied import that were
+// imported without their source.
+func (s *Server) AttachMyImport(ctx context.Context, req apigen.AttachMyImportRequestObject) (apigen.AttachMyImportResponseObject, error) {
+	imp, err := s.deps.Importer.Attach(ctx, callerID(ctx), req.Id)
+	if err != nil {
+		return nil, importError(ctx, err)
+	}
+	out, err := s.toImport(ctx, imp)
+	if err != nil {
+		return nil, err
+	}
+	return apigen.AttachMyImport202JSONResponse(out), nil
 }
 
 // CancelMyImport stops one of the caller's imports while it runs.

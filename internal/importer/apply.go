@@ -45,6 +45,13 @@ const (
 	ResultSkipped         = "skipped"
 )
 
+// How an applied series stands whose source didn't answer (its attach).
+const (
+	attachWanted = "wanted"
+	// attachQueued: the run under way is still to ask for it.
+	attachQueued = "queued"
+)
+
 // PendingFor is how long chapters an apply couldn't place wait for their
 // work's chapters (a newly attached series has none until its first
 // check) before they are reported as not placed. It counts from when the
@@ -66,6 +73,11 @@ var (
 	ErrNoSuchItem = errors.New("importer: no such series in the import")
 	// ErrItemState: the series can't be resolved that way in its state.
 	ErrItemState = errors.New("importer: the series can't be resolved in its state")
+	// ErrAttachState: sources are asked again only on an import that was
+	// applied, with nothing left to apply.
+	ErrAttachState = errors.New("importer: the import isn't applied")
+	// ErrNothingToAttach: no series is waiting for its source.
+	ErrNothingToAttach = errors.New("importer: no series is without its source")
 	// ErrNoSuchEntry: the catalogue has no such entry the user may see.
 	ErrNoSuchEntry = errors.New("importer: no such catalogue entry")
 )
@@ -89,6 +101,7 @@ const (
 	whyNotTried    = "the source had stopped answering, so it wasn't asked and the series isn't attached; chapters are placed by number"
 	// whyNoAnswerOld was whyNoAnswer on imports previewed before.
 	whyNoAnswerOld  = "the source didn't answer in time, so only the backup's title was looked up: choose the work"
+	whyNoSuchSeries = "the source has no such series, so it isn't attached; chapters are placed by number"
 	whyMayNotAttach = "reading imported; the series isn't attached: your account may not add works or fix matches, so chapters are placed by number"
 	whyNotPlacedFmt = "%d chapters couldn't be placed: Panelarr has no such chapters"
 )
@@ -116,6 +129,9 @@ func (s *Service) Apply(ctx context.Context, userID, id uuid.UUID, revision stri
 		case err != nil:
 			return err
 		}
+		if err := q.UnqueueImportAttach(ctx, id); err != nil {
+			return err
+		}
 		if revision != "" {
 			// After the state changed: no choice can be made any more.
 			now, err := q.ImportRevision(ctx, id)
@@ -126,27 +142,32 @@ func (s *Service) Apply(ctx context.Context, userID, id uuid.UUID, revision stri
 				return ErrChanged
 			}
 		}
-		t, created, err := s.queue.EnqueueWith(ctx, q, queue.NewTask{
-			Kind: KindApply, Payload: payload{ImportID: id}, DedupeKey: "import.apply." + id.String(),
-			Priority: -10, CreatedBy: userID,
-		})
-		if err != nil {
-			return err
-		}
-		if !created {
-			// The previous apply's task is still live: cancelled, it runs
-			// until its handler sees that. Reusing it would end this apply
-			// with it, so the user tries again once it stopped.
-			return ErrRunning
-		}
-		imp.TaskID = uuid.NullUUID{UUID: t.ID, Valid: true}
-		return q.SetImportTask(ctx, db.SetImportTaskParams{ID: id, TaskID: imp.TaskID})
+		return s.enqueueApply(ctx, q, &imp)
 	})
 	if err != nil {
 		return db.Import{}, err
 	}
 	s.log.InfoContext(ctx, "import applying", "component", "audit", "actor", userID, "import", id)
 	return imp, nil
+}
+
+// enqueueApply queues the run of an import that is applying.
+func (s *Service) enqueueApply(ctx context.Context, q *db.Queries, imp *db.Import) error {
+	t, created, err := s.queue.EnqueueWith(ctx, q, queue.NewTask{
+		Kind: KindApply, Payload: payload{ImportID: imp.ID}, DedupeKey: "import.apply." + imp.ID.String(),
+		Priority: -10, CreatedBy: imp.UserID,
+	})
+	if err != nil {
+		return err
+	}
+	if !created {
+		// The previous apply's task is still live: cancelled, it runs
+		// until its handler sees that. Reusing it would end this apply
+		// with it, so the user tries again once it stopped.
+		return ErrRunning
+	}
+	imp.TaskID = uuid.NullUUID{UUID: t.ID, Valid: true}
+	return q.SetImportTask(ctx, db.SetImportTaskParams{ID: imp.ID, TaskID: imp.TaskID})
 }
 
 // Cancel stops one of the user's imports while it previews or applies.
@@ -247,7 +268,11 @@ func (s *Service) apply(ctx context.Context, t *queue.Task, imp db.Import) error
 					return err // cancelled, or the server stops
 				}
 				after = it.Idx
-				if err := s.applyItem(ctx, m, imp, it); err != nil {
+				run := s.applyItem
+				if it.Attach == attachQueued {
+					run = s.attachItem
+				}
+				if err := run(ctx, m, imp, it); err != nil {
 					return err
 				}
 				done++
@@ -300,6 +325,8 @@ type prepared struct {
 	// changed: the entry was added or the series attached; added: this
 	// import added it to the user's library.
 	changed, added bool
+	// unanswered: the source didn't answer, so it can be asked again.
+	unanswered bool
 }
 
 // prepareItem checks the user's grants as they are now, adds the work to
@@ -413,16 +440,7 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		return p, nil
 	}
 	if si.usable != nil {
-		givenUp := false
-		read := func(ctx context.Context, pv plugins.Viewer, ref library.SourceRef) (*sourcev1.Series, error) {
-			se, err := m.read(ctx, pv, ref)
-			givenUp = errors.Is(err, errGivenUp)
-			if err != nil && !givenUp && !noSuchSeries(err) && ctx.Err() == nil {
-				s.noteUnanswered(ctx, it.ImportID, it.Idx)
-			}
-			return se, err
-		}
-		state, err := s.lib.AttachImported(ctx, m.v, p.workID.UUID, si.usable.ID, it.SeriesKey, read)
+		state, why, err := s.attachSource(ctx, m, it, p.workID.UUID, si.usable.ID)
 		if err != nil {
 			return prepared{}, err
 		}
@@ -431,18 +449,43 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 			p.changed, p.sourceID = true, si.usable.ID
 		case library.ImportAttachedBefore:
 			p.sourceID = si.usable.ID
-		case library.ImportKeptOther:
-			p.message = whyKeptOther
-		case library.ImportRejected:
-			p.message = whyRejected
-		case library.ImportUnavailable:
-			p.message = whyUnavailable
-			if givenUp {
-				p.message = whyNotTried
-			}
+		default:
+			p.message = why
+			p.unanswered = why == whyUnavailable || why == whyNotTried
 		}
 	}
 	return p, nil
+}
+
+// attachSource is AttachImported for an import's series. When the series
+// isn't attached, why says so.
+func (s *Service) attachSource(ctx context.Context, m *matcher, it db.ImportItem, workID uuid.UUID, sourceID string) (state, why string, err error) {
+	var failed error
+	read := func(ctx context.Context, pv plugins.Viewer, ref library.SourceRef) (*sourcev1.Series, error) {
+		se, err := m.read(ctx, pv, ref)
+		if failed = err; err != nil && !errors.Is(err, errGivenUp) && !noSuchSeries(err) && ctx.Err() == nil {
+			s.noteUnanswered(ctx, it.ImportID, it.Idx)
+		}
+		return se, err
+	}
+	state, err = s.lib.AttachImported(ctx, m.v, workID, sourceID, it.SeriesKey, read)
+	if err != nil {
+		return "", "", err
+	}
+	switch {
+	case state == library.ImportKeptOther:
+		why = whyKeptOther
+	case state == library.ImportRejected:
+		why = whyRejected
+	case state != library.ImportUnavailable:
+	case errors.Is(failed, errGivenUp):
+		why = whyNotTried
+	case noSuchSeries(failed):
+		why = whyNoSuchSeries
+	default:
+		why = whyUnavailable
+	}
+	return state, why, nil
 }
 
 // mayAttach: v may attach a series to a shared work, as adding it with a
@@ -478,6 +521,9 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		fin := db.FinishImportItemParams{
 			ImportID: it.ImportID, Idx: it.Idx, Outcome: p.outcome, WorkID: p.workID, EntryID: p.entryID,
 			SourceID: p.sourceID, Message: p.message, PendingChapters: nil, Added: p.added,
+		}
+		if p.unanswered {
+			fin.Attach = attachWanted
 		}
 		if p.outcome != "" {
 			// Not applied: keep what the preview found.
@@ -951,6 +997,10 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 			return err
 		}
 		if deadline != nil && !s.now().Before(*deadline) {
+			if it.Attach != "" {
+				// The series' own source, once attached, may place them yet.
+				upd.PendingChapters = it.PendingChapters
+			}
 			upd.Unplaced += it.Pending
 			upd.Message = joinMessage(it.Message, fmt.Sprintf(whyNotPlacedFmt, upd.Unplaced))
 			return q.SetImportItemPending(ctx, upd)

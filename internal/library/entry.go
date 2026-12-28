@@ -140,7 +140,19 @@ func (s *Service) PreviewEntry(ctx context.Context, v Viewer, workID uuid.UUID, 
 	hide := s.meta.HideUnknown(ctx)
 	var plan EntryPlan
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-		plan, err = s.planEntry(ctx, q, v, w.Work, e, hide)
+		// Read again, and kept from getting an entry or being joined away
+		// while it is looked at.
+		now, err := q.ShareWorkRow(ctx, workID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !Unmatched(now) {
+			return ErrHasEntry
+		}
+		plan, err = s.planEntry(ctx, q, v, now, e, hide)
 		return err
 	})
 	return plan, err
@@ -200,15 +212,22 @@ func (s *Service) planEntry(ctx context.Context, q *db.Queries, v Viewer, w db.W
 		return p, err
 	}
 	p.queued = open.pair != nil && open.queued && p.other != nil && open.pair.KeptWorkID == p.other.ID
-	parts := []string{w.ID.String(), w.Title, e.GetId(), e.GetTitle(), e.GetContentRating().String()}
+	parts := []string{w.ID.String(), w.Title, e.GetId(), e.GetTitle(), e.GetContentRating().String(), p.Outcome}
+	fixed := len(parts)
 	for _, se := range p.series {
 		parts = append(parts, se.SourceID+" "+se.Key)
 	}
-	slices.Sort(parts[5:])
-	if p.other != nil {
-		parts = append(parts, p.other.ID.String(), p.look.Revision, strconv.FormatBool(p.look.Apart))
+	slices.Sort(parts[fixed:])
+	// A revision can be worked out from a guess. So for who is only told that
+	// an admin decides, it covers nothing of why.
+	if p.Outcome == OutcomeHeld && !v.Admin {
+		parts = append(parts, "open", open.entry())
+	} else {
+		if p.other != nil {
+			parts = append(parts, p.other.ID.String(), p.look.Revision, strconv.FormatBool(p.look.Apart))
+		}
+		parts = append(append(parts, reasons...), "open", open.key())
 	}
-	parts = append(append(parts, reasons...), "open", open.key())
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	p.Revision = hex.EncodeToString(sum[:12])
 	return p, nil
@@ -390,8 +409,10 @@ func (s *Service) takeEntry(ctx context.Context, q *db.Queries, w db.Work, e *me
 
 // TakeBack undoes a match that was made later: the work is again as its source
 // described it, and the entry isn't suggested for it any more. For a work
-// that only waits to be matched, it withdraws that.
-func (s *Service) TakeBack(ctx context.Context, v Viewer, workID uuid.UUID) error {
+// that only waits to be matched, it withdraws that. force is an admin's
+// decision to take back a match although others added the work since; what a
+// join combined can't be taken apart.
+func (s *Service) TakeBack(ctx context.Context, v Viewer, workID uuid.UUID, force bool) error {
 	if _, err := s.Get(ctx, v, workID); err != nil {
 		return err
 	}
@@ -423,7 +444,8 @@ func (s *Service) TakeBack(ctx context.Context, v Viewer, workID uuid.UUID) erro
 			return err
 		}
 		m := row.WorkEntryMatch
-		if reason := keptBecause(row); reason != "" {
+		forced := force && v.Admin
+		if reason := keptBecause(row); reason != "" && (reason != KeptAddedSince || !forced) {
 			return &MatchKeptError{Reason: reason}
 		}
 		pairs, err := release(ctx, q, w, m)
@@ -439,7 +461,7 @@ func (s *Service) TakeBack(ctx context.Context, v Viewer, workID uuid.UUID) erro
 	if err != nil {
 		return err
 	}
-	s.log.InfoContext(ctx, "match taken back", "component", "audit", "actor", v.UserID, "work", workID, "was_matched", released)
+	s.log.InfoContext(ctx, "match taken back", "component", "audit", "actor", v.UserID, "work", workID, "was_matched", released, "force", force)
 	if released {
 		s.hooks.WorkChanged(ctx, workID)
 	}
@@ -894,6 +916,14 @@ func hidesFrom(ctx context.Context, q *db.Queries, w db.Work, rating string, hid
 }
 
 func summaryOf(e *metav1.Entry) *metav1.EntrySummary { return CandidateOf(e, nil, nil).Entry }
+
+// RejectPartner remembers that the entry of kept isn't the work: an admin
+// keeps the two apart. It goes on holding when the catalogue merges the entry
+// into another one, which the work could otherwise take as its own. The caller
+// holds the lock of the work.
+func RejectPartner(ctx context.Context, q *db.Queries, workID uuid.UUID, kept db.Work, entryID string) error {
+	return reject(ctx, q, workID, entryOfWork(kept, entryID))
+}
 
 // entryOfWork is what a work says about its entry.
 func entryOfWork(w db.Work, id string) *metav1.EntrySummary {

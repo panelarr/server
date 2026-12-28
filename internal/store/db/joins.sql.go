@@ -125,7 +125,9 @@ UPDATE work_joins j SET state = 'asked', task_id = NULL, ask_force = false,
 WHERE (j.state = 'found' OR j.state = 'asked' AND (j.automatic AND NOT $2
            OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = j.task_id AND t.state IN ('queued', 'running'))))
   AND j.reasons = '{}'
-  AND (NOT $2::boolean OR j.problem <> 'failed' AND j.joined_entry_id <> '')
+  AND (NOT $2::boolean OR j.problem <> 'failed' AND j.joined_entry_id <> ''
+    AND NOT EXISTS (SELECT 1 FROM work_entry_matches m
+        WHERE m.work_id IN (j.kept_work_id, j.joined_work_id) AND m.automatic))
   AND ($1::timestamptz IS NULL OR j.changed_at <= $1::timestamptz AND j.revision <> '')
   AND EXISTS (SELECT 1 FROM works k WHERE k.id = j.kept_work_id AND k.meta_entry_id = j.kept_entry_id)
   AND EXISTS (SELECT 1 FROM works o WHERE o.id = j.joined_work_id AND coalesce(o.meta_entry_id, '') = j.joined_entry_id)
@@ -140,8 +142,9 @@ type AskSafeJoinsParams struct {
 // Every current pair nothing speaks against and no admin has asked for yet:
 // an admin takes over what the setting queued. Asked for from a list, a pair
 // counts as it was then (found_before, and its revision). The setting leaves
-// out those that failed before, and works without an entry: that these are one
-// is a person's word only. GiveTaskJoins then names their task, in the same
+// out those that failed before, works without an entry (that these are one is a
+// person's word only) and works that the server matched by itself (nobody
+// said what they are). GiveTaskJoins then names their task, in the same
 // transaction.
 func (q *Queries) AskSafeJoins(ctx context.Context, arg AskSafeJoinsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, askSafeJoins, arg.FoundBefore, arg.Automatic, arg.DecidedBy)

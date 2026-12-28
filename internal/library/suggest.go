@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
+	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
 
 	"github.com/panelarr/server/internal/meta"
 	"github.com/panelarr/server/internal/store/db"
@@ -165,8 +166,9 @@ func (s *Service) rejectedFor(ctx context.Context, workID uuid.UUID, cands []Ent
 }
 
 // clearEntry returns the entry that a work may take without asking anybody, or
-// nil. It has the source's own title and a shared author, both by name, and no
-// other entry goes by one of the source's titles, not even as an alternative.
+// nil. It has the source's own title, but for upper and lower case and spaces,
+// and a shared author, both by name, and no other entry goes by one of the
+// source's titles, not even as an alternative or with other punctuation.
 func (s *Service) clearEntry(ctx context.Context, d db.WorkSourceDetail, m EntryMatch) (*metav1.Entry, error) {
 	if m.Strong == nil || m.Strong.Full == nil || m.Missed != nil {
 		return nil, nil
@@ -175,10 +177,13 @@ func (s *Service) clearEntry(ctx context.Context, d db.WorkSourceDetail, m Entry
 	if len(m.Exact) != 1 || m.Exact[0].Entry.GetId() != e.GetId() || !telling(d.Title) {
 		return nil, nil
 	}
-	title := textmatch.Normalize(d.Title)
-	if !slices.ContainsFunc(EntryTitles(e), func(t string) bool { return textmatch.Normalize(t) == title }) {
+	// Not EntryTitles: it keeps one of the titles that differ in punctuation.
+	same := textmatch.SameTitle(e.GetTitle(), d.Title) ||
+		slices.ContainsFunc(e.GetTitles(), func(t *metadatav1.Title) bool { return textmatch.SameTitle(t.GetText(), d.Title) })
+	if !same {
 		return nil, nil
 	}
+	title := textmatch.Normalize(d.Title)
 	// A book of the same name by the same author isn't what the source has.
 	switch meta.TypeName(e.GetType()) {
 	case "novel", "light_novel", "web_novel", "visual_novel", "fanfic", "artbook", "guidebook", "magazine":

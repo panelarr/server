@@ -193,7 +193,9 @@ func (q *Queries) DemoteAttached(ctx context.Context, arg DemoteAttachedParams) 
 }
 
 const dropCandidates = `-- name: DropCandidates :exec
-DELETE FROM source_series WHERE work_id = $1 AND source_id = $2 AND state = 'candidate'
+DELETE FROM source_series s WHERE s.work_id = $1 AND s.source_id = $2 AND s.state = 'candidate' AND s.priority = 0
+  AND NOT EXISTS (SELECT 1 FROM source_chapters c JOIN chapters h ON h.pinned_variant_id = c.id
+      WHERE c.source_series_id = s.id)
 `
 
 type DropCandidatesParams struct {
@@ -201,7 +203,8 @@ type DropCandidatesParams struct {
 	SourceID string
 }
 
-// Candidates of a source are replaced on every matching run.
+// Candidates of a source are replaced on every matching run. One that carries
+// a choice made by hand, its priority or a chapter pinned to its copy, stays.
 func (q *Queries) DropCandidates(ctx context.Context, arg DropCandidatesParams) error {
 	_, err := q.db.Exec(ctx, dropCandidates, arg.WorkID, arg.SourceID)
 	return err

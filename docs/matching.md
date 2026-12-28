@@ -84,12 +84,16 @@ Anybody else is only told that an admin has to decide, in the same words for all
 
 **Taking a match back** (`DELETE /works/{work_id}/entry`) makes the work again what its source described. A series that a person attached meanwhile stays, and so does all reading. A series that matching attached because of the entry becomes a candidate, by the rules for detached series above. The entry is remembered as rejected.
 
+Nothing chosen by hand is lost: a candidate with a chapter pinned to its copy, or with a priority set, stays when later searches replace the source's candidates.
+
 It is refused (`match_kept`) once
 
-- **somebody else added the work to their library** after the match (`added_since`): they may have chosen the entry, and would find another series in its place. People who had it before the match don't count; nor does the person who matched it. This stays so when they remove it again;
+- **somebody else added the work to their library** after the match (`added_since`): they may have chosen the entry, and would find another series in its place. Those who had it at the time of the match don't count, also when they remove it and add it again; nor does the person who matched it. It stays refused when whoever added it removes it again;
 - **another work was joined into it** (`joined_since`): its reading and files can't be told apart any more.
 
-An admin then has what there is for any work with a wrong match: detach the wrong series and attach the right ones, which repairs the chapters but keeps the entry; or add the right entry with the series attached, which makes a second work, and the reading stays on the first. The server can't change the entry of such a work. What a join combined is recorded for whoever runs the server (see [joining.md](joining.md#what-people-see)).
+An **admin** may take a match back all the same (`force=true`) when `added_since` is the only reason. Those who added the series keep it in their library, as its source described it: its title, cover and rating change for them too, and because a series that matching attached because of the entry becomes a candidate, somebody who can use only that source no longer sees the work.
+
+After a join nobody can take the match back. An admin then has what there is for any work with a wrong match: detach the wrong series and attach the right ones, which repairs the chapters but keeps the entry; or add the right entry with the series attached, which makes a second work, and the reading stays on the first. The server can't change the entry of such a work. What a join combined is recorded for whoever runs the server (see [joining.md](joining.md#what-people-see)).
 
 #### Looking for the entry
 
@@ -99,19 +103,19 @@ What it finds is **suggested**, best first. "Not this one" (`PUT /works/{work_id
 
 An entry is **taken without asking** only when all of this holds:
 
-- one of its titles is the source's main title, and that is more than a number or one or two characters;
+- one of its titles is the source's main title, the same but for upper and lower case and spaces (a difference in punctuation or accents is only suggested, as it can be all that tells a series from its sequel), and that title is more than a number or one or two characters;
 - both name an author or artist, and share one; placeholders such as "Unknown" are nobody;
 - no other entry goes by any of the source's titles, not even as an alternative title, and the title isn't so common that there are more results than the server looks at (50);
 - it isn't a novel, an art book or another kind that a comic source doesn't have;
 - nobody rejected it for this work, no work has it, no follower would lose sight of the work, and it is within the instance's limit.
 
-The server never joins works by itself this way. The work says that it was matched by the server and when (`entry_match`), and can be given back like any match.
+The server never joins works by itself this way, and [joining automatically](joining.md#deciding) leaves out a pair with a work that was matched this way. The work says that it was matched by the server and when (`entry_match`), and can be given back like any match.
 
 Two people who match at the same moment, or somebody who adds the entry meanwhile, end with one work that has it; the other request is told to look again. A download that runs keeps its chapter, and names its folder by the title the work had when it started. A search of the sources that ran with the old names is done again with the new ones.
 
 ### Going back to an older version
 
-After going back past `00030`, works that were matched later keep their entry, but that can't be taken back any more; suggestions, rejected entries and what waits for an admin are lost.
+After going back past `00030`, works that were matched later keep their entry, but that can't be taken back any more; suggestions, rejected entries and what waits for an admin are lost. So after upgrading again, the server may match a work by itself to an entry that somebody had taken back or rejected before.
 
 An older server can't read a work without an entry: lists and pages with one fail. As long as there is none, it runs with the newer database as it is. Otherwise, before going back, stop the server and run `panelarr migrate down` **with the newer version** until `00029` is taken back (each run takes back one migration, the newest first). That gives these works a stand-in entry no catalogue knows, so the older version keeps them readable with their chapters, progress and files, like works whose entry is gone. They lose their cover, description, people and genres; after the next upgrade they are works without an entry again, with their cover, but the other details stay lost. Restoring the backup from before the upgrade works too, and loses what was read since.
 

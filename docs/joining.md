@@ -109,7 +109,8 @@ After an update of the server, merges from before it are listed as the first pas
 **A work without an entry** has none that could be merged, so the pass neither finds nor drops a pair with it. Such a pair is
 recorded when a person matches the work to the other one's entry, and has `unmatched` on that side. When nothing speaks
 against it and that person may see both works, it is joined right away; else it waits here for an admin. Joining
-automatically leaves it out, as only a person said that the two are one.
+automatically leaves it out, as only a person said that the two are one. Keeping such a pair apart also says that the
+entry isn't that work's: the server doesn't take it by itself, also not after the catalogue merged it into another one.
 
 ## Deciding
 
@@ -129,7 +130,9 @@ sources), never who, and why a pair is left apart.
   other. The pair stays listed under `apart` all along. When its first work has no entry any more, because a match was taken
   back, allowing the join again just forgets the pair.
 - **Join automatically** is a setting, **off by default**, also after an update. While on, safe pairs are joined one at
-  a time, behind what people ask for. Held ones and ones that failed wait for an admin. Turning it off stops what hasn't
+  a time, behind what people ask for. Held ones and ones that failed wait for an admin, and so does a pair with a work that
+  the server [matched to its entry by itself](matching.md#looking-for-the-entry): a join can't be undone, and nobody has
+  said yet what that work is. Turning it off stops what hasn't
   started.
 
 **Joining can't be undone with a button. Back up the database before the first time**, and before turning the setting

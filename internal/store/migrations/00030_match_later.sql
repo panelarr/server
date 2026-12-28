@@ -14,6 +14,9 @@ CREATE TABLE work_entry_matches (
     -- The series attached at that time: those that matching attached since
     -- are there because of the entry.
     attached    uuid[] NOT NULL DEFAULT '{}',
+    -- Who had the work in their library at that time: adding it again doesn't
+    -- count as adding it since.
+    had         uuid[] NOT NULL DEFAULT '{}',
     -- Somebody else put the work into their library since.
     added_since boolean NOT NULL DEFAULT false
 );

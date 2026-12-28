@@ -92,7 +92,7 @@ func (q *Queries) DropEntryRequest(ctx context.Context, workID uuid.UUID) error 
 }
 
 const dropFoundSince = `-- name: DropFoundSince :exec
-DELETE FROM source_series s WHERE s.work_id = $1 AND s.state = 'candidate' AND s.origin = 'auto' AND s.created_at >= $2
+DELETE FROM source_series s WHERE s.work_id = $1 AND s.state = 'candidate' AND s.origin = 'auto' AND s.created_at >= $2 AND s.priority = 0
   AND NOT EXISTS (SELECT 1 FROM source_chapters c WHERE c.source_series_id = s.id)
 `
 
@@ -102,7 +102,8 @@ type DropFoundSinceParams struct {
 }
 
 // Candidates found by that entry's titles. One that had been attached has
-// chapters somebody may have read or pinned, and stays.
+// chapters somebody may have read or pinned, or a priority set by hand, and
+// stays.
 func (q *Queries) DropFoundSince(ctx context.Context, arg DropFoundSinceParams) error {
 	_, err := q.db.Exec(ctx, dropFoundSince, arg.WorkID, arg.Since)
 	return err
@@ -186,7 +187,7 @@ func (q *Queries) EnsureSourceDetails(ctx context.Context, workID uuid.UUID) err
 }
 
 const getEntryMatch = `-- name: GetEntryMatch :one
-SELECT m.work_id, m.entry_id, m.automatic, m.matched_by, m.matched_at, m.attached, m.added_since, EXISTS (SELECT 1 FROM work_joins j
+SELECT m.work_id, m.entry_id, m.automatic, m.matched_by, m.matched_at, m.attached, m.had, m.added_since, EXISTS (SELECT 1 FROM work_joins j
     WHERE j.state = 'joined' AND j.kept_work_id = m.work_id AND j.joined_at >= m.matched_at) AS joined_since
 FROM work_entry_matches m WHERE m.work_id = $1
 `
@@ -208,6 +209,7 @@ func (q *Queries) GetEntryMatch(ctx context.Context, workID uuid.UUID) (GetEntry
 		&i.WorkEntryMatch.MatchedBy,
 		&i.WorkEntryMatch.MatchedAt,
 		&i.WorkEntryMatch.Attached,
+		&i.WorkEntryMatch.Had,
 		&i.WorkEntryMatch.AddedSince,
 		&i.JoinedSince,
 	)
@@ -358,6 +360,7 @@ func (q *Queries) LockWorkRow(ctx context.Context, id uuid.UUID) (Work, error) {
 const markAddedSince = `-- name: MarkAddedSince :exec
 UPDATE work_entry_matches SET added_since = true
 WHERE work_id = $1 AND NOT added_since AND matched_by IS DISTINCT FROM $2::uuid
+  AND NOT $2::uuid = ANY(had)
 `
 
 type MarkAddedSinceParams struct {
@@ -365,7 +368,8 @@ type MarkAddedSinceParams struct {
 	UserID uuid.UUID
 }
 
-// Somebody else than who matched the work added it.
+// Somebody else added the work: not who matched it, nor anybody who had it
+// then and adds it again.
 func (q *Queries) MarkAddedSince(ctx context.Context, arg MarkAddedSinceParams) error {
 	_, err := q.db.Exec(ctx, markAddedSince, arg.WorkID, arg.UserID)
 	return err
@@ -416,10 +420,11 @@ func (q *Queries) OpenPairOf(ctx context.Context, workID uuid.UUID) (OpenPairOfR
 }
 
 const putEntryMatch = `-- name: PutEntryMatch :exec
-INSERT INTO work_entry_matches (work_id, entry_id, automatic, matched_by, attached)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO work_entry_matches (work_id, entry_id, automatic, matched_by, attached, had)
+VALUES ($1, $2, $3, $4, $5,
+    ARRAY(SELECT l.user_id FROM library_entries l WHERE l.work_id = $1))
 ON CONFLICT (work_id) DO UPDATE SET entry_id = EXCLUDED.entry_id, automatic = EXCLUDED.automatic,
-    matched_by = EXCLUDED.matched_by, matched_at = now(), attached = EXCLUDED.attached, added_since = false
+    matched_by = EXCLUDED.matched_by, matched_at = now(), attached = EXCLUDED.attached, had = EXCLUDED.had, added_since = false
 `
 
 type PutEntryMatchParams struct {

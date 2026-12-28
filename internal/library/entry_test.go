@@ -34,13 +34,19 @@ const (
 // newEntryFixture is newFixture with the joins service connected.
 func newEntryFixture(t *testing.T) *fixture {
 	t.Helper()
+	f, _ := newJoinsFixture(t)
+	return f
+}
+
+func newJoinsFixture(t *testing.T) (*fixture, *joins.Service) {
+	t.Helper()
 	f := newFixture(t)
 	hub := events.NewHub()
 	jn := joins.NewService(f.st, chapters.NewService(f.st, nil, f.q, nil, hub, nil), hub, func(context.Context) bool { return false }, nil)
 	jn.SetCatalog(f.lib)
 	jn.SetQueue(f.q)
 	f.lib.SetJoiner(jn)
-	return f
+	return f, jn
 }
 
 func (f *fixture) viewer(t *testing.T, name, ceiling string) library.Viewer {
@@ -108,7 +114,7 @@ func TestMatchAndTakeBack(t *testing.T) {
 	before := f.one(t, row, w.ID)
 	// By its own names the work isn't on the other source; by the entry's it is.
 	f.meta.AddEntry(entry("orbit", "Quiet Orbit", safe, "A. Author", &metadatav1.Title{Text: "Stille Bahn", Language: "de"}))
-	if err := f.lib.TakeBack(ctx, f.user, w.ID); !errors.Is(err, library.ErrNothingToTakeBack) {
+	if err := f.lib.TakeBack(ctx, f.user, w.ID, false); !errors.Is(err, library.ErrNothingToTakeBack) {
 		t.Fatalf("nothing to take back: %v", err)
 	}
 
@@ -145,7 +151,7 @@ func TestMatchAndTakeBack(t *testing.T) {
 		t.Fatalf("match %+v %v", m, err)
 	}
 
-	if err := f.lib.TakeBack(ctx, f.user, w.ID); err != nil {
+	if err := f.lib.TakeBack(ctx, f.user, w.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if after := f.one(t, row, w.ID); after != before {
@@ -196,7 +202,7 @@ func TestTakeBackKeepsWhatPeopleDid(t *testing.T) {
 	if _, err := f.lib.AttachRef(ctx, f.user, w.ID, library.SourceRef{SourceID: "fake:2001", Key: "/series/3"}, library.OriginManual); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.lib.TakeBack(ctx, f.user, w.ID); err != nil {
+	if err := f.lib.TakeBack(ctx, f.user, w.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	attachedOn(t, f, w.ID, "fake:2001")
@@ -245,7 +251,7 @@ func TestTakeBackRefused(t *testing.T) {
 			f.matched(t, w.ID, "orbit")
 			c.since(t, f, w.ID)
 			var kept *library.MatchKeptError
-			err := f.lib.TakeBack(context.Background(), f.user, w.ID)
+			err := f.lib.TakeBack(context.Background(), f.user, w.ID, false)
 			if c.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -314,7 +320,7 @@ func TestHeldForAFollower(t *testing.T) {
 		t.Fatalf("admin without force: %v", err)
 	}
 	// Declined, then asked for and forced.
-	if err := f.lib.TakeBack(ctx, admin, w.ID); err != nil {
+	if err := f.lib.TakeBack(ctx, admin, w.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := f.lib.EntryState(ctx, admin, w.ID); err != nil || st.Waiting != nil || len(st.Rejected) != 1 || len(st.Suggestions) != 0 {
@@ -435,7 +441,7 @@ func TestTakeBackMeetsTheRest(t *testing.T) {
 	f.matched(t, w.ID, "orbit")
 	waitMatched(t, f, w.ID)
 	stale := f.work(t, w.ID)
-	if err := f.lib.TakeBack(ctx, f.user, w.ID); err != nil {
+	if err := f.lib.TakeBack(ctx, f.user, w.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	// The daily pass, for a work whose entry was merged.
@@ -599,6 +605,11 @@ func TestMatchByItself(t *testing.T) {
 		"another entry has the source's other title": {alts: []string{"Moonlight"}, prepare: func(_ *testing.T, f *fixture) {
 			f.meta.AddEntry(entry("second", "Moonlight", safe, "Somebody Else"))
 		}},
+		"only case and spaces differ":                 {title: "a QUIET orbit ", want: true},
+		"only the punctuation differs":                {title: "A Quiet Orbit!"},
+		"only the punctuation differs from the entry": {entry: entry("orbit", "A Quiet Orbit!!", safe, "A. Author")},
+		"an alternative title has the punctuation": {title: "A Quiet Orbit!", want: true,
+			entry: entry("orbit", "A Quiet Orbit", safe, "A. Author", alt("A Quiet Orbit!"))},
 		"a number": {title: "1984", entry: entry("orbit", "1984", safe, "A. Author")},
 		"a novel":  {entry: novel},
 		"another work has it": {prepare: func(t *testing.T, f *fixture) {
@@ -648,7 +659,7 @@ func TestMatchByItself(t *testing.T) {
 			if !m.Automatic || time.Since(m.MatchedAt) > time.Minute {
 				t.Errorf("match %+v", m)
 			}
-			if err := f.lib.TakeBack(ctx, f.user, w.ID); err != nil {
+			if err := f.lib.TakeBack(ctx, f.user, w.ID, false); err != nil {
 				t.Fatal(err)
 			}
 			f.exec(t, `UPDATE work_source_details SET ask_after = now()`)

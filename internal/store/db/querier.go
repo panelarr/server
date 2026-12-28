@@ -32,8 +32,9 @@ type Querier interface {
 	// Every current pair nothing speaks against and no admin has asked for yet:
 	// an admin takes over what the setting queued. Asked for from a list, a pair
 	// counts as it was then (found_before, and its revision). The setting leaves
-	// out those that failed before, and works without an entry: that these are one
-	// is a person's word only. GiveTaskJoins then names their task, in the same
+	// out those that failed before, works without an entry (that these are one is a
+	// person's word only) and works that the server matched by itself (nobody
+	// said what they are). GiveTaskJoins then names their task, in the same
 	// transaction.
 	AskSafeJoins(ctx context.Context, arg AskSafeJoinsParams) (int64, error)
 	AssignVariants(ctx context.Context, arg AssignVariantsParams) error
@@ -161,7 +162,8 @@ type Querier interface {
 	DropApart(ctx context.Context, id uuid.UUID) error
 	// Open pairs of a work that are kept apart by now.
 	DropApartJoins(ctx context.Context, workID uuid.UUID) error
-	// Candidates of a source are replaced on every matching run.
+	// Candidates of a source are replaced on every matching run. One that carries
+	// a choice made by hand, its priority or a chapter pinned to its copy, stays.
 	DropCandidates(ctx context.Context, arg DropCandidatesParams) error
 	DropCombinedBookmarks(ctx context.Context, arg DropCombinedBookmarksParams) error
 	// What CombineProgress copied.
@@ -172,7 +174,8 @@ type Querier interface {
 	DropEntryMatch(ctx context.Context, workID uuid.UUID) error
 	DropEntryRequest(ctx context.Context, workID uuid.UUID) error
 	// Candidates found by that entry's titles. One that had been attached has
-	// chapters somebody may have read or pinned, and stays.
+	// chapters somebody may have read or pinned, or a priority set by hand, and
+	// stays.
 	DropFoundSince(ctx context.Context, arg DropFoundSinceParams) error
 	DropJoin(ctx context.Context, id uuid.UUID) error
 	DropJoinKnownChapters(ctx context.Context, workID uuid.UUID) error
@@ -475,7 +478,8 @@ type Querier interface {
 	// Matching a work without a metadata entry later (docs/matching.md). Whoever
 	// changes a work's entry, or what is open for it, holds the work's lock.
 	LockWorkRow(ctx context.Context, id uuid.UUID) (Work, error)
-	// Somebody else than who matched the work added it.
+	// Somebody else added the work: not who matched it, nor anybody who had it
+	// then and adds it again.
 	MarkAddedSince(ctx context.Context, arg MarkAddedSinceParams) error
 	MarkInviteUsed(ctx context.Context, arg MarkInviteUsedParams) error
 	MarkLibrarySeen(ctx context.Context, arg MarkLibrarySeenParams) (int64, error)

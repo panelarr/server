@@ -109,8 +109,11 @@ UPDATE source_series SET state = 'candidate', updated_at = now()
 WHERE work_id = @work_id AND source_id = @source_id AND state = 'attached';
 
 -- name: DropCandidates :exec
--- Candidates of a source are replaced on every matching run.
-DELETE FROM source_series WHERE work_id = @work_id AND source_id = @source_id AND state = 'candidate';
+-- Candidates of a source are replaced on every matching run. One that carries
+-- a choice made by hand, its priority or a chapter pinned to its copy, stays.
+DELETE FROM source_series s WHERE s.work_id = @work_id AND s.source_id = @source_id AND s.state = 'candidate' AND s.priority = 0
+  AND NOT EXISTS (SELECT 1 FROM source_chapters c JOIN chapters h ON h.pinned_variant_id = c.id
+      WHERE c.source_series_id = s.id);
 
 -- name: SetSourcePriority :execrows
 UPDATE source_series SET priority = @priority, updated_at = now() WHERE id = @id AND work_id = @work_id;

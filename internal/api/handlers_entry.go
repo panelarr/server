@@ -36,7 +36,11 @@ func entryError(ctx context.Context, err error) error {
 		if kept.Reason == library.KeptJoinedSince {
 			why = "another series was joined into this one since"
 		}
-		return NewProblem(http.StatusConflict, codeMatchKept, "the match can't be taken back: "+why)
+		msg := "the match can't be taken back: " + why
+		if kept.Reason == library.KeptAddedSince && isAdmin(ctx) {
+			msg += "; set force to do it anyway: they keep the series, as its source described it"
+		}
+		return NewProblem(http.StatusConflict, codeMatchKept, msg)
 	case errors.Is(err, library.ErrMatchChanged):
 		return NewProblem(http.StatusConflict, codeMatchChanged, "something changed since the preview; look at it again")
 	case errors.Is(err, library.ErrHasEntry):
@@ -133,7 +137,11 @@ func (s *Server) TakeBackWorkEntry(ctx context.Context, req apigen.TakeBackWorkE
 	if err := requireGrant(ctx, "may_manage_matches", mayManageMatches); err != nil {
 		return nil, err
 	}
-	if err := s.deps.Library.TakeBack(ctx, s.libraryViewer(ctx), req.WorkId); err != nil {
+	force := deref(req.Params.Force)
+	if force && !isAdmin(ctx) {
+		return nil, NewProblem(http.StatusForbidden, "admin_required", "only an admin may force taking a match back")
+	}
+	if err := s.deps.Library.TakeBack(ctx, s.libraryViewer(ctx), req.WorkId, force); err != nil {
 		return nil, entryError(ctx, err)
 	}
 	return apigen.TakeBackWorkEntry204Response{}, nil

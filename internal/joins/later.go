@@ -4,6 +4,7 @@ package joins
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 
@@ -24,6 +25,10 @@ func (s *Service) LookAt(ctx context.Context, q *db.Queries, kept, joined db.Wor
 		State: StateFound, KeptWorkID: kept.ID, JoinedWorkID: joined.ID,
 		KeptEntryID: kept.MetaEntryID.String, JoinedEntryID: joined.MetaEntryID.String,
 	}, false)
+	if errors.Is(err, ErrGone) {
+		// The other work changed since it was read.
+		return out, library.ErrMatchChanged
+	}
 	if err != nil {
 		return out, err
 	}

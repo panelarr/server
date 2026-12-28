@@ -3527,7 +3527,9 @@ paths:
       description: |
         Off unless an admin turns it on. While on, pairs nothing speaks
         against are joined one at a time, behind what people ask for,
-        including those listed already. **A join can't be undone** with a
+        including those listed already. Pairs with a work without a
+        catalogue entry, or with one the server matched by itself, are left
+        for an admin. **A join can't be undone** with a
         button: back up the database before turning this on the first
         time. Turning it off stops what hasn't started.
       x-panelarr-access: admin
@@ -3615,7 +3617,9 @@ paths:
         A join that waits is dropped, and the two works aren't joined until
         an admin takes this back, whatever entries are merged later. When
         one of them is joined with a third work, the work that stays is kept
-        apart from the other. `404` when the pair isn't listed any more:
+        apart from the other. When one of them has no catalogue entry, the
+        other one's entry also counts as rejected for it, so the server
+        doesn't take it by itself. `404` when the pair isn't listed any more:
         read the list again. `409`, code `already_joined`, when it is done.
       x-panelarr-access: admin
       parameters:
@@ -3629,7 +3633,7 @@ paths:
       operationId: allowWorksJoin
       tags: [joins]
       summary: Take "keep apart" back
-      description: The pair is listed as open again, or its works with another one when they were found to be one with that since. A pair whose first work has no catalogue entry any more is forgotten. With joining automatically on, a safe pair is then joined like any other.
+      description: An entry rejected for a work by keeping it apart stays rejected. The pair is listed as open again, or its works with another one when they were found to be one with that since. A pair whose first work has no catalogue entry any more is forgotten. With joining automatically on, a safe pair is then joined like any other.
       x-panelarr-access: admin
       parameters:
         - $ref: "#/components/parameters/JoinId"
@@ -3935,9 +3939,20 @@ paths:
         library since, or another work was joined into it; `404` with code
         `no_match` when there is nothing to take back. Needs
         `may_manage_matches`.
+        An admin may set `force` when the only reason against it is that
+        others added the series since (`403`, `admin_required`, for others).
+        Those keep the series in their library, as its source described it:
+        its title, cover and rating change for them too, and a series that
+        matching attached because of the entry becomes a candidate, so
+        somebody who can use only that source no longer sees the work.
+        A join is never taken back.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/WorkId"
+        - name: force
+          in: query
+          schema:
+            type: boolean
       responses:
         "204":
           description: Taken back.
@@ -7545,8 +7560,9 @@ components:
           type: string
           description: |
             For users with `may_manage_matches`, why it can't be taken
-            back: `added_since` (somebody else added the series since) or
-            `joined_since` (another work was joined into it since).
+            back: `added_since` (somebody else added the series since; an admin
+            can still take it back with `force`) or `joined_since` (another
+            work was joined into it since).
     WorkEntryState:
       type: object
       required: [entry_id, suggestions, rejected]

@@ -479,6 +479,7 @@ type WorkEntryMatch struct {
 	MatchedBy  uuid.NullUUID
 	MatchedAt  time.Time
 	Attached   []uuid.UUID
+	Had        []uuid.UUID
 	AddedSince bool
 }
 

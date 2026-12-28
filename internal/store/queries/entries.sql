@@ -25,10 +25,11 @@ UPDATE works SET meta_entry_id = NULL, title = @title, sort_title = @sort_title,
 WHERE id = @id;
 
 -- name: PutEntryMatch :exec
-INSERT INTO work_entry_matches (work_id, entry_id, automatic, matched_by, attached)
-VALUES (@work_id, @entry_id, @automatic, sqlc.narg('matched_by'), @attached)
+INSERT INTO work_entry_matches (work_id, entry_id, automatic, matched_by, attached, had)
+VALUES (@work_id, @entry_id, @automatic, sqlc.narg('matched_by'), @attached,
+    ARRAY(SELECT l.user_id FROM library_entries l WHERE l.work_id = @work_id))
 ON CONFLICT (work_id) DO UPDATE SET entry_id = EXCLUDED.entry_id, automatic = EXCLUDED.automatic,
-    matched_by = EXCLUDED.matched_by, matched_at = now(), attached = EXCLUDED.attached, added_since = false;
+    matched_by = EXCLUDED.matched_by, matched_at = now(), attached = EXCLUDED.attached, had = EXCLUDED.had, added_since = false;
 
 -- name: GetEntryMatch :one
 -- A work that was matched later, and whether another work was joined into it
@@ -41,9 +42,11 @@ FROM work_entry_matches m WHERE m.work_id = @work_id;
 DELETE FROM work_entry_matches WHERE work_id = $1;
 
 -- name: MarkAddedSince :exec
--- Somebody else than who matched the work added it.
+-- Somebody else added the work: not who matched it, nor anybody who had it
+-- then and adds it again.
 UPDATE work_entry_matches SET added_since = true
-WHERE work_id = @work_id AND NOT added_since AND matched_by IS DISTINCT FROM @user_id::uuid;
+WHERE work_id = @work_id AND NOT added_since AND matched_by IS DISTINCT FROM @user_id::uuid
+  AND NOT @user_id::uuid = ANY(had);
 
 -- name: ListSuggestions :many
 SELECT * FROM work_entry_suggestions WHERE work_id = $1 ORDER BY rejected, score DESC, entry_id;
@@ -122,8 +125,9 @@ RETURNING source_id;
 
 -- name: DropFoundSince :exec
 -- Candidates found by that entry's titles. One that had been attached has
--- chapters somebody may have read or pinned, and stays.
-DELETE FROM source_series s WHERE s.work_id = @work_id AND s.state = 'candidate' AND s.origin = 'auto' AND s.created_at >= @since
+-- chapters somebody may have read or pinned, or a priority set by hand, and
+-- stays.
+DELETE FROM source_series s WHERE s.work_id = @work_id AND s.state = 'candidate' AND s.origin = 'auto' AND s.created_at >= @since AND s.priority = 0
   AND NOT EXISTS (SELECT 1 FROM source_chapters c WHERE c.source_series_id = s.id);
 
 -- name: SettleMatchesSince :exec

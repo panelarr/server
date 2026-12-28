@@ -1045,13 +1045,13 @@ type Resolution struct {
 // chosen: nothing was applied yet, and the preview can go on. A series that
 // isn't matched yet can't be skipped either: the preview would match it.
 func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution) (db.ImportItem, error) {
-	return s.resolve(ctx, userID, id, idx, r, nil)
+	return s.resolve(ctx, userID, id, idx, r, nil, nil)
 }
 
 // resolve is Resolve. mayRead, if any, is asked before the series is read at
 // its source and refuses the choice by returning an error.
 func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution,
-	mayRead func(sourceID string) error,
+	mayRead func(sourceID string) error, offered map[string]bool,
 ) (db.ImportItem, error) {
 	// Read before the state: once nothing is pending, it stays so.
 	pending, err := s.st.ImportHasPendingItems(ctx, id)
@@ -1120,6 +1120,7 @@ func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	}
 	r.EntryID = e.GetId() // of the entry it was merged into, if it was
 	m := s.newMatcher(v)
+	m.offered = offered
 	si, err := m.source(ctx, it.SourceCompatID)
 	if err != nil {
 		return db.ImportItem{}, err

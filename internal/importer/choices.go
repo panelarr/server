@@ -79,6 +79,7 @@ func (s *Service) ResolveMany(ctx context.Context, userID, id uuid.UUID, choices
 		asked = sourceID
 		return nil
 	}
+	offered := map[string]bool{} // by source, checked once in this call
 	order := make([]int, 0, len(choices))
 	for i, c := range choices {
 		if seen[c.Idx] {
@@ -101,7 +102,7 @@ func (s *Service) ResolveMany(ctx context.Context, userID, id uuid.UUID, choices
 			continue
 		}
 		asked = ""
-		out[i].Item, out[i].Err = s.resolve(ctx, userID, id, c.Idx, c.Resolution, mayRead)
+		out[i].Item, out[i].Err = s.resolve(ctx, userID, id, c.Idx, c.Resolution, mayRead, offered)
 		if errors.Is(out[i].Err, ErrItemState) {
 			if it, ok := s.chosenBefore(ctx, id, c); ok {
 				out[i] = Chosen{Item: it}

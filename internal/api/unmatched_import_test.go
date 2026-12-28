@@ -71,7 +71,7 @@ func TestImportPassesAHiddenWork(t *testing.T) {
 		"entry_id": "e4", "source": map[string]string{"source_id": "fake:1001", "key": "/series/3"}}, 201)
 	young, _ := f.h.createUser(f.admin, "young", map[string]any{"content_rating_ceiling": "safe"})
 	imp := waitImport(t, young, young.uploadImport(backuptest.Backup{
-		Series: []backuptest.Series{{SourceID: 1001, URL: "/series/3", Title: "A Quiet Orbit"}},
+		Series:  []backuptest.Series{{SourceID: 1001, URL: "/series/3", Title: "A Quiet Orbit"}},
 		Sources: []backuptest.Source{{ID: 1001, Name: "Example"}},
 	}.File(), 202).Id)
 	items := importItems(t, young, imp.Id, "")

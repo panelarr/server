@@ -57,7 +57,7 @@ func importError(ctx context.Context, err error) error {
 	case errors.Is(err, importer.ErrPreviewUnfinished):
 		return NewProblem(http.StatusConflict, "import_preview_unfinished", "the series aren't all matched yet: preview the list (again), then choose; a backup whose preview stopped has to be uploaded again")
 	case errors.Is(err, importer.ErrRematchState):
-		return NewProblem(http.StatusConflict, "import_state", "only a list whose preview was started can be matched again")
+		return NewProblem(http.StatusConflict, "import_state", "a draft can't be matched again, and a backup only for not_allowed and needs_choice")
 	case errors.Is(err, importer.ErrNothingToMatch):
 		return NewProblem(http.StatusConflict, "import_nothing_to_match", "no item with these outcomes is left to match again")
 	case errors.Is(err, importer.ErrChoiceTwice):

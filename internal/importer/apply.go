@@ -77,14 +77,18 @@ func (e *NotAllowedError) Error() string { return e.Reason }
 
 // Why a series isn't applied, for the user.
 const (
-	whyHidden       = "the work is above your content rating limit or only on sources you may not use"
-	whyMayNotAdd    = "your account may not add works"
-	whySource       = "you may not use this source"
-	whyEntryGone    = "the catalogue entry is gone or above your content rating limit"
-	whyKeptOther    = "kept the series already attached on this source; chapters are placed by number"
-	whyRejected     = "the series was detached from this work before, so it isn't attached again; chapters are placed by number"
-	whyUnavailable  = "the source didn't answer, so the series isn't attached; chapters are placed by number"
-	whyNotAsked     = "the source didn't answer in time, so only the backup's title was looked up: choose the work"
+	whyHidden      = "the work is above your content rating limit or only on sources you may not use"
+	whyMayNotAdd   = "your account may not add works"
+	whySource      = "you may not use this source"
+	whyEntryGone   = "the catalogue entry is gone or above your content rating limit"
+	whyKeptOther   = "kept the series already attached on this source; chapters are placed by number"
+	whyRejected    = "the series was detached from this work before, so it isn't attached again; chapters are placed by number"
+	whyUnavailable = "the source didn't answer, so the series isn't attached; chapters are placed by number"
+	whyNoAnswer    = "the source didn't answer for this series, so only the backup's title was looked up: choose the work, or match again later"
+	whyGivenUp     = "the source had stopped answering, so it wasn't asked about this series: choose the work, or match again later"
+	whyNotTried    = "the source had stopped answering, so it wasn't asked and the series isn't attached; chapters are placed by number"
+	// whyNoAnswerOld was whyNoAnswer on imports previewed before.
+	whyNoAnswerOld  = "the source didn't answer in time, so only the backup's title was looked up: choose the work"
 	whyMayNotAttach = "reading imported; the series isn't attached: your account may not add works or fix matches, so chapters are placed by number"
 	whyNotPlacedFmt = "%d chapters couldn't be placed: Panelarr has no such chapters"
 )
@@ -215,6 +219,7 @@ func (s *Service) apply(ctx context.Context, t *queue.Task, imp db.Import) error
 	report := s.reporter(t, imp, "applying", &done, &total)
 	report(true)
 	m := s.newMatcher(v)
+	m.read = s.patient(imp.ID, internalOf(imp).Streaks, m.read)
 	after := int32(-1)
 	for {
 		// Stop when the import was cancelled or deleted meanwhile.
@@ -402,7 +407,13 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		return p, nil
 	}
 	if si.usable != nil {
-		state, err := s.lib.AttachImported(ctx, m.v, p.workID.UUID, si.usable.ID, it.SeriesKey, m.read)
+		givenUp := false
+		read := func(ctx context.Context, pv plugins.Viewer, ref library.SourceRef) (*sourcev1.Series, error) {
+			se, err := m.read(ctx, pv, ref)
+			givenUp = errors.Is(err, errGivenUp)
+			return se, err
+		}
+		state, err := s.lib.AttachImported(ctx, m.v, p.workID.UUID, si.usable.ID, it.SeriesKey, read)
 		if err != nil {
 			return prepared{}, err
 		}
@@ -417,6 +428,9 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 			p.message = whyRejected
 		case library.ImportUnavailable:
 			p.message = whyUnavailable
+			if givenUp {
+				p.message = whyNotTried
+			}
 		}
 	}
 	return p, nil
@@ -1099,6 +1113,9 @@ func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 				}
 			}
 			se, err := m.read(ctx, v.Plugins(), library.SourceRef{SourceID: si.usable.ID, Key: it.SeriesKey})
+			if errors.Is(err, library.ErrSourceSilent) {
+				s.noteUnanswered(ctx, id, idx)
+			}
 			if errors.Is(err, library.ErrSourceBusy) || errors.Is(err, library.ErrSourceSilent) || ctx.Err() != nil {
 				return db.ImportItem{}, err
 			}

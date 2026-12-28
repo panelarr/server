@@ -21,6 +21,8 @@ type Querier interface {
 	AddImportClampedTimes(ctx context.Context, arg AddImportClampedTimesParams) error
 	// Counts a list's exact dates that were left out, for the report.
 	AddImportDroppedDates(ctx context.Context, arg AddImportDroppedDatesParams) error
+	// Records a series its source was asked for in vain, once.
+	AddImportUnanswered(ctx context.Context, arg AddImportUnansweredParams) error
 	AddJoinKnownChapters(ctx context.Context, arg AddJoinKnownChaptersParams) error
 	// added_at defaults to now (an import passes the date from its backup).
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
@@ -503,7 +505,8 @@ type Querier interface {
 	// its task is still to come.
 	OpenPairOf(ctx context.Context, workID uuid.UUID) (OpenPairOfRow, error)
 	OrderLibraryViews(ctx context.Context, arg OrderLibraryViewsParams) error
-	// The next series the preview hasn't matched yet.
+	// The next series the preview hasn't matched yet: those in late, or those
+	// not in it.
 	PendingImportItems(ctx context.Context, arg PendingImportItemsParams) ([]PendingImportItemsRow, error)
 	// Series of a backup with waiting chapters. Lists have no deadline: a
 	// chapter check places what they wait for.
@@ -567,7 +570,8 @@ type Querier interface {
 	RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error)
 	// Retry by hand: a failed or cancelled task runs again with fresh attempts.
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
-	// A list's items to match again: only those nothing was decided for.
+	// Items to match again: only those nothing was decided for. With
+	// unanswered, needs_choice takes those with one of these messages only.
 	ResetImportItems(ctx context.Context, arg ResetImportItemsParams) (int64, error)
 	ResolveChapter(ctx context.Context, oldID uuid.UUID) (uuid.UUID, error)
 	ResolveChapters(ctx context.Context, ids []uuid.UUID) ([]ChapterAlias, error)
@@ -595,6 +599,7 @@ type Querier interface {
 	SetImportItemMatch(ctx context.Context, arg SetImportItemMatchParams) error
 	SetImportItemPending(ctx context.Context, arg SetImportItemPendingParams) error
 	SetImportSummary(ctx context.Context, arg SetImportSummaryParams) error
+	SetImportSummaryKey(ctx context.Context, arg SetImportSummaryKeyParams) error
 	SetImportTask(ctx context.Context, arg SetImportTaskParams) error
 	SetJobRunProgress(ctx context.Context, arg SetJobRunProgressParams) error
 	SetJoinApart(ctx context.Context, arg SetJoinApartParams) error
@@ -635,6 +640,7 @@ type Querier interface {
 	// From preview, or again after a cancel or a failure (it resumes): once
 	// every series was matched.
 	StartImportApply(ctx context.Context, arg StartImportApplyParams) (Import, error)
+	// A new run: it counts a source's failed reads anew.
 	StartListPreview(ctx context.Context, id uuid.UUID) (Import, error)
 	// Leases are written and compared by the database's clock, so that of the
 	// machine running the task doesn't matter.

@@ -56,6 +56,7 @@ type searches struct {
 	callTimeout time.Duration
 	// queuedTimeout replaces queuedCallTimeout.
 	queuedTimeout time.Duration
+	queuedSlow    time.Duration
 	users         map[userSource]*userTurn
 }
 
@@ -92,6 +93,23 @@ func (s *Service) SetQueuedCallTimeout(d time.Duration) {
 	s.searches.mu.Lock()
 	defer s.searches.mu.Unlock()
 	s.searches.queuedTimeout = d
+}
+
+// SetQueuedSlowAfter changes how long a queued read may take before its
+// failure counts as no answer.
+func (s *Service) SetQueuedSlowAfter(d time.Duration) {
+	s.searches.mu.Lock()
+	defer s.searches.mu.Unlock()
+	s.searches.queuedSlow = d
+}
+
+func (q *searches) queuedSlowFor() time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.queuedSlow > 0 {
+		return q.queuedSlow
+	}
+	return queuedSlowAfter
 }
 
 func (q *searches) queuedAnswerWithin() time.Duration {

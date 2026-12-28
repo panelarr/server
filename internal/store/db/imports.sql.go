@@ -47,6 +47,23 @@ func (q *Queries) AddImportDroppedDates(ctx context.Context, arg AddImportDroppe
 	return err
 }
 
+const addImportUnanswered = `-- name: AddImportUnanswered :exec
+UPDATE imports SET summary = jsonb_set(summary, '{unanswered_series}',
+    coalesce(summary->'unanswered_series', '[]'::jsonb) || to_jsonb($1::int))
+WHERE id = $2 AND NOT coalesce(summary->'unanswered_series', '[]'::jsonb) @> to_jsonb($1::int)
+`
+
+type AddImportUnansweredParams struct {
+	Idx int32
+	ID  uuid.UUID
+}
+
+// Records a series its source was asked for in vain, once.
+func (q *Queries) AddImportUnanswered(ctx context.Context, arg AddImportUnansweredParams) error {
+	_, err := q.db.Exec(ctx, addImportUnanswered, arg.Idx, arg.ID)
+	return err
+}
+
 const attachedSeriesByKey = `-- name: AttachedSeriesByKey :many
 SELECT s.work_id, s.source_id FROM source_series s
 JOIN works w ON w.id = s.work_id
@@ -1553,12 +1570,15 @@ func (q *Queries) NumbersReadByOtherItems(ctx context.Context, arg NumbersReadBy
 const pendingImportItems = `-- name: PendingImportItems :many
 SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, list
 FROM import_items WHERE import_id = $1 AND outcome = 'pending' AND idx > $2
-ORDER BY idx LIMIT $3
+    AND (idx = ANY($3::int[])) = $4::boolean
+ORDER BY idx LIMIT $5
 `
 
 type PendingImportItemsParams struct {
 	ImportID uuid.UUID
 	After    int32
+	Late     []int32
+	IsLate   bool
 	Lim      int32
 }
 
@@ -1574,9 +1594,16 @@ type PendingImportItemsRow struct {
 	List           []byte
 }
 
-// The next series the preview hasn't matched yet.
+// The next series the preview hasn't matched yet: those in late, or those
+// not in it.
 func (q *Queries) PendingImportItems(ctx context.Context, arg PendingImportItemsParams) ([]PendingImportItemsRow, error) {
-	rows, err := q.db.Query(ctx, pendingImportItems, arg.ImportID, arg.After, arg.Lim)
+	rows, err := q.db.Query(ctx, pendingImportItems,
+		arg.ImportID,
+		arg.After,
+		arg.Late,
+		arg.IsLate,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1723,16 +1750,19 @@ func (q *Queries) ReadingOrder(ctx context.Context, workID uuid.UUID) ([]Reading
 const resetImportItems = `-- name: ResetImportItems :execrows
 UPDATE import_items SET outcome = 'pending', message = '', candidates = '[]'
 WHERE import_id = $1 AND result = '' AND outcome = ANY($2::text[])
+    AND (outcome <> 'needs_choice' OR $3::text[] IS NULL OR message = ANY($3::text[]))
 `
 
 type ResetImportItemsParams struct {
-	ImportID uuid.UUID
-	Outcomes []string
+	ImportID   uuid.UUID
+	Outcomes   []string
+	Unanswered []string
 }
 
-// A list's items to match again: only those nothing was decided for.
+// Items to match again: only those nothing was decided for. With
+// unanswered, needs_choice takes those with one of these messages only.
 func (q *Queries) ResetImportItems(ctx context.Context, arg ResetImportItemsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resetImportItems, arg.ImportID, arg.Outcomes)
+	result, err := q.db.Exec(ctx, resetImportItems, arg.ImportID, arg.Outcomes, arg.Unanswered)
 	if err != nil {
 		return 0, err
 	}
@@ -1903,6 +1933,21 @@ func (q *Queries) SetImportSummary(ctx context.Context, arg SetImportSummaryPara
 	return err
 }
 
+const setImportSummaryKey = `-- name: SetImportSummaryKey :exec
+UPDATE imports SET summary = jsonb_set(summary, ARRAY[$1::text], $2::jsonb) WHERE id = $3
+`
+
+type SetImportSummaryKeyParams struct {
+	Key   string
+	Value []byte
+	ID    uuid.UUID
+}
+
+func (q *Queries) SetImportSummaryKey(ctx context.Context, arg SetImportSummaryKeyParams) error {
+	_, err := q.db.Exec(ctx, setImportSummaryKey, arg.Key, arg.Value, arg.ID)
+	return err
+}
+
 const setImportTask = `-- name: SetImportTask :exec
 UPDATE imports SET task_id = $1 WHERE id = $2
 `
@@ -1933,7 +1978,7 @@ func (q *Queries) ShareWork(ctx context.Context, id uuid.UUID) (uuid.UUID, error
 }
 
 const startImportApply = `-- name: StartImportApply :one
-UPDATE imports SET state = 'applying', message = '', finished_at = NULL
+UPDATE imports SET state = 'applying', message = '', finished_at = NULL, summary = summary - 'source_streaks'
 WHERE id = $1 AND user_id = $2 AND state IN ('preview', 'cancelled', 'failed')
   AND NOT EXISTS (SELECT 1 FROM import_items WHERE import_id = imports.id AND outcome = 'pending')
 RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
@@ -1967,11 +2012,12 @@ func (q *Queries) StartImportApply(ctx context.Context, arg StartImportApplyPara
 }
 
 const startListPreview = `-- name: StartListPreview :one
-UPDATE imports SET state = 'previewing', message = '', finished_at = NULL
+UPDATE imports SET state = 'previewing', message = '', finished_at = NULL, summary = summary - 'source_streaks'
 WHERE id = $1
 RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
 `
 
+// A new run: it counts a source's failed reads anew.
 func (q *Queries) StartListPreview(ctx context.Context, id uuid.UUID) (Import, error) {
 	row := q.db.QueryRow(ctx, startListPreview, id)
 	var i Import

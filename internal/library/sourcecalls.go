@@ -31,6 +31,12 @@ var ErrSourceSilent = errors.New("library: the source didn't answer in time")
 // challenge first, say), so it only ends calls that will never be answered.
 const queuedCallTimeout = 5 * time.Minute
 
+// queuedSlowAfter is how long a queued read may take before its failure
+// counts as no answer, as a timeout does. A plugin reports its own timeout
+// like any other failure of the source; a source that refuses does so at
+// once.
+const queuedSlowAfter = 30 * time.Second
+
 // silent marks err as ErrSourceSilent when the source didn't answer in time:
 // within cctx, the limit of this call, or within the plugin's own.
 func silent(ctx, cctx context.Context, err error) error {
@@ -85,8 +91,10 @@ func (s *Service) PersonSeries(ctx context.Context, v Viewer, ref SourceRef) (*s
 
 // QueuedSeries is PersonSeries for queued work, which waits for its turn as
 // long as it takes: a busy source never fails it. The source has
-// queuedCallTimeout to answer, then it is ErrSourceSilent. The task must not run under
-// the source's limit key, as it would then wait for a second slot.
+// queuedCallTimeout to answer; a read it didn't answer in that time, or one
+// that failed only after queuedSlowAfter, is ErrSourceSilent. The task must
+// not run under the source's limit key, as it would then wait for a second
+// slot.
 func (s *Service) QueuedSeries(ctx context.Context, v plugins.Viewer, ref SourceRef) (*sourcev1.Series, error) {
 	if _, err := s.host.Source(ctx, ref.SourceID, v); err != nil {
 		return nil, err
@@ -101,9 +109,13 @@ func (s *Service) QueuedSeries(ctx context.Context, v plugins.Viewer, ref Source
 	}
 	cctx, cancel := context.WithTimeout(ctx, s.searches.queuedAnswerWithin())
 	defer cancel()
+	began := time.Now()
 	se, err := s.host.Series(cctx, v, ref.SourceID, ref.Key)
 	if err != nil {
-		return nil, silent(ctx, cctx, err)
+		if err = silent(ctx, cctx, err); ctx.Err() == nil && !errors.Is(err, ErrSourceSilent) && time.Since(began) >= s.searches.queuedSlowFor() {
+			err = fmt.Errorf("%w: %w", ErrSourceSilent, err)
+		}
+		return nil, err
 	}
 	return keyed(se, ref.Key), nil
 }

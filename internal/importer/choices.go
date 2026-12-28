@@ -3,8 +3,10 @@
 package importer
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,12 +79,23 @@ func (s *Service) ResolveMany(ctx context.Context, userID, id uuid.UUID, choices
 		asked = sourceID
 		return nil
 	}
+	order := make([]int, 0, len(choices))
 	for i, c := range choices {
 		if seen[c.Idx] {
 			out[i].Err = ErrChoiceTwice
 			continue
 		}
 		seen[c.Idx] = true
+		order = append(order, i)
+	}
+	// A series its source didn't answer for before goes last: first, it
+	// would take the call's time and its source from the others every time.
+	late := internalOf(imp).Unanswered
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(boolInt(slices.Contains(late, choices[a].Idx)), boolInt(slices.Contains(late, choices[b].Idx)))
+	})
+	for _, i := range order {
+		c := choices[i]
 		if unreachable != nil && !c.Skip {
 			out[i].Err = unreachable // don't wait for a timeout a hundred times
 			continue
@@ -106,6 +119,13 @@ func (s *Service) ResolveMany(ctx context.Context, userID, id uuid.UUID, choices
 		}
 	}
 	return out, nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // chosenBefore reports whether the series already is as c wants it.

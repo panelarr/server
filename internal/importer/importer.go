@@ -180,6 +180,8 @@ type Service struct {
 	now            func() time.Time
 	// lookupTimeout is the constant of that name, shorter in tests.
 	lookupTimeout time.Duration
+	// failingFor is the constant of that name, shorter in tests.
+	failingFor time.Duration
 	// choicesTime is DefaultChoicesTime, shorter in tests.
 	choicesTime time.Duration
 }
@@ -195,7 +197,7 @@ func NewService(st *store.Store, lib *library.Service, m *meta.Service, host *pl
 	if opts.GateWait == 0 {
 		opts.GateWait = 3 * time.Second
 	}
-	s := &Service{st: st, lib: lib, meta: m, host: host, queue: q, hub: hub, log: log, opts: opts, now: time.Now, lookupTimeout: lookupTimeout, choicesTime: DefaultChoicesTime}
+	s := &Service{st: st, lib: lib, meta: m, host: host, queue: q, hub: hub, log: log, opts: opts, now: time.Now, lookupTimeout: lookupTimeout, choicesTime: DefaultChoicesTime, failingFor: failingFor}
 	q.Register(KindPreview, queue.Kind{Handler: s.handlePreview, Concurrency: 2, MaxAttempts: 5})
 	q.Register(KindApply, queue.Kind{Handler: s.handleApply, Concurrency: 2, MaxAttempts: 5})
 	q.Register(KindPlace, queue.Kind{Handler: s.handlePlace, Concurrency: 2, MaxAttempts: 3})

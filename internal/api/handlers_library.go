@@ -3,8 +3,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -47,6 +49,8 @@ func libraryError(ctx context.Context, err error) error {
 		return nil
 	case errors.Is(err, library.ErrNotFound):
 		return NewProblem(http.StatusNotFound, CodeNotFound, "no such work")
+	case errors.Is(err, library.ErrSeriesRefused):
+		return NewProblem(http.StatusForbidden, "series_refused", "you can't add this series without metadata")
 	case errors.Is(err, library.ErrNotInLibrary):
 		return NewProblem(http.StatusNotFound, "not_in_library", "the work isn't in your library")
 	case errors.Is(err, meta.ErrNotFound), errors.Is(err, meta.ErrNotConfigured), errors.As(err, &bad), errors.As(err, &metaErr):
@@ -68,7 +72,7 @@ func workCover(w db.Work) *string {
 
 func toWorkSummary(w db.Work, attached int) apigen.WorkSummary {
 	out := apigen.WorkSummary{
-		Id: w.ID, EntryId: w.MetaEntryID.String, Title: w.Title, Type: nonEmpty(w.Type), Status: nonEmpty(w.Status),
+		Id: w.ID, EntryId: w.MetaEntryID.String, Unmatched: ptr(library.Unmatched(w)), Title: w.Title, Type: nonEmpty(w.Type), Status: nonEmpty(w.Status),
 		ContentRating: apigen.EntryContentRating(w.ContentRating), CoverUrl: workCover(w), AttachedSources: attached,
 	}
 	if w.Year != nil {
@@ -167,7 +171,8 @@ func (s *Server) AddFromSource(ctx context.Context, req apigen.AddFromSourceRequ
 	if err := requireGrant(ctx, "may_add", mayAdd); err != nil {
 		return nil, err
 	}
-	res, err := s.deps.Library.AddFromSource(ctx, s.libraryViewer(ctx), *seriesRef(req.Body), false)
+	ref := library.SourceRef{SourceID: req.Body.SourceId, Key: req.Body.Key}
+	res, err := s.deps.Library.AddFromSource(ctx, s.libraryViewer(ctx), ref, deref(req.Body.WithoutEntry))
 	if err != nil {
 		return nil, libraryError(ctx, err)
 	}
@@ -182,6 +187,22 @@ func (s *Server) AddFromSource(ctx context.Context, req apigen.AddFromSourceRequ
 		})
 	}
 	return out, nil
+}
+
+// AddWorkToLibrary puts a work that exists into the caller's library.
+func (s *Server) AddWorkToLibrary(ctx context.Context, req apigen.AddWorkToLibraryRequestObject) (apigen.AddWorkToLibraryResponseObject, error) {
+	if err := requireGrant(ctx, "may_add", mayAdd); err != nil {
+		return nil, err
+	}
+	added, err := s.deps.Library.AddExisting(ctx, s.libraryViewer(ctx), req.WorkId, library.AddOptions{})
+	if err != nil {
+		return nil, libraryError(ctx, err)
+	}
+	entry := apigen.LibraryEntry{Work: toWorkSummary(added.Work, 0), AddedAt: added.AddedAt}
+	if added.New {
+		return apigen.AddWorkToLibrary201JSONResponse(entry), nil
+	}
+	return apigen.AddWorkToLibrary200JSONResponse(entry), nil
 }
 
 // RemoveFromLibrary takes a work out of the caller's library.
@@ -200,12 +221,22 @@ func (s *Server) GetWork(ctx context.Context, req apigen.GetWorkRequestObject) (
 	}
 	attached := 0
 	out := apigen.Work{
-		Id: w.ID, EntryId: w.MetaEntryID.String, Title: w.Title, Type: nonEmpty(w.Type), Status: nonEmpty(w.Status),
+		Id: w.ID, EntryId: w.MetaEntryID.String, Unmatched: ptr(library.Unmatched(w.Work)), Title: w.Title, Type: nonEmpty(w.Type), Status: nonEmpty(w.Status),
 		ContentRating: apigen.EntryContentRating(w.ContentRating), CoverUrl: workCover(w.Work),
 		InLibrary: w.InLibrary, AddedAt: w.AddedAt, Sources: make([]apigen.WorkSourceState, 0, len(w.Sources)),
 	}
 	if w.Year != nil {
 		out.Year = ptr(int(*w.Year))
+	}
+	if library.Unmatched(w.Work) {
+		d, err := s.deps.Library.SourceDetails(ctx, w.ID)
+		if err != nil {
+			return nil, err
+		}
+		out.Details = &apigen.WorkDetails{
+			Description: nonEmpty(d.Description), AltTitles: nonNil(d.AltTitles), Authors: nonNil(d.Authors),
+			Artists: nonNil(d.Artists), Genres: nonNil(d.Genres),
+		}
 	}
 	admin := isAdmin(ctx)
 	for _, ws := range w.Sources {
@@ -240,9 +271,9 @@ func (s *Server) GetWorkCover(ctx context.Context, req apigen.GetWorkCoverReques
 	if w.CoverUrl == "" {
 		return nil, NewProblem(http.StatusNotFound, CodeNotFound, "the work has no cover")
 	}
-	img, err := s.deps.Images.Get(ctx, w.CoverUrl)
+	img, err := s.workCoverImage(ctx, w.Work)
 	if err != nil {
-		if errors.Is(err, imagecache.ErrNotImage) {
+		if errors.Is(err, imagecache.ErrNotImage) || errors.Is(err, plugins.ErrNotFound) {
 			return nil, NewProblem(http.StatusNotFound, CodeNotFound, "the work has no usable cover")
 		}
 		return nil, NewProblem(http.StatusBadGateway, "image_unavailable", "the cover couldn't be fetched")
@@ -260,6 +291,26 @@ func (s *Server) GetWorkCover(ctx context.Context, req apigen.GetWorkCoverReques
 		Body: f, ContentType: img.ContentType, ContentLength: st.Size(),
 		Headers: apigen.GetWorkCover200ResponseHeaders{CacheControl: ptr("private, max-age=86400")},
 	}, nil
+}
+
+// workCoverImage gets a work's cover from the cache, or from where it is. The
+// cover of a work without an entry is one of its source's images: only the
+// source's plugin can fetch it.
+func (s *Server) workCoverImage(ctx context.Context, w db.Work) (imagecache.Image, error) {
+	if !library.Unmatched(w) {
+		return s.deps.Images.Get(ctx, w.CoverUrl)
+	}
+	d, err := s.deps.Library.SourceDetails(ctx, w.ID)
+	if err != nil {
+		return imagecache.Image{}, err
+	}
+	return s.deps.Images.GetWith(ctx, "source\x00"+d.SourceID+"\x00"+w.CoverUrl, func(ctx context.Context) (string, io.Reader, error) {
+		ct, data, err := s.deps.Library.CoverImage(ctx, d.SourceID, w.CoverUrl)
+		if err != nil {
+			return "", nil, err
+		}
+		return ct, bytes.NewReader(data), nil
+	})
 }
 
 // MatchWork queues matching of a work.

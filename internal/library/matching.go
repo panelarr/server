@@ -531,7 +531,16 @@ func (s *Service) saveMatchesPaused(ctx context.Context, w db.Work, sourceID str
 		case len(cands) > 0:
 			status = MatchCandidates
 		default:
+			// A candidate with a choice made by hand stays although the
+			// search didn't find it.
+			all, err := q.ListSourceSeries(ctx, workID)
+			if err != nil {
+				return err
+			}
 			status = MatchNone
+			if slices.ContainsFunc(all, func(se db.SourceSeries) bool { return se.SourceID == sourceID && se.State == StateCandidate }) {
+				status = MatchCandidates
+			}
 		}
 		return nil
 	})

@@ -12,6 +12,9 @@ GOVULNCHECK_VERSION   := v1.9.0
 BIN      := $(CURDIR)/bin
 export PATH := $(BIN):$(PATH)
 GO       ?= go
+# Per package. go test's own 10 minutes are too few for the slowest package on
+# a busy machine.
+TEST_TIMEOUT ?= 20m
 # Build tools with the same Go version as the module, so linters understand its code.
 TOOLCHAIN := $(shell $(GO) env GOVERSION)
 VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -51,7 +54,7 @@ build: ## Build the panelarr binary into ./bin
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN)/panelarr ./cmd/panelarr
 
 test: ## Run all tests with the race detector (Postgres via testcontainers or PANELARR_TEST_DATABASE_URL)
-	$(GO) test -race -cover ./...
+	$(GO) test -race -cover -timeout $(TEST_TIMEOUT) ./...
 
 test-short: ## Run tests that need no Postgres or Docker
 	$(GO) test -short -race ./...

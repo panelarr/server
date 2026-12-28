@@ -84,6 +84,9 @@ func TestSilentSourceAcrossARestart(t *testing.T) {
 	if got := src.reads.Load(); got != 4 {
 		t.Errorf("%d reads, want the two before, the one cut off and one more", got)
 	}
+	if n, err := second.imp.SourceUnanswered(context.Background(), imp.ID); err != nil || n != len(b.Series) {
+		t.Errorf("%d unanswered after the restart (%v), want all %d", n, err, len(b.Series))
+	}
 }
 
 // An answer that there is no such series counts as one, by its reason or by

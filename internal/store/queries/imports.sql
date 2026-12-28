@@ -92,6 +92,12 @@ WHERE import_id = $1 AND result <> '' GROUP BY result ORDER BY result;
 -- Series applied without their source because it didn't answer.
 SELECT count(*)::int FROM import_items WHERE import_id = $1 AND attach <> '' AND work_id IS NOT NULL;
 
+-- name: ImportSourceUnanswered :one
+-- Series left to choose because their source didn't answer, by their
+-- messages: those matching again takes (see ResetImportItems).
+SELECT count(*)::int FROM import_items
+WHERE import_id = @import_id AND result = '' AND outcome = 'needs_choice' AND message = ANY(@unanswered::text[]);
+
 -- name: ImportMissingSources :many
 -- Series per source the preview found missing in Panelarr, for package hints.
 SELECT source_compat_id, count(*)::int AS series FROM import_items

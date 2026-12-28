@@ -336,6 +336,9 @@ type Querier interface {
 	// A short name for what apply would go by: it changes with every item's
 	// outcome, chosen entry (for a work without one: the work) and result.
 	ImportRevision(ctx context.Context, importID uuid.UUID) (string, error)
+	// Series left to choose because their source didn't answer, by their
+	// messages: those matching again takes (see ResetImportItems).
+	ImportSourceUnanswered(ctx context.Context, arg ImportSourceUnansweredParams) (int32, error)
 	// Imported reading the backup has no time for (it gets the upload's): it
 	// may add a missing row, and mark an existing one read, but never moves
 	// the page or time of reading done in Panelarr.

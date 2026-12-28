@@ -220,7 +220,8 @@ Series that were asked for in vain, by the preview or an apply, come last in the
 don't keep the source's other series from being asked: an apply takes them after the others.
 
 **Match again** (`POST …/rematch` with `needs_choice`) asks about the series a preview left open because of their
-source, and only those of a backup's. It doesn't revisit a series an apply imported without attaching it:
+source, and only those of a backup's. The import counts them (`source_unanswered`) and each of their items says so,
+until one is chosen or skipped. It doesn't revisit a series an apply imported without attaching it:
 [attaching again](#applying-importapply) does.
 
 Choosing an entry on an import that was applied already has somebody waiting: it answers `429 source_busy` after a few

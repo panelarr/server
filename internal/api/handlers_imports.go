@@ -141,6 +141,11 @@ func (s *Server) toImport(ctx context.Context, imp db.Import) (apigen.Import, er
 		return apigen.Import{}, err
 	}
 	out.WithoutSource = &without
+	unanswered, err := s.deps.Importer.SourceUnanswered(ctx, imp.ID)
+	if err != nil {
+		return apigen.Import{}, err
+	}
+	out.SourceUnanswered = &unanswered
 	counts, err := s.deps.Importer.Counts(ctx, imp.ID)
 	if err != nil {
 		return apigen.Import{}, err
@@ -627,6 +632,9 @@ func toImportItem(it db.ListImportItemsRow, inLibrary map[string]bool) (apigen.I
 	}
 	if it.Attach != "" && it.WorkID.Valid {
 		item.WithoutSource = ptr(true)
+	}
+	if importer.SourceUnanswered(it.Outcome, it.Result, it.Message) {
+		item.SourceUnanswered = ptr(true)
 	}
 	if it.HighestChapter >= 0 {
 		item.HighestChapter = &it.HighestChapter

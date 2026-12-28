@@ -5,6 +5,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -117,6 +118,54 @@ func TestImportGivesUpOnASilentSource(t *testing.T) {
 		map[string]any{"outcomes": []string{"needs_choice"}}, 409, "import_nothing_to_match")
 	f.user.expectProblem(http.MethodPost, "/api/v1/me/imports/"+imp.Id.String()+"/rematch",
 		map[string]any{"outcomes": []string{"not_found"}}, 409, "import_state")
+}
+
+// The import counts the series matching again would ask their source for, and
+// marks them: not one chosen or skipped since, nor any being matched.
+func TestImportSaysWhichSeriesWentUnanswered(t *testing.T) {
+	t.Parallel()
+	f, r := readImportFixture(t, oneSlot())
+	r.bad = "/bad/"
+	r.answer(0, false, plugin.ErrSourceDown("down"))
+	// The last has no such trouble: it is left to choose for another reason.
+	b := importBackup()
+	ordinary := len(b.Series)
+	b.Series = append(b.Series, seriesOn(1001, "/bad/", 3)...)
+	imp := waitImport(t, f.user, f.user.uploadImport(b.File(), 202).Id)
+	path := "/api/v1/me/imports/" + imp.Id.String()
+	says := func(when string, want ...int) {
+		t.Helper()
+		var got []int
+		for idx, it := range importItems(t, f.user, imp.Id, "") {
+			if deref(it.SourceUnanswered) {
+				got = append(got, idx)
+			}
+		}
+		slices.Sort(got)
+		n := call[apigen.Import](f.user, http.MethodGet, path, nil, 200).SourceUnanswered
+		if fmt.Sprint(got) != fmt.Sprint(want) || n == nil || *n != len(want) {
+			t.Errorf("%s: items %v, counted %d, want %v", when, got, deref(n), want)
+		}
+	}
+	a, c, d := ordinary, ordinary+1, ordinary+2
+	says("previewed", a, c, d)
+
+	if err := f.h.queue.SetPaused(importer.KindPreview, true); err != nil {
+		t.Fatal(err)
+	}
+	rematchUnanswered(f.user, imp.Id)
+	says("being matched again")
+	if err := f.h.queue.SetPaused(importer.KindPreview, false); err != nil {
+		t.Fatal(err)
+	}
+	waitImport(t, f.user, imp.Id)
+	says("matched again, still unanswered", a, c, d)
+
+	item := path + "/items/"
+	call[apigen.ImportItem](f.user, http.MethodPost, item+strconv.Itoa(a)+"/resolve", map[string]any{"entry_id": "e1"}, 200)
+	says("after a choice", c, d)
+	call[apigen.ImportItem](f.user, http.MethodPost, item+strconv.Itoa(c)+"/resolve", map[string]any{"skip": true}, 200)
+	says("after a skip", d)
 }
 
 // A failed read is never "not found", and a source that refuses at once is

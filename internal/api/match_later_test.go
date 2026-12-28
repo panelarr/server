@@ -18,6 +18,9 @@ import (
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
 
 	"github.com/panelarr/server/internal/api/apigen"
+	"github.com/panelarr/server/internal/chapters"
+	"github.com/panelarr/server/internal/importer/mihonbackup/backuptest"
+	"github.com/panelarr/server/internal/library"
 )
 
 func orbitEntry(id string, rating metadatav1.ContentRating) *metav1.Entry {
@@ -152,6 +155,59 @@ func TestMatchKeepsEverything(t *testing.T) {
 		t.Errorf("work %+v", w)
 	}
 	fixer.expectProblem(http.MethodDelete, entryPath(work), nil, 404, "no_match")
+}
+
+// TestMatchDuringImport: a work is matched after an import found it, or while
+// what was read waits for its chapters. The reading is placed on it all the same.
+func TestMatchDuringImport(t *testing.T) {
+	t.Parallel()
+	for _, applied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("applied %v", applied), func(t *testing.T) {
+			t.Parallel()
+			f := newImportFixture(t, true)
+			hold(t, f.h, true, library.KindMatchWork, chapters.KindUpdateSeries)
+			work := addOrbit(t, f.admin).Work.Id
+			f.meta.AddEntry(orbitEntry("orbit", ratedSafe))
+			backup := backuptest.Backup{Series: []backuptest.Series{readChapter(1001, "/series/3", "A Quiet Orbit", 1)}}
+			// Found by its series: the catalogue is down for the preview.
+			f.meta.SetDown(true)
+			imp := waitImport(t, f.user, f.user.uploadImport(backup.File(), 202).Id)
+			f.meta.SetDown(false)
+			if it := importItems(t, f.user, imp.Id, "")[0]; it.Outcome != "ready" {
+				t.Fatalf("previewed as %s", it.Outcome)
+			}
+			match := func() {
+				if res := matchTo(f.admin, work, "orbit"); res.State != "matched" {
+					t.Fatalf("result %+v", res)
+				}
+			}
+			if !applied {
+				match()
+			}
+			applyAndWait(t, f.user, imp.Id)
+			if applied {
+				if pending, _ := waitingFor(t, f.h, imp.Id); pending != 1 {
+					t.Fatalf("%d chapters wait", pending)
+				}
+				match()
+			}
+			hold(t, f.h, false, library.KindMatchWork, chapters.KindUpdateSeries)
+			waitFor(t, "the chapter to be placed", func() bool {
+				pending, _ := waitingFor(t, f.h, imp.Id)
+				return pending == 0
+			})
+			if it := importItems(t, f.user, imp.Id, "")[0]; it.Placed != 1 || it.Unplaced != 0 {
+				t.Errorf("item %+v", it)
+			}
+			if w := call[apigen.Work](f.user, http.MethodGet, "/api/v1/works/"+work.String(), nil, 200); w.EntryId != "orbit" || !w.InLibrary {
+				t.Errorf("work %+v", w)
+			}
+			var works int
+			if err := f.h.st.Pool.QueryRow(context.Background(), "SELECT count(*) FROM works").Scan(&works); err != nil || works != 1 {
+				t.Errorf("%d works, %v", works, err)
+			}
+		})
+	}
 }
 
 // TestMatchJoins: matched to an entry another work has, the two are joined, and

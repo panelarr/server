@@ -3727,6 +3727,14 @@ paths:
         `candidates`: pick one and add it with `POST /library` and this
         series as `source`. Needs `may_add`.
 
+        With `without_entry` a clear entry is still used. Otherwise the
+        series is added as it is, as a work without a metadata entry
+        (`unmatched`), also when the metadata service doesn't answer or
+        isn't set up. A work that has this series already is used instead
+        of a second one. Such a work has no content rating, so it is
+        treated like every other unrated one. `series_refused` (403): you
+        can't have the series this way.
+
         Stays open to users although browsing sources is for admins: the
         caller's grants and `may_add` still apply, and admins add from
         their source view with it.
@@ -3736,7 +3744,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/SeriesRef"
+              $ref: "#/components/schemas/AddFromSourceRequest"
       responses:
         "200":
           description: Added, or candidates to pick from.
@@ -3748,6 +3756,32 @@ paths:
           $ref: "#/components/responses/Problem"
 
   /library/{work_id}:
+    put:
+      operationId: addWorkToLibrary
+      tags: [library]
+      summary: Add a work that exists to your library
+      description: |
+        For a work you may see, for example one you removed from your
+        library. Works also without a metadata entry and when the metadata
+        service doesn't answer. Needs `may_add`.
+      x-panelarr-access: user
+      parameters:
+        - $ref: "#/components/parameters/WorkId"
+      responses:
+        "200":
+          description: It was in your library already.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEntry"
+        "201":
+          description: Added.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEntry"
+        default:
+          $ref: "#/components/responses/Problem"
     delete:
       operationId: removeFromLibrary
       tags: [library]
@@ -6188,7 +6222,10 @@ components:
           format: uuid
         entry_id:
           type: string
-          description: The catalogue entry it was created from (see /catalog/entries).
+          description: The catalogue entry it was created from (see /catalog/entries). Empty for a work without one (`unmatched`).
+        unmatched:
+          type: boolean
+          description: The work has no catalogue entry; what is known about it comes from its source.
         title:
           type: string
         type:
@@ -6931,7 +6968,7 @@ components:
           description: The work, when it exists.
         entry_id:
           type: string
-          description: The catalogue entry, when it is clear.
+          description: The catalogue entry, when it is clear. Absent when `work_id` is a work without one.
         source_id:
           type: string
           description: The Panelarr source the series would be attached on.
@@ -7123,6 +7160,22 @@ components:
           type: string
           minLength: 1
           maxLength: 2000
+    AddFromSourceRequest:
+      type: object
+      required: [source_id, key]
+      properties:
+        source_id:
+          type: string
+          minLength: 3
+          maxLength: 300
+        key:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        without_entry:
+          type: boolean
+          default: false
+          description: Add the series also when its catalogue entry isn't clear, as a work without one.
     AddToLibraryRequest:
       type: object
       required: [entry_id]
@@ -7243,6 +7296,29 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MatchSeries"
+    WorkDetails:
+      type: object
+      description: What the source a work was added from said about it.
+      required: [alt_titles, authors, artists, genres]
+      properties:
+        description:
+          type: string
+        alt_titles:
+          type: array
+          items:
+            type: string
+        authors:
+          type: array
+          items:
+            type: string
+        artists:
+          type: array
+          items:
+            type: string
+        genres:
+          type: array
+          items:
+            type: string
     Work:
       type: object
       required: [id, entry_id, title, content_rating, attached_sources, in_library, sources]
@@ -7252,6 +7328,12 @@ components:
           format: uuid
         entry_id:
           type: string
+          description: Its catalogue entry. Empty for a work without one (`unmatched`).
+        unmatched:
+          type: boolean
+          description: The work has no catalogue entry; `details` says what its source knows.
+        details:
+          $ref: "#/components/schemas/WorkDetails"
         title:
           type: string
         type:

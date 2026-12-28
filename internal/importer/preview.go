@@ -265,11 +265,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 	}
 	var workID uuid.UUID
 	if len(si.ids) > 0 {
-		row, err := m.s.st.AttachedSeriesByKey(ctx, db.AttachedSeriesByKeyParams{SourceIds: si.ids, Key: it.SeriesKey})
-		switch {
-		case err == nil:
-			workID = row.WorkID
-		case !errors.Is(err, pgx.ErrNoRows):
+		if workID, err = m.attachedWork(ctx, si.ids, it.SeriesKey); err != nil {
 			return matchResult{}, err
 		}
 	}
@@ -420,7 +416,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 			return matchResult{}, err
 		}
 		res.workID = uuid.NullUUID{UUID: w.ID, Valid: true}
-		res.entryID = w.MetaEntryID
+		res.entryID = w.MetaEntryID.String // empty: a work without an entry
 		inLibrary = w.InLibrary
 	}
 	switch {
@@ -432,7 +428,7 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		return m.notAllowed(res, "your account may not add works"), nil
 	case si.state == sourceNotAllowed:
 		return m.notAllowed(res, "you may not use this source"), nil
-	case res.entryID != "":
+	case res.entryID != "" || res.workID.Valid:
 		res.outcome = si.clearOutcome()
 	case len(res.candidates) > 0:
 		res.outcome = OutcomeNeedsChoice
@@ -443,6 +439,26 @@ func (m *matcher) match(ctx context.Context, it db.PendingImportItemsRow) (match
 		res.outcome = OutcomeNotFound
 	}
 	return res, nil
+}
+
+// attachedWork is the work that has the series attached, or uuid.Nil: the
+// first the user may see, as adding it from the source picks; the first of
+// all when they may see none, to say why.
+func (m *matcher) attachedWork(ctx context.Context, sourceIDs []string, key string) (uuid.UUID, error) {
+	rows, err := m.s.st.AttachedSeriesByKey(ctx, db.AttachedSeriesByKeyParams{UserID: m.v.UserID, SourceIds: sourceIDs, Key: key})
+	if err != nil || len(rows) == 0 {
+		return uuid.Nil, err
+	}
+	for _, row := range rows {
+		_, err := m.s.openWork(ctx, m.v, row.WorkID)
+		if err == nil {
+			return row.WorkID, nil
+		}
+		if !errors.Is(err, library.ErrNotFound) {
+			return uuid.Nil, err
+		}
+	}
+	return rows[0].WorkID, nil
 }
 
 func (m *matcher) notAllowed(res matchResult, why string) matchResult {

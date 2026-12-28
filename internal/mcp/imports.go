@@ -486,7 +486,7 @@ type importItem struct {
 	Outcome   string   `json:"outcome"`
 	Result    string   `json:"result,omitempty"`
 	Message   string   `json:"message,omitempty" jsonschema:"why it is unclear, or what apply kept"`
-	EntryID   string   `json:"entry_id,omitempty" jsonschema:"the entry, when clear"`
+	EntryID   string   `json:"entry_id,omitempty" jsonschema:"the entry, when clear; absent for a work without one"`
 	Added     *bool    `json:"added,omitempty" jsonschema:"after apply: whether the import added the work"`
 	// Waiting and unplaced chapters.
 	Pending        int             `json:"chapters_waiting,omitempty"`

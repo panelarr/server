@@ -340,12 +340,16 @@ var ageRatings = map[string]string{
 }
 
 // comicInfo describes a chapter for other readers. The catalogue entry
-// adds the people, summary and genres when the metadata service answers.
+// adds the people, summary and genres when the metadata service answers; for
+// a work without an entry, what its source said does.
 func (s *Service) comicInfo(ctx context.Context, w db.Work, ch db.Chapter, v *db.ChapterVariantsRow) cbz.ComicInfo {
 	info := cbz.ComicInfo{
 		Series: w.Title, Title: chapters.DisplayTitle(ch.Title), LanguageISO: v.SourceChapter.Lang, Web: v.SourceChapter.Url,
 		Translator: v.SourceChapter.Scanlator, AgeRating: ageRatings[w.ContentRating],
-		Notes: fmt.Sprintf("panelarr:work=%s chapter=%s entry=%s", w.ID, ch.ID, w.MetaEntryID),
+		Notes: fmt.Sprintf("panelarr:work=%s chapter=%s", w.ID, ch.ID),
+	}
+	if w.MetaEntryID.Valid {
+		info.Notes += " entry=" + w.MetaEntryID.String
 	}
 	if info.AgeRating == "" {
 		info.AgeRating = "Unknown"
@@ -367,7 +371,14 @@ func (s *Service) comicInfo(ctx context.Context, w db.Work, ch db.Chapter, v *db
 	default:
 		info.Manga = "No"
 	}
-	e, err := s.meta.GetEntry(ctx, w.MetaEntryID, "en", meta.Viewer{System: true})
+	if !w.MetaEntryID.Valid {
+		if d, err := s.st.GetWorkSourceDetails(ctx, w.ID); err == nil {
+			info.Writer, info.Penciller = strings.Join(d.Authors, ", "), strings.Join(d.Artists, ", ")
+			info.Genre, info.Summary = strings.Join(d.Genres, ", "), d.Description
+		}
+		return info
+	}
+	e, err := s.meta.GetEntry(ctx, w.MetaEntryID.String, "en", meta.Viewer{System: true})
 	if err != nil {
 		return info
 	}

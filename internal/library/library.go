@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package library manages works and users' libraries. A work is one actual
-// work, created from a metadata entry and shared by everyone; each user
-// follows works in their own library. Series on sources are matched to a
+// work, created from a metadata entry (or from a source's series, when a
+// person adds one without) and shared by everyone; each user follows works in
+// their own library. Series on sources are matched to a
 // work (automatically, by searching the sources with the entry's titles,
 // or by hand) and feed its chapters.
 package library
@@ -292,20 +293,9 @@ func (s *Service) AddWith(ctx context.Context, v Viewer, entryID string, attach 
 			return Added{}, err
 		}
 	}
-	out := Added{Work: w}
-	le, err := s.st.AddLibraryEntry(ctx, db.AddLibraryEntryParams{UserID: v.UserID, WorkID: w.ID, AddedAt: opts.AddedAt})
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		cur, gerr := s.st.GetLibraryEntry(ctx, db.GetLibraryEntryParams{UserID: v.UserID, WorkID: w.ID})
-		if gerr != nil {
-			return Added{}, gerr
-		}
-		out.AddedAt = cur.AddedAt
-	case err != nil:
+	out, err := s.putInLibrary(ctx, v, w, opts)
+	if err != nil {
 		return Added{}, err
-	default:
-		out.New, out.AddedAt = true, le.AddedAt
-		s.hub.Publish("library.changed", map[string]any{"work_id": w.ID}, events.Audience{Users: []uuid.UUID{v.UserID}})
 	}
 	if row.Inserted {
 		priority := int32(matchPriority)
@@ -320,6 +310,45 @@ func (s *Service) AddWith(ctx context.Context, v Viewer, entryID string, attach 
 		if err := s.bringForward(ctx, v, w); err != nil {
 			s.log.WarnContext(ctx, "bring a work forward", "work", w.ID, "err", err)
 		}
+	}
+	return out, nil
+}
+
+// AddExisting puts a work that exists into v's library again: a work v may
+// see, with or without a metadata entry. Nobody is asked about it.
+func (s *Service) AddExisting(ctx context.Context, v Viewer, workID uuid.UUID, opts AddOptions) (Added, error) {
+	w, err := s.Get(ctx, v, workID)
+	if err != nil {
+		return Added{}, err
+	}
+	out, err := s.putInLibrary(ctx, v, w.Work, opts)
+	if err != nil {
+		return Added{}, err
+	}
+	if !opts.Bulk {
+		if err := s.bringForward(ctx, v, w.Work); err != nil {
+			s.log.WarnContext(ctx, "bring a work forward", "work", w.ID, "err", err)
+		}
+	}
+	return out, nil
+}
+
+// putInLibrary adds a work to v's library, unless it is there already.
+func (s *Service) putInLibrary(ctx context.Context, v Viewer, w db.Work, opts AddOptions) (Added, error) {
+	out := Added{Work: w}
+	le, err := s.st.AddLibraryEntry(ctx, db.AddLibraryEntryParams{UserID: v.UserID, WorkID: w.ID, AddedAt: opts.AddedAt})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		cur, gerr := s.st.GetLibraryEntry(ctx, db.GetLibraryEntryParams{UserID: v.UserID, WorkID: w.ID})
+		if gerr != nil {
+			return Added{}, gerr
+		}
+		out.AddedAt = cur.AddedAt
+	case err != nil:
+		return Added{}, err
+	default:
+		out.New, out.AddedAt = true, le.AddedAt
+		s.hub.Publish("library.changed", map[string]any{"work_id": w.ID}, events.Audience{Users: []uuid.UUID{v.UserID}})
 	}
 	return out, nil
 }
@@ -584,7 +613,8 @@ func EvidenceOf(se db.SourceSeries) Evidence {
 
 // RefreshFromMeta copies the latest display fields (title, cover, status,
 // rating, …) of up to limit followed works from the metadata service,
-// least recently refreshed first. When the service merged an entry into
+// least recently refreshed first; works without an entry are left as their
+// source described them. When the service merged an entry into
 // another, the work follows the new entry, unless another work already
 // has it: then both stay and the pair is recorded (see OnMerged), for an
 // admin to join.
@@ -594,10 +624,10 @@ func (s *Service) RefreshFromMeta(ctx context.Context, limit int) (updated, conf
 		return 0, 0, err
 	}
 	for _, w := range works {
-		e, err := s.meta.GetEntry(ctx, w.MetaEntryID, "", adminViewer.meta())
+		e, err := s.meta.GetEntry(ctx, w.MetaEntryID.String, "", adminViewer.meta())
 		if err != nil {
 			if errors.Is(err, meta.ErrNotFound) {
-				s.log.WarnContext(ctx, "work's entry is gone from the catalogue", "work", w.ID, "entry", w.MetaEntryID)
+				s.log.WarnContext(ctx, "work's entry is gone from the catalogue", "work", w.ID, "entry", w.MetaEntryID.String)
 				continue
 			}
 			return updated, conflicts, err
@@ -608,7 +638,7 @@ func (s *Service) RefreshFromMeta(ctx context.Context, limit int) (updated, conf
 		}
 		if move.Taken {
 			conflicts++
-			s.log.WarnContext(ctx, "work's entry was merged into another work's entry", "work", w.ID, "entry", w.MetaEntryID, "merged_into", move.Entry)
+			s.log.WarnContext(ctx, "work's entry was merged into another work's entry", "work", w.ID, "entry", w.MetaEntryID.String, "merged_into", move.Entry)
 			if s.onMerged != nil {
 				if err := s.onMerged(ctx, w, move.Entry); err != nil {
 					return updated, conflicts, err
@@ -636,18 +666,18 @@ type EntryMove struct {
 	Gone bool
 }
 
-// CheckEntry asks the catalogue about a work's entry. A work whose entry was
+// CheckEntry asks the catalogue about a work's entry, which it must have. A work whose entry was
 // merged into one no work has takes that one.
 func (s *Service) CheckEntry(ctx context.Context, w db.Work) (EntryMove, error) {
-	e, err := s.meta.GetEntry(ctx, w.MetaEntryID, "", adminViewer.meta())
+	e, err := s.meta.GetEntry(ctx, w.MetaEntryID.String, "", adminViewer.meta())
 	if errors.Is(err, meta.ErrNotFound) {
-		return EntryMove{Entry: w.MetaEntryID, Gone: true}, nil
+		return EntryMove{Entry: w.MetaEntryID.String, Gone: true}, nil
 	}
 	if err != nil {
 		return EntryMove{}, err
 	}
-	if e.GetId() == w.MetaEntryID {
-		return EntryMove{Entry: w.MetaEntryID}, nil
+	if e.GetId() == w.MetaEntryID.String {
+		return EntryMove{Entry: w.MetaEntryID.String}, nil
 	}
 	return s.follow(ctx, w, e)
 }
@@ -663,13 +693,13 @@ func (s *Service) follow(ctx context.Context, w db.Work, e *metav1.Entry) (Entry
 	_, err := s.st.UpdateWorkDisplay(ctx, up)
 	if isUniqueViolation(err) {
 		move.Taken = true
-		up.MetaEntryID = w.MetaEntryID
+		up.MetaEntryID = w.MetaEntryID.String
 		_, err = s.st.UpdateWorkDisplay(ctx, up)
 	}
 	if err != nil {
 		return EntryMove{}, err
 	}
-	if !move.Taken && move.Entry != w.MetaEntryID {
+	if !move.Taken && move.Entry != w.MetaEntryID.String {
 		err = s.st.RenameJoinEntry(ctx, db.RenameJoinEntryParams{WorkID: w.ID, EntryID: move.Entry})
 	}
 	return move, err

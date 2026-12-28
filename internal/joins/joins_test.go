@@ -41,7 +41,7 @@ func TestEveryReferenceIsHandled(t *testing.T) {
 		"history_hidden.work_id > works", "import_items.work_id > works", "join_known_chapters.chapter_id > chapters", "library_entries.work_id > works",
 		"progress.chapter_id > chapters", "progress.work_id > works",
 		"source_chapters.chapter_id > chapters", "source_chapters.source_series_id > source_series",
-		"source_series.work_id > works", "work_aliases.work_id > works", "work_source_matches.work_id > works",
+		"source_series.work_id > works", "work_aliases.work_id > works", "work_source_details.work_id > works", "work_source_matches.work_id > works",
 	}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -794,4 +794,22 @@ func TestRandomLibraries(t *testing.T) {
 func lastRead(f *fixture, user, work uuid.UUID) float64 {
 	return one[float64](f, `SELECT coalesce(c.number, 1000) FROM progress p JOIN chapters c ON c.id = p.chapter_id
 		WHERE p.user_id = $1 AND p.work_id = $2 ORDER BY p.updated_at DESC, c.number DESC NULLS FIRST LIMIT 1`, user, work)
+}
+
+// TestImportWithoutEntryIsNotBusy: a work without an entry has none an import
+// could be adding, so items that have no entry yet don't hold its join.
+func TestImportWithoutEntryIsNotBusy(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	u := one[uuid.UUID](f, `INSERT INTO works (title, sort_title) VALUES ('u', 'u') RETURNING id`)
+	f.exec(`WITH i AS (INSERT INTO imports (user_id, format, file_sha256, state) VALUES ($1, 'mihon_backup', 'x', 'previewing') RETURNING id)
+		INSERT INTO import_items (import_id, idx, title, source_compat_id, series_key, chapters) SELECT id, 0, 't', 'c', 'k', '[]' FROM i`, f.A)
+	err := f.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		_, err := load(ctx, q, db.WorkJoin{KeptWorkID: f.K, JoinedWorkID: u, KeptEntryID: "ek", State: StateFound}, true)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

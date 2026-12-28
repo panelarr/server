@@ -129,7 +129,7 @@ func (s *Service) Found(ctx context.Context, kept, joined db.Work) (db.WorkJoin,
 			return ErrGone
 		}
 		for _, w := range works {
-			if w.ID == kept.ID && w.MetaEntryID != kept.MetaEntryID || w.ID == joined.ID && w.MetaEntryID != joined.MetaEntryID {
+			if w.ID == kept.ID && w.MetaEntryID.String != kept.MetaEntryID.String || w.ID == joined.ID && w.MetaEntryID.String != joined.MetaEntryID.String {
 				return ErrGone
 			}
 		}
@@ -137,14 +137,14 @@ func (s *Service) Found(ctx context.Context, kept, joined db.Work) (db.WorkJoin,
 			return err
 		}
 		pair, err = q.RefreshApart(ctx, db.RefreshApartParams{
-			Kept: kept.ID, Joined: joined.ID, KeptEntryID: kept.MetaEntryID, JoinedEntryID: joined.MetaEntryID,
+			Kept: kept.ID, Joined: joined.ID, KeptEntryID: kept.MetaEntryID.String, JoinedEntryID: joined.MetaEntryID.String,
 			KeptTitle: kept.Title, JoinedTitle: joined.Title,
 		})
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		pair, err = q.FoundJoin(ctx, db.FoundJoinParams{
-			KeptWorkID: kept.ID, JoinedWorkID: joined.ID, KeptEntryID: kept.MetaEntryID, JoinedEntryID: joined.MetaEntryID,
+			KeptWorkID: kept.ID, JoinedWorkID: joined.ID, KeptEntryID: kept.MetaEntryID.String, JoinedEntryID: joined.MetaEntryID.String,
 			KeptTitle: kept.Title, JoinedTitle: joined.Title,
 		})
 		return err

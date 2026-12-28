@@ -76,7 +76,7 @@ func (f *readingFixture) merge(mf *metatest.Fake, kept, old uuid.UUID) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	mf.Merge(o.MetaEntryID, k.MetaEntryID)
+	mf.Merge(o.MetaEntryID.String, k.MetaEntryID.String)
 	pair, err := svc.Found(ctx, k, o)
 	if err != nil {
 		f.t.Fatal(err)

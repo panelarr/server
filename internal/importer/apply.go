@@ -323,9 +323,9 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 		case err != nil:
 			return prepared{}, err
 		}
-		inLibrary, p.entryID, p.workID.UUID = w.InLibrary, w.MetaEntryID, w.ID
+		inLibrary, p.entryID, p.workID.UUID = w.InLibrary, w.MetaEntryID.String, w.ID
 	}
-	if p.entryID == "" {
+	if p.entryID == "" && !p.workID.Valid {
 		p.outcome, p.message = OutcomeNotFound, ""
 		return p, nil
 	}
@@ -348,8 +348,20 @@ func (s *Service) prepareItem(ctx context.Context, m *matcher, it db.ImportItem)
 			at := earliest(*it.AddedAt, s.now())
 			addedAt = &at
 		}
-		added, err := s.lib.AddWith(ctx, m.v, p.entryID, nil, library.AddOptions{AddedAt: addedAt, Bulk: true})
+		opts := library.AddOptions{AddedAt: addedAt, Bulk: true}
+		var added library.Added
+		if p.entryID == "" {
+			added, err = s.lib.AddExisting(ctx, m.v, p.workID.UUID, opts)
+		} else {
+			added, err = s.lib.AddWith(ctx, m.v, p.entryID, nil, opts)
+		}
 		switch {
+		case errors.Is(err, library.ErrNotFound):
+			why, err := s.workRefusal(ctx, m.v, p.workID.UUID)
+			if err != nil {
+				return prepared{}, err
+			}
+			return refuse(why)
 		case errors.Is(err, meta.ErrNotFound):
 			why, err := s.entryRefusal(ctx, m.v, p.entryID)
 			if err != nil {
@@ -1041,7 +1053,7 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 		if err != nil {
 			return db.ImportItem{}, err
 		}
-		choice.EntryID, choice.WorkID, inLibrary = lw.MetaEntryID, uuid.NullUUID{UUID: lw.ID, Valid: true}, lw.InLibrary
+		choice.EntryID, choice.WorkID, inLibrary = lw.MetaEntryID.String, uuid.NullUUID{UUID: lw.ID, Valid: true}, lw.InLibrary
 	case !errors.Is(err, pgx.ErrNoRows):
 		return db.ImportItem{}, err
 	}

@@ -260,8 +260,8 @@ func TestAddFromSource(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	// Clear: the exact title and the same author.
-	res, err := f.lib.AddFromSource(ctx, f.user, library.SourceRef{SourceID: "fake:1001", Key: "/series/1"})
-	if err != nil || res.Added == nil || res.Added.Work.MetaEntryID != "e1" {
+	res, err := f.lib.AddFromSource(ctx, f.user, library.SourceRef{SourceID: "fake:1001", Key: "/series/1"}, false)
+	if err != nil || res.Added == nil || res.Added.Work.MetaEntryID.String != "e1" {
 		t.Fatalf("clear: %v %+v", err, res)
 	}
 	w, _ := f.lib.Get(ctx, f.user, res.Added.Work.ID)
@@ -269,7 +269,7 @@ func TestAddFromSource(t *testing.T) {
 		t.Fatalf("attached %+v", got)
 	}
 	// Unclear (another author): candidates to pick from.
-	res, err = f.lib.AddFromSource(ctx, f.user, library.SourceRef{SourceID: "fake:1001", Key: "/series/2"})
+	res, err = f.lib.AddFromSource(ctx, f.user, library.SourceRef{SourceID: "fake:1001", Key: "/series/2"}, false)
 	if err != nil || res.Added != nil || len(res.Candidates) != 1 || res.Candidates[0].Entry.GetId() != "e2" {
 		t.Fatalf("unclear: %v %+v", err, res)
 	}

@@ -209,12 +209,13 @@ func (q *Queries) DropCandidates(ctx context.Context, arg DropCandidatesParams) 
 
 const followedWorksBySync = `-- name: FollowedWorksBySync :many
 SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works
-WHERE EXISTS (SELECT 1 FROM library_entries WHERE library_entries.work_id = works.id)
+WHERE meta_entry_id IS NOT NULL AND EXISTS (SELECT 1 FROM library_entries WHERE library_entries.work_id = works.id)
 ORDER BY meta_synced_at
 LIMIT $1
 `
 
-// Works someone follows, least recently refreshed first.
+// Works someone follows, least recently refreshed first. Those without an
+// entry have nothing to refresh from.
 func (q *Queries) FollowedWorksBySync(ctx context.Context, lim int32) ([]Work, error) {
 	rows, err := q.db.Query(ctx, followedWorksBySync, lim)
 	if err != nil {
@@ -361,7 +362,7 @@ func (q *Queries) GetWork(ctx context.Context, id uuid.UUID) (Work, error) {
 }
 
 const getWorkByEntry = `-- name: GetWorkByEntry :one
-SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works WHERE meta_entry_id = $1
+SELECT id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at FROM works WHERE meta_entry_id = $1::text
 `
 
 func (q *Queries) GetWorkByEntry(ctx context.Context, metaEntryID string) (Work, error) {
@@ -383,6 +384,106 @@ func (q *Queries) GetWorkByEntry(ctx context.Context, metaEntryID string) (Work,
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getWorkSourceDetails = `-- name: GetWorkSourceDetails :one
+SELECT work_id, source_id, key, title, alt_titles, authors, artists, genres, description, status, cover_ref, fetched_at FROM work_source_details WHERE work_id = $1
+`
+
+func (q *Queries) GetWorkSourceDetails(ctx context.Context, workID uuid.UUID) (WorkSourceDetail, error) {
+	row := q.db.QueryRow(ctx, getWorkSourceDetails, workID)
+	var i WorkSourceDetail
+	err := row.Scan(
+		&i.WorkID,
+		&i.SourceID,
+		&i.Key,
+		&i.Title,
+		&i.AltTitles,
+		&i.Authors,
+		&i.Artists,
+		&i.Genres,
+		&i.Description,
+		&i.Status,
+		&i.CoverRef,
+		&i.FetchedAt,
+	)
+	return i, err
+}
+
+const insertUnmatchedWork = `-- name: InsertUnmatchedWork :one
+INSERT INTO works (title, sort_title, status, cover_url)
+VALUES ($1, $2, $3, $4)
+RETURNING id, meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url, meta_synced_at, created_at, updated_at
+`
+
+type InsertUnmatchedWorkParams struct {
+	Title     string
+	SortTitle string
+	Status    string
+	CoverUrl  string
+}
+
+// A work without an entry, and so without a content rating.
+func (q *Queries) InsertUnmatchedWork(ctx context.Context, arg InsertUnmatchedWorkParams) (Work, error) {
+	row := q.db.QueryRow(ctx, insertUnmatchedWork,
+		arg.Title,
+		arg.SortTitle,
+		arg.Status,
+		arg.CoverUrl,
+	)
+	var i Work
+	err := row.Scan(
+		&i.ID,
+		&i.MetaEntryID,
+		&i.Title,
+		&i.SortTitle,
+		&i.Type,
+		&i.Status,
+		&i.ContentRating,
+		&i.Year,
+		&i.OriginalLanguage,
+		&i.CoverUrl,
+		&i.MetaSyncedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertWorkSourceDetails = `-- name: InsertWorkSourceDetails :exec
+INSERT INTO work_source_details (work_id, source_id, key, title, alt_titles, authors, artists, genres, description, status, cover_ref)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+`
+
+type InsertWorkSourceDetailsParams struct {
+	WorkID      uuid.UUID
+	SourceID    string
+	Key         string
+	Title       string
+	AltTitles   []string
+	Authors     []string
+	Artists     []string
+	Genres      []string
+	Description string
+	Status      string
+	CoverRef    string
+}
+
+func (q *Queries) InsertWorkSourceDetails(ctx context.Context, arg InsertWorkSourceDetailsParams) error {
+	_, err := q.db.Exec(ctx, insertWorkSourceDetails,
+		arg.WorkID,
+		arg.SourceID,
+		arg.Key,
+		arg.Title,
+		arg.AltTitles,
+		arg.Authors,
+		arg.Artists,
+		arg.Genres,
+		arg.Description,
+		arg.Status,
+		arg.CoverRef,
+	)
+	return err
 }
 
 const libraryUserIDs = `-- name: LibraryUserIDs :many
@@ -450,7 +551,7 @@ func (q *Queries) LibraryWorks(ctx context.Context, userID uuid.UUID) ([]Work, e
 }
 
 const libraryWorksByEntries = `-- name: LibraryWorksByEntries :many
-SELECT works.id, works.meta_entry_id FROM works
+SELECT works.id, works.meta_entry_id::text AS meta_entry_id FROM works
 JOIN library_entries ON library_entries.work_id = works.id
 WHERE library_entries.user_id = $1 AND works.meta_entry_id = ANY($2::text[])
 `
@@ -627,6 +728,22 @@ func (q *Queries) ListWorkSourceMatches(ctx context.Context, workID uuid.UUID) (
 	return items, nil
 }
 
+const lockSeriesAdd = `-- name: LockSeriesAdd :exec
+SELECT pg_advisory_xact_lock(hashtextextended('panelarr.series_add:' || $1::text || E'\n' || $2::text, 0))
+`
+
+type LockSeriesAddParams struct {
+	SourceID string
+	Key      string
+}
+
+// Whoever adds a series of a source as a work of its own holds this, so that
+// two people adding it at once share one work.
+func (q *Queries) LockSeriesAdd(ctx context.Context, arg LockSeriesAddParams) error {
+	_, err := q.db.Exec(ctx, lockSeriesAdd, arg.SourceID, arg.Key)
+	return err
+}
+
 const removeLibraryEntry = `-- name: RemoveLibraryEntry :execrows
 DELETE FROM library_entries WHERE user_id = $1 AND work_id = $2
 `
@@ -698,8 +815,44 @@ func (q *Queries) SetSourceSeriesState(ctx context.Context, arg SetSourceSeriesS
 	return i, err
 }
 
+const strandedWorkOfSeries = `-- name: StrandedWorkOfSeries :one
+SELECT works.id, works.meta_entry_id, works.title, works.sort_title, works.type, works.status, works.content_rating, works.year, works.original_language, works.cover_url, works.meta_synced_at, works.created_at, works.updated_at FROM work_source_details d
+JOIN works ON works.id = d.work_id
+WHERE d.source_id = $1 AND d.key = $2 AND works.meta_entry_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM source_series s WHERE s.work_id = works.id AND s.state = 'attached')
+ORDER BY works.created_at, works.id LIMIT 1 FOR UPDATE OF works
+`
+
+type StrandedWorkOfSeriesParams struct {
+	SourceID string
+	Key      string
+}
+
+// The work without an entry that was added as this series and has none
+// attached any more: its source was removed, and may be back.
+func (q *Queries) StrandedWorkOfSeries(ctx context.Context, arg StrandedWorkOfSeriesParams) (Work, error) {
+	row := q.db.QueryRow(ctx, strandedWorkOfSeries, arg.SourceID, arg.Key)
+	var i Work
+	err := row.Scan(
+		&i.ID,
+		&i.MetaEntryID,
+		&i.Title,
+		&i.SortTitle,
+		&i.Type,
+		&i.Status,
+		&i.ContentRating,
+		&i.Year,
+		&i.OriginalLanguage,
+		&i.CoverUrl,
+		&i.MetaSyncedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateWorkDisplay = `-- name: UpdateWorkDisplay :one
-UPDATE works SET meta_entry_id = $1, title = $2, sort_title = $3, type = $4,
+UPDATE works SET meta_entry_id = $1::text, title = $2, sort_title = $3, type = $4,
     status = $5, content_rating = $6, year = $7, original_language = $8,
     cover_url = $9, meta_synced_at = now(), updated_at = now()
 WHERE id = $10
@@ -813,7 +966,7 @@ func (q *Queries) UpsertSourceSeries(ctx context.Context, arg UpsertSourceSeries
 
 const upsertWork = `-- name: UpsertWork :one
 INSERT INTO works (meta_entry_id, title, sort_title, type, status, content_rating, year, original_language, cover_url)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES ($1::text, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (meta_entry_id) DO UPDATE SET
     title = EXCLUDED.title, sort_title = EXCLUDED.sort_title, type = EXCLUDED.type, status = EXCLUDED.status,
     content_rating = EXCLUDED.content_rating, year = EXCLUDED.year, original_language = EXCLUDED.original_language,
@@ -835,7 +988,7 @@ type UpsertWorkParams struct {
 
 type UpsertWorkRow struct {
 	ID               uuid.UUID
-	MetaEntryID      string
+	MetaEntryID      pgtype.Text
 	Title            string
 	SortTitle        string
 	Type             string
@@ -906,4 +1059,54 @@ func (q *Queries) UpsertWorkSourceMatch(ctx context.Context, arg UpsertWorkSourc
 		arg.Queries,
 	)
 	return err
+}
+
+const worksOfSeries = `-- name: WorksOfSeries :many
+SELECT works.id, works.meta_entry_id, works.title, works.sort_title, works.type, works.status, works.content_rating, works.year, works.original_language, works.cover_url, works.meta_synced_at, works.created_at, works.updated_at FROM source_series
+JOIN works ON works.id = source_series.work_id
+LEFT JOIN library_entries ON library_entries.work_id = works.id AND library_entries.user_id = $1
+WHERE source_series.source_id = $2 AND source_series.key = $3 AND source_series.state = 'attached'
+ORDER BY (library_entries.user_id IS NULL), (works.meta_entry_id IS NULL), works.created_at, works.id
+`
+
+type WorksOfSeriesParams struct {
+	UserID   uuid.UUID
+	SourceID string
+	Key      string
+}
+
+// The works a series is attached to: those in the user's library first, then
+// those the catalogue knows, then the oldest.
+func (q *Queries) WorksOfSeries(ctx context.Context, arg WorksOfSeriesParams) ([]Work, error) {
+	rows, err := q.db.Query(ctx, worksOfSeries, arg.UserID, arg.SourceID, arg.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Work{}
+	for rows.Next() {
+		var i Work
+		if err := rows.Scan(
+			&i.ID,
+			&i.MetaEntryID,
+			&i.Title,
+			&i.SortTitle,
+			&i.Type,
+			&i.Status,
+			&i.ContentRating,
+			&i.Year,
+			&i.OriginalLanguage,
+			&i.CoverUrl,
+			&i.MetaSyncedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

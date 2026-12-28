@@ -67,8 +67,9 @@ FROM import_items WHERE import_id = @import_id GROUP BY outcome ORDER BY outcome
 
 -- name: ImportRevision :one
 -- A short name for what apply would go by: it changes with every item's
--- outcome, chosen entry and result.
-SELECT left(md5(coalesce(string_agg(idx::text || ' ' || outcome || ' ' || result || ' ' || entry_id, E'\n' ORDER BY idx), '')), 12)::text
+-- outcome, chosen entry (for a work without one: the work) and result.
+SELECT left(md5(coalesce(string_agg(idx::text || ' ' || outcome || ' ' || result || ' ' ||
+    CASE WHEN entry_id = '' THEN coalesce(work_id::text, '') ELSE entry_id END, E'\n' ORDER BY idx), '')), 12)::text
 FROM import_items WHERE import_id = $1;
 
 -- name: ImportResultCounts :many
@@ -92,12 +93,15 @@ WHERE import_id = @import_id AND (sqlc.narg(outcome)::text IS NULL OR outcome = 
   AND (sqlc.narg(result)::text IS NULL OR result = sqlc.narg(result)) AND idx > @after
 ORDER BY idx LIMIT @lim;
 
--- name: AttachedSeriesByKey :one
--- A work that has the series (by key) attached on one of the sources,
--- preferring the sources in the order given.
-SELECT work_id, source_id FROM source_series
-WHERE source_id = ANY(@source_ids::text[]) AND key = @key AND state = 'attached'
-ORDER BY array_position(@source_ids::text[], source_id) LIMIT 1;
+-- name: AttachedSeriesByKey :many
+-- The works that have the series (by key) attached on one of the sources:
+-- preferring the sources in the order given, then a work in the user's
+-- library, then one the catalogue knows.
+SELECT s.work_id, s.source_id FROM source_series s
+JOIN works w ON w.id = s.work_id
+LEFT JOIN library_entries l ON l.work_id = s.work_id AND l.user_id = @user_id
+WHERE s.source_id = ANY(@source_ids::text[]) AND s.key = @key AND s.state = 'attached'
+ORDER BY array_position(@source_ids::text[], s.source_id), (l.user_id IS NULL), (w.meta_entry_id IS NULL), w.created_at, w.id;
 
 -- name: FailStaleImports :execrows
 -- Imports whose task ended without finishing them (an admin cancelled it,
@@ -361,10 +365,10 @@ WHERE import_id = @import_id AND result = '' AND outcome = ANY(@outcomes::text[]
 -- Which of some catalogue entries have a work in the user's library. A work
 -- that waits to be joined with an entry's work counts too: its own entry was
 -- merged into that one. Works an admin keeps apart don't wait.
-SELECT w.meta_entry_id FROM library_entries l JOIN works w ON w.id = l.work_id
+SELECT w.meta_entry_id::text AS meta_entry_id FROM library_entries l JOIN works w ON w.id = l.work_id
 WHERE l.user_id = @user_id AND w.meta_entry_id = ANY(@entry_ids::text[])
 UNION
-SELECT o.meta_entry_id FROM work_joins j
+SELECT o.meta_entry_id::text FROM work_joins j
 JOIN works o ON o.id IN (j.kept_work_id, j.joined_work_id)
 JOIN library_entries l ON l.work_id IN (j.kept_work_id, j.joined_work_id) AND l.work_id <> o.id
 WHERE j.state IN ('found', 'asked') AND l.user_id = @user_id AND o.meta_entry_id = ANY(@entry_ids::text[]);

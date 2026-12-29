@@ -67,7 +67,9 @@ type Querier interface {
 	// Due tasks of the given kinds, best first, locked for this transaction;
 	// the caller picks the ones its limits allow and marks them running. Keys
 	// at their limit are left out here: their waiting tasks, however many,
-	// must not fill the batch and hide everyone else's.
+	// must not fill the batch and hide everyone else's. So are the tasks of
+	// work that rests (a kind at a key), except what a person asked for after
+	// the failure that is known.
 	ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams) ([]Task, error)
 	ClearDefaultStorage(ctx context.Context) error
 	ClearHistory(ctx context.Context, userID uuid.UUID) error
@@ -87,6 +89,8 @@ type Querier interface {
 	CombineProgress(ctx context.Context, arg CombineProgressParams) error
 	CombineReaderSettings(ctx context.Context, arg CombineReaderSettingsParams) error
 	ContinuePoints(ctx context.Context, arg ContinuePointsParams) ([]ContinuePoint, error)
+	// The due tasks that wait for a source to answer again.
+	CountAtRest(ctx context.Context, arg CountAtRestParams) (int64, error)
 	CountAttachedByWork(ctx context.Context, workIds []uuid.UUID) ([]CountAttachedByWorkRow, error)
 	CountBookmarks(ctx context.Context, arg CountBookmarksParams) ([]CountBookmarksRow, error)
 	CountChaptersByWork(ctx context.Context, arg CountChaptersByWorkParams) ([]CountChaptersByWorkRow, error)
@@ -593,7 +597,8 @@ type Querier interface {
 	// server down must not come back for ever. Never those the caller holds,
 	// however late its lease renewals are.
 	RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error)
-	// Retry by hand: a failed or cancelled task runs again with fresh attempts.
+	// Retry by hand: a failed or cancelled task runs again with fresh attempts,
+	// as something a person asked for.
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
 	// Items to match again: only those nothing was decided for. With
 	// unanswered, needs_choice takes those with one of these messages only.
@@ -676,8 +681,6 @@ type Querier interface {
 	ShareWorkRow(ctx context.Context, id uuid.UUID) (Work, error)
 	// Closes the gap a deleted view left in the order.
 	ShiftLibraryViewsUp(ctx context.Context, arg ShiftLibraryViewsUpParams) error
-	// Whether the last n works asked at a source since a time all failed there.
-	SourceKeepsFailing(ctx context.Context, arg SourceKeepsFailingParams) (bool, error)
 	// From preview, or again after a cancel or a failure (it resumes): once
 	// every series was matched.
 	StartImportApply(ctx context.Context, arg StartImportApplyParams) (Import, error)
@@ -713,8 +716,9 @@ type Querier interface {
 	UnsetJoinApart(ctx context.Context, arg UnsetJoinApartParams) (int64, error)
 	UnsettledJoins(ctx context.Context) ([]WorkJoin, error)
 	UpdateChapter(ctx context.Context, arg UpdateChapterParams) error
-	// How the chapter checks of these works' attached series stand.
-	UpdateChecksOf(ctx context.Context, workIds []uuid.UUID) (UpdateChecksOfRow, error)
+	// How the chapter checks of these works' attached series stand. Those of a
+	// source whose checks rest wait (as in ClaimCandidates).
+	UpdateChecksOf(ctx context.Context, arg UpdateChecksOfParams) (UpdateChecksOfRow, error)
 	UpdateLibraryView(ctx context.Context, arg UpdateLibraryViewParams) (LibraryView, error)
 	UpdatePlugin(ctx context.Context, arg UpdatePluginParams) (Plugin, error)
 	UpdateProfile(ctx context.Context, arg UpdateProfileParams) (NetworkProfile, error)
@@ -751,6 +755,11 @@ type Querier interface {
 	UsersByID(ctx context.Context, ids []uuid.UUID) ([]User, error)
 	// Which of the given users have a linked login.
 	UsersWithIdentities(ctx context.Context, userIds []uuid.UUID) ([]uuid.UUID, error)
+	// Back to the queue to wait until the source answers again, behind what waits
+	// there already and without counting the attempt: a task whose attempt just
+	// failed, or one that failed for good shortly before. It waits as background
+	// work, unless it was asked for again while it ran.
+	WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error)
 	WorkOfEntry(ctx context.Context, metaEntryID string) (Work, error)
 	WorkProgress(ctx context.Context, arg WorkProgressParams) ([]Progress, error)
 	// Whether a work's matching or a first check of it is queued or running

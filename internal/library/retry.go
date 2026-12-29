@@ -22,15 +22,9 @@ import (
 // "failed" there, and nothing else asks them again. The rules are in
 // docs/matching.md.
 
-// retryStopAfter is how many works in a row a source may fail while it is
-// asked again before the rest are left alone.
-const retryStopAfter = 10
-
-// Outcomes of a task that asked nothing, beside the match statuses.
-const (
-	retrySkipped = "skipped"
-	retryStopped = "source_failing"
-)
+// retrySkipped is the outcome of a task that asked nothing, beside the match
+// statuses.
+const retrySkipped = "skipped"
 
 // ErrRetrySource: the source can't be asked again.
 var ErrRetrySource = errors.New("no such source, or it is turned off or can't search")
@@ -42,8 +36,9 @@ type RetrySource struct {
 	Asked, Waiting int
 	// Matched, Candidates, NoMatch and Failed are how the asked ones ended.
 	Matched, Candidates, NoMatch, Failed int
-	// NotAsked were left failed because the source kept failing.
-	NotAsked int
+	// Resting wait in the queue because the source keeps failing, and are
+	// asked when it answers again.
+	Resting int
 	// Skipped needed no asking any more, or their task was cancelled.
 	Skipped int
 }
@@ -86,7 +81,8 @@ func (s *Service) FailedMatchSummary(ctx context.Context) (string, error) {
 // RetryFailed asks again, at one source or with sourceID "" at all, about
 // every work whose matching failed there. It queues one match task per work
 // and source, behind people's actions and downloads, and then watches them,
-// telling report how they stand every so often until all have ended. The
+// telling report how they stand every so often until all have ended or wait for
+// a source that keeps failing. The
 // tasks don't depend on it: they stay queued when the server stops. When ctx
 // is cancelled with a cause other than the server stopping (stop says so),
 // those still queued are cancelled. waiting counts the failed works that
@@ -143,6 +139,11 @@ func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.D
 			asked[w.SourceID]++
 		}
 	}
+	// Whoever runs this thinks that the sources may answer again: one that
+	// rests is tried now, not when its wait is over.
+	for _, src := range srcs {
+		s.queue.TryNow(KindMatchSource, "source:"+src.ID)
+	}
 	// What to report if the run ends before it first looked.
 	for _, src := range srcs {
 		if n := asked[src.ID]; n > 0 {
@@ -178,6 +179,12 @@ func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.D
 
 // retryProgress counts a run's tasks; a source without any is left out.
 func (s *Service) retryProgress(ctx context.Context, retry string, srcs []plugins.Source, asked map[string]int) ([]RetrySource, int, error) {
+	// Looked at before the tasks and after them: a rest that begins or ends in
+	// between is seen the next time.
+	atRest := map[string]bool{}
+	for _, src := range srcs {
+		atRest[src.ID] = s.queue.AtRest(KindMatchSource, "source:"+src.ID)
+	}
 	rows, err := s.st.RetriedTasks(ctx, retry)
 	if err != nil {
 		return nil, 0, err
@@ -189,11 +196,13 @@ func (s *Service) retryProgress(ctx context.Context, retry string, srcs []plugin
 		if r.Asked == 0 {
 			continue
 		}
+		running := false
 		for _, row := range rows {
 			if row.SourceID != src.ID {
 				continue
 			}
 			n := int(row.N)
+			running = running || row.State == queue.StateRunning
 			switch {
 			case row.State == queue.StateQueued || row.State == queue.StateRunning:
 				r.Waiting += n
@@ -207,11 +216,12 @@ func (s *Service) retryProgress(ctx context.Context, retry string, srcs []plugin
 				r.NoMatch += n
 			case row.Outcome == MatchFailed:
 				r.Failed += n
-			case row.Outcome == retryStopped:
-				r.NotAsked += n
 			default:
 				r.Skipped += n
 			}
+		}
+		if atRest[src.ID] && !running && s.queue.AtRest(KindMatchSource, "source:"+src.ID) {
+			r.Resting, r.Waiting = r.Waiting, 0
 		}
 		waiting += r.Waiting
 		out = append(out, r)
@@ -226,7 +236,7 @@ func matchSourceKey(workID uuid.UUID, sourceID string) string {
 // retryOutcome says whether a task that asks again has anything to ask: ""
 // when it does, else its outcome. A work a person asked to match meanwhile
 // ("pending") is searched like any other.
-func (s *Service) retryOutcome(ctx context.Context, t *queue.Task, p matchSourcePayload) (string, error) {
+func (s *Service) retryOutcome(ctx context.Context, p matchSourcePayload) (string, error) {
 	st, err := s.st.RetryState(ctx, db.RetryStateParams{WorkID: p.WorkID, SourceID: p.SourceID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return retrySkipped, nil
@@ -240,18 +250,5 @@ func (s *Service) retryOutcome(ctx context.Context, t *queue.Task, p matchSource
 	case st.Status != MatchFailed || st.Attached:
 		return retrySkipped, nil
 	}
-	since, err := time.Parse(time.RFC3339Nano, p.Retry)
-	if err != nil {
-		return "", queue.Permanent(err)
-	}
-	failing, err := s.st.SourceKeepsFailing(ctx, db.SourceKeepsFailingParams{SourceID: p.SourceID, Since: since, N: retryStopAfter})
-	switch {
-	case err != nil:
-		return "", err
-	case !failing:
-		return "", nil
-	case t.Attempts > 1:
-		return MatchFailed, nil // it was asked, and won't be again
-	}
-	return retryStopped, nil
+	return "", nil
 }

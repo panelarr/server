@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/panelarr/server/internal/events"
 	"github.com/panelarr/server/internal/limits"
@@ -99,6 +100,7 @@ type Task struct {
 	progress  Progress
 	lastWrite time.Time
 	free      func() // gives the slot of its limit key back, once; nil without one
+	answer    Answer
 }
 
 // ReleaseSlot gives the slot of the task's limit key back before the task
@@ -178,6 +180,8 @@ type Queue struct {
 	Poll time.Duration
 	// Backoff gives the delay before attempt n+1 after n failed attempts.
 	Backoff func(attempts int32) time.Duration
+	// Rest says when work at a source that keeps failing waits (see rest.go).
+	Rest RestRule
 
 	mu      sync.Mutex
 	kinds   map[string]Kind
@@ -187,6 +191,7 @@ type Queue struct {
 	// they are never taken back, even with a lease that ran out.
 	held     map[uuid.UUID]bool
 	byKind   map[string]int
+	rests    map[restKey]*rest
 	atKey    map[string]int       // running tasks per limit key, also those that gave their slot back
 	kept     []*limits.Key        // with a slot kept for a task (see claimIn); only Run uses it
 	half     map[string]halfPlace // of those, the ones within the half, by limit key; only Run uses it
@@ -211,9 +216,9 @@ func New(st *store.Store, hub *events.Hub, lim *limits.Registry, m *metrics.Metr
 	}
 	q := &Queue{
 		st: st, hub: hub, limits: lim, metrics: m, log: log,
-		Workers: 8, Lease: 5 * time.Minute, Poll: 2 * time.Second, Backoff: DefaultBackoff,
+		Workers: 8, Lease: 5 * time.Minute, Poll: 2 * time.Second, Backoff: DefaultBackoff, Rest: DefaultRest,
 		kinds: map[string]Kind{}, paused: map[string]bool{}, running: map[uuid.UUID]*running{}, held: map[uuid.UUID]bool{},
-		byKind: map[string]int{}, atKey: map[string]int{}, wake: make(chan struct{}, 1),
+		byKind: map[string]int{}, atKey: map[string]int{}, rests: map[restKey]*rest{}, wake: make(chan struct{}, 1),
 	}
 	lim.OnQueued(q.poke)
 	return q
@@ -460,6 +465,7 @@ const claimGrace = 10 * time.Second
 type claimed struct {
 	task db.Task
 	key  *limits.Key
+	try  bool // whether its source answers again
 }
 
 // halfPlace is the place of a waiting task within the half of the workers and
@@ -516,7 +522,7 @@ func (q *Queue) claim(ctx context.Context) error {
 	q.keep(kept)
 	q.half = half
 	for _, c := range started {
-		q.start(c.task, c.key)
+		q.start(c)
 	}
 	return nil
 }
@@ -560,6 +566,10 @@ func (q *Queue) keep(keys []*limits.Key) {
 // A key with as many running tasks as slots is full, also when some of them
 // gave their slot back (Task.ReleaseSlot): its next task neither takes a slot
 // nor has one kept.
+//
+// Tasks of work that rests (see rest.go) are left out like those of a full key,
+// so they take nothing from the others. When a try is due, the best one of them
+// is claimed as usual, and the rest stay out.
 //
 // It also returns the keys with a slot kept, and puts those within the half
 // into half. On an error it still returns both, to let go of them.
@@ -625,6 +635,7 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			fullKeys[name] = true
 		}
 	}
+	rests, trying := q.restView(), map[restKey]bool{}
 	for more := true; more; {
 		for _, k := range q.limits.Full() {
 			fullKeys[k] = true
@@ -634,7 +645,9 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			break
 		}
 		keys := slices.AppendSeq([]string{}, maps.Keys(fullKeys))
-		cands, err := dbq.ClaimCandidates(ctx, db.ClaimCandidatesParams{Kinds: kinds, FullKeys: keys, Lim: claimBatch})
+		cands, err := dbq.ClaimCandidates(ctx, db.ClaimCandidatesParams{
+			Kinds: kinds, FullKeys: keys, Lim: claimBatch, RestKinds: rests.kinds, RestKeys: rests.keys, RestAsked: rests.asked,
+		})
 		if err != nil {
 			return started, kept, err
 		}
@@ -647,6 +660,12 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			}
 			if !fits(c.Kind) {
 				fullKinds[c.Kind] = true
+				continue
+			}
+			work := restKey{c.Kind, c.LimitKey}
+			asked, due := rests.due[work]
+			try := due && !askedSince(&c, asked)
+			if try && trying[work] {
 				continue
 			}
 			var key *limits.Key
@@ -677,7 +696,11 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			}
 			perKind[c.Kind]++
 			startedAt[c.LimitKey]++
-			started = append(started, claimed{task: t, key: key})
+			started = append(started, claimed{task: t, key: key, try: try})
+			if try {
+				trying[work] = true
+				rests.leaveOut(work, asked)
+			}
 		}
 		more = len(cands) == claimBatch
 	}
@@ -689,7 +712,8 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 	return started, kept, nil
 }
 
-func (q *Queue) start(t db.Task, key *limits.Key) {
+func (q *Queue) start(c claimed) {
+	t, key := c.task, c.key
 	q.mu.Lock()
 	base := q.runCtx
 	k := q.kinds[t.Kind]
@@ -700,6 +724,9 @@ func (q *Queue) start(t db.Task, key *limits.Key) {
 	q.byKind[t.Kind]++
 	if key != nil {
 		q.atKey[t.LimitKey]++
+	}
+	if r := q.rests[restKey{t.Kind, t.LimitKey}]; c.try && r != nil && r.resting() {
+		r.trying = t.ID
 	}
 	q.wg.Add(1)
 	q.mu.Unlock()
@@ -733,7 +760,13 @@ func (q *Queue) start(t db.Task, key *limits.Key) {
 		}
 		q.mu.Unlock()
 
-		outcome := q.finish(t, result, err, wasCancelled, shuttingDown)
+		task.mu.Lock()
+		answer := task.answer
+		task.mu.Unlock()
+		if err != nil && (wasCancelled || shuttingDown) {
+			answer = AskedNothing // cut off
+		}
+		outcome := q.finish(t, result, err, answer, wasCancelled, shuttingDown)
 		q.mu.Lock()
 		delete(q.held, t.ID)
 		q.mu.Unlock()
@@ -773,8 +806,10 @@ func (q *Queue) heartbeat(id uuid.UUID, done <-chan struct{}) {
 }
 
 // finish records how an attempt ended and returns the outcome label.
-func (q *Queue) finish(t db.Task, result any, err error, cancelled, shuttingDown bool) string {
+func (q *Queue) finish(t db.Task, result any, err error, answer Answer, cancelled, shuttingDown bool) string {
 	ctx := context.Background()
+	rests, waitToo := q.learn(&t, answer, err)
+	q.waitWithRest(ctx, waitToo...)
 	var (
 		out     db.Task
 		outcome string
@@ -796,6 +831,11 @@ func (q *Queue) finish(t db.Task, result any, err error, cancelled, shuttingDown
 		// counting this attempt against it.
 		out, ferr = q.st.UnclaimTask(ctx, t.ID)
 		outcome = "interrupted"
+	case rests:
+		// Every other task there would fail the same way: this one waits with
+		// them, without counting the attempt.
+		out, ferr = q.st.WaitTask(ctx, db.WaitTaskParams{ID: t.ID, LastError: pgtype.Text{String: truncate(err.Error()), Valid: true}})
+		outcome = "waiting"
 	default:
 		var perm permanentError
 		if errors.As(err, &perm) || t.Attempts >= t.MaxAttempts {
@@ -823,6 +863,9 @@ func (q *Queue) finish(t db.Task, result any, err error, cancelled, shuttingDown
 		q.log.Warn("task failed", args...)
 	}
 	q.publish("task.updated", out, nil)
+	if out.State == StateFailed && answer == NoAnswer && q.gaveUp(&t) {
+		q.waitWithRest(ctx, t.ID)
+	}
 	return outcome
 }
 
@@ -863,7 +906,8 @@ func (q *Queue) Cancel(ctx context.Context, id uuid.UUID) (db.Task, error) {
 	return t, nil
 }
 
-// Retry queues a failed or cancelled task again.
+// Retry queues a failed or cancelled task again, for a person: it runs ahead of
+// background work, and also at a source that rests.
 func (q *Queue) Retry(ctx context.Context, id uuid.UUID) (db.Task, error) {
 	t, err := q.st.RequeueTask(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {

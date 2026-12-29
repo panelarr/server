@@ -11,7 +11,7 @@ Sites name the same series differently (an English title, a romanized one, a tra
 3. For the best few results it fetches the full details: the authors and artists, and how many chapters there are.
 4. A result is attached automatically when its title matches one of the work's titles exactly (after normalizing case, width, accents and punctuation) **and** it shares an author or artist with the work, and it is the only such result. Placeholder names that sites write for an unknown person ("Unknown", "N/A", "Updating", "Various", "Anonymous" and the like) are nobody: they never count as a shared person, and a result credited only to placeholders has unknown people rather than different ones. Everything else is kept as a **candidate** with its evidence (the title that matched, the search, the similarity, whether the people match, the chapter count).
 
-Each source then shows one of: matched, candidates, no match, or failed (with the reason). A failure that may pass, such as the site being down or refusing the request, is retried; a definite one, such as the source not supporting a search, isn't (run the match again once it's fixed).
+Each source then shows one of: matched, candidates, no match, or failed (with the reason). A failure that may pass, such as the site being down or refusing the request, is retried; a definite one, such as the source not supporting a search, isn't (run the match again once it's fixed). When a source keeps failing, its searches [wait until it answers](configuration.md#when-a-source-keeps-failing) instead: a work it wasn't asked about yet stays pending there.
 
 ## Fixing matches
 
@@ -30,11 +30,11 @@ A pasted URL is offered to every enabled plugin that has a source the user may u
 
 ### Matching again where it failed
 
-A source that is down for a while (or its site shows a challenge, or the browser service is missing) leaves works "failed" at that source, and nothing asks it again by itself. Admins run the job **Match again where a source failed** (`works.rematch-failed`, never scheduled) once the source works again. Its description says how many works failed per source; the parameter `source` (a source's ID) limits it to one.
+A source that is down for a while (or its site shows a challenge, or the browser service is missing) can leave works "failed" at that source, and nothing asks it again about those by itself, unless it [kept failing](configuration.md#when-a-source-keeps-failing). Admins run the job **Match again where a source failed** (`works.rematch-failed`, never scheduled) once the source works again. Its description says how many works failed per source; the parameter `source` (a source's ID) limits it to one.
 
 - It asks only where the work's status at the source is **failed**: not where it is matched, has candidates or has no match, not where a series is attached, and not at sources that are turned off, gone or can't search. Works without a metadata entry are included (searched with what their source said), since an admin runs it by hand.
 - It queues one task per work and source, at the priority of an import: behind everything people do and behind downloads, within each source's limits. A work that already has a task waiting gets no second one, however often the job is started.
-- A source that **fails 10 works in a row** is left alone for the rest of the run: its other works stay failed and aren't asked, and the run's notes say so. Run the job again later.
+- Where a source [keeps failing](configuration.md#when-a-source-keeps-failing), the run ends and its notes say so. The works not asked yet stay "failed" but keep their searches, which go on by themselves when the source answers again. Starting the job again tries such a source once more at once.
 - A work matched by hand while it waits is left as it is.
 - The run stays until its searches have ended and then says per source how many were asked again and how they ended. **Cancelling** it drops the searches that haven't started, except those of works somebody asked to match again meanwhile. **Stopping the server** doesn't drop any: the queued searches continue after the restart (the run is recorded as cancelled, or as failed, "interrupted", if the server didn't stop cleanly; running the job again takes what has no task).
 

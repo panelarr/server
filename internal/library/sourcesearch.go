@@ -281,6 +281,7 @@ func (s *Service) FindOnSource(ctx context.Context, v Viewer, sourceID, query st
 	if err != nil {
 		return FoundPage{}, err
 	}
+	s.searchWorked(sourceID)
 	out := FoundPage{Page: plugins.Page{HasNextPage: found.HasNextPage}}
 	var keys []string
 	for _, se := range found.Series {

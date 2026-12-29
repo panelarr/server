@@ -103,23 +103,40 @@ const claimCandidates = `-- name: ClaimCandidates :many
 SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
 WHERE state = 'queued' AND run_after <= now() AND kind = ANY($1::text[])
     AND limit_key <> ALL(coalesce($2::text[], '{}'))
+    AND NOT EXISTS (
+        SELECT 1 FROM (SELECT unnest($3::text[]) AS kind, unnest($4::text[]) AS limit_key,
+                              unnest($5::timestamptz[]) AS asked) AS rests
+        WHERE rests.kind = tasks.kind AND rests.limit_key = tasks.limit_key
+            AND (tasks.priority <= 0 OR tasks.updated_at <= rests.asked))
 ORDER BY priority DESC, run_after, created_at
-LIMIT $3
+LIMIT $6
 FOR UPDATE SKIP LOCKED
 `
 
 type ClaimCandidatesParams struct {
-	Kinds    []string
-	FullKeys []string
-	Lim      int32
+	Kinds     []string
+	FullKeys  []string
+	RestKinds []string
+	RestKeys  []string
+	RestAsked []time.Time
+	Lim       int32
 }
 
 // Due tasks of the given kinds, best first, locked for this transaction;
 // the caller picks the ones its limits allow and marks them running. Keys
 // at their limit are left out here: their waiting tasks, however many,
-// must not fill the batch and hide everyone else's.
+// must not fill the batch and hide everyone else's. So are the tasks of
+// work that rests (a kind at a key), except what a person asked for after
+// the failure that is known.
 func (q *Queries) ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams) ([]Task, error) {
-	rows, err := q.db.Query(ctx, claimCandidates, arg.Kinds, arg.FullKeys, arg.Lim)
+	rows, err := q.db.Query(ctx, claimCandidates,
+		arg.Kinds,
+		arg.FullKeys,
+		arg.RestKinds,
+		arg.RestKeys,
+		arg.RestAsked,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +173,26 @@ func (q *Queries) ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const countAtRest = `-- name: CountAtRest :one
+SELECT count(*) FROM tasks
+WHERE state = 'queued' AND run_after <= now() AND kind = $1 AND limit_key = $2
+    AND (priority <= 0 OR updated_at <= $3)
+`
+
+type CountAtRestParams struct {
+	Kind     string
+	LimitKey string
+	Asked    time.Time
+}
+
+// The due tasks that wait for a source to answer again.
+func (q *Queries) CountAtRest(ctx context.Context, arg CountAtRestParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAtRest, arg.Kind, arg.LimitKey, arg.Asked)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const extendTaskLease = `-- name: ExtendTaskLease :exec
@@ -574,13 +611,14 @@ func (q *Queries) RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTas
 }
 
 const requeueTask = `-- name: RequeueTask :one
-UPDATE tasks SET state = 'queued', attempts = 0, run_after = now(), last_error = '', progress = NULL,
+UPDATE tasks SET state = 'queued', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = $1 AND state IN ('failed', 'cancelled')
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
 
-// Retry by hand: a failed or cancelled task runs again with fresh attempts.
+// Retry by hand: a failed or cancelled task runs again with fresh attempts,
+// as something a person asked for.
 func (q *Queries) RequeueTask(ctx context.Context, id uuid.UUID) (Task, error) {
 	row := q.db.QueryRow(ctx, requeueTask, id)
 	var i Task
@@ -792,6 +830,51 @@ RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, m
 // Back to the queue without counting the attempt (the server stopped).
 func (q *Queries) UnclaimTask(ctx context.Context, id uuid.UUID) (Task, error) {
 	row := q.db.QueryRow(ctx, unclaimTask, id)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Payload,
+		&i.DedupeKey,
+		&i.LimitKey,
+		&i.Priority,
+		&i.State,
+		&i.Attempts,
+		&i.MaxAttempts,
+		&i.RunAfter,
+		&i.LeaseUntil,
+		&i.LastError,
+		&i.Progress,
+		&i.Result,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const waitTask = `-- name: WaitTask :one
+UPDATE tasks SET state = 'queued', attempts = greatest(attempts - 1, 0), run_after = now(),
+    priority = CASE WHEN payload ? 'again' THEN priority ELSE least(priority, 0) END, payload = payload - 'again',
+    last_error = coalesce($1::text, last_error),
+    lease_until = NULL, progress = NULL, result = NULL, finished_at = NULL, updated_at = now()
+WHERE id = $2 AND state IN ('running', 'failed')
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+`
+
+type WaitTaskParams struct {
+	LastError pgtype.Text
+	ID        uuid.UUID
+}
+
+// Back to the queue to wait until the source answers again, behind what waits
+// there already and without counting the attempt: a task whose attempt just
+// failed, or one that failed for good shortly before. It waits as background
+// work, unless it was asked for again while it ran.
+func (q *Queries) WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error) {
+	row := q.db.QueryRow(ctx, waitTask, arg.LastError, arg.ID)
 	var i Task
 	err := row.Scan(
 		&i.ID,

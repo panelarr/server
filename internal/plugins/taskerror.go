@@ -3,6 +3,7 @@
 package plugins
 
 import (
+	"context"
 	"errors"
 	"slices"
 
@@ -19,6 +20,26 @@ type reportedError struct {
 
 func (e *reportedError) Error() string { return e.msg }
 func (e *reportedError) Unwrap() error { return e.err }
+
+// AnswerOf is what a call to a plugin that ended with err says about its
+// source, for the rule that lets work at a failing source rest. Every failure
+// counts but those about the one thing asked for, and those that never got to
+// the source. It counts a definite answer such as "unsupported" too: that is
+// how a plugin says that it lacks its browser service, or can't read a site
+// that changed.
+func AnswerOf(err error) queue.Answer {
+	if err == nil {
+		return queue.Answered
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnsupported) || errors.Is(err, ErrDisabled) || errors.Is(err, context.Canceled) {
+		return queue.AskedNothing
+	}
+	var pe *plugin.Error
+	if errors.As(err, &pe) && (pe.Reason == plugin.ReasonNotFound || pe.Reason == "" && pe.Code == plugin.CodeNotFound) {
+		return queue.AboutOne
+	}
+	return queue.NoAnswer
+}
 
 // TaskError tells the queue what to do about err, the failure of a task's
 // call to a plugin. The reason decides, and the status code when there is

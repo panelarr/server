@@ -258,6 +258,7 @@ func (s *Service) handleUpdateSeries(ctx context.Context, t *queue.Task) (any, e
 		return nil, err
 	}
 	list, err := s.host.ListChapters(ctx, adminView, se.SourceID, se.Key, true)
+	t.Answer(plugins.AnswerOf(err))
 	if err != nil {
 		if serr := s.st.SetSeriesChecked(ctx, db.SetSeriesCheckedParams{ID: se.ID, CheckError: errorText(err)}); serr != nil {
 			return nil, serr

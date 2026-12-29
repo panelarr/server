@@ -14,6 +14,32 @@ import (
 	"github.com/panelarr/server/internal/queue"
 )
 
+func TestAnswerOf(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err  error
+		want queue.Answer
+	}{
+		"answered":           {nil, queue.Answered},
+		"not found":          {plugin.ErrNotFound("x"), queue.AboutOne},
+		"not found, no more": {fmt.Errorf("page 1: %w", plugin.Errorf(plugin.CodeNotFound, "x")), queue.AboutOne},
+		"source down":        {plugin.ErrSourceDown("x"), queue.NoAnswer},
+		"no browser service": {plugin.ErrUnsupported("x"), queue.NoAnswer},
+		"unreadable":         {plugin.Errorf(plugin.CodeFailedPrecondition, "x"), queue.NoAnswer},
+		"rate limited":       {plugin.ErrRateLimited(time.Minute, "x"), queue.NoAnswer},
+		"timeout":            {context.DeadlineExceeded, queue.NoAnswer},
+		"plugin not ready":   {errRestarting, queue.NoAnswer},
+		"source gone":        {ErrNotFound, queue.AskedNothing},
+		"plugin turned off":  {ErrDisabled, queue.AskedNothing},
+		"capability missing": {ErrUnsupported, queue.AskedNothing},
+		"cut off":            {context.Canceled, queue.AskedNothing},
+	} {
+		if got := AnswerOf(c.err); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+}
+
 func TestTaskError(t *testing.T) {
 	t.Parallel()
 	const temporary, permanent, later = "temporary", "permanent", "later"

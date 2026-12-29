@@ -23,11 +23,19 @@ ORDER BY chapters.appeared_at DESC, chapters.id DESC
 LIMIT @lim;
 
 -- name: UpdateChecksOf :one
--- How the chapter checks of these works' attached series stand.
+-- How the chapter checks of these works' attached series stand. Those of a
+-- source whose checks rest wait (as in ClaimCandidates).
+WITH checks AS (
+    SELECT tasks.state = 'queued' AND EXISTS (
+        SELECT 1 FROM (SELECT unnest(@rest_keys::text[]) AS limit_key, unnest(@rest_asked::timestamptz[]) AS asked) AS rests
+        WHERE rests.limit_key = tasks.limit_key AND (tasks.priority <= 0 OR tasks.updated_at <= rests.asked)) AS waits
+    FROM tasks JOIN source_series AS s ON s.id = (tasks.payload ->> 'series_id')::uuid
+    WHERE tasks.kind = 'update.series' AND s.work_id = ANY(@work_ids::uuid[])
+      AND (tasks.state = 'running' OR (tasks.state = 'queued' AND tasks.run_after <= now()))
+)
 SELECT max(source_series.checked_at) AS last_checked_at,
        count(*) FILTER (WHERE source_series.check_error <> '') AS failing,
-       (SELECT count(*) FROM tasks JOIN source_series AS s ON s.id = (tasks.payload ->> 'series_id')::uuid
-        WHERE tasks.kind = 'update.series' AND s.work_id = ANY(@work_ids::uuid[])
-          AND (tasks.state = 'running' OR (tasks.state = 'queued' AND tasks.run_after <= now()))) AS checking
+       (SELECT count(*) FROM checks WHERE NOT waits) AS checking,
+       (SELECT count(*) FROM checks WHERE waits) AS waiting
 FROM source_series
 WHERE source_series.work_id = ANY(@work_ids::uuid[]) AND source_series.state = 'attached';

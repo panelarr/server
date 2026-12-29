@@ -96,7 +96,7 @@ func (s *Server) GetMyUpdatesStatus(ctx context.Context, _ apigen.GetMyUpdatesSt
 	if err != nil {
 		return nil, err
 	}
-	out := apigen.GetMyUpdatesStatus200JSONResponse{LastCheckedAt: st.LastCheckedAt, Checking: st.Checking, Failing: st.Failing}
+	out := apigen.GetMyUpdatesStatus200JSONResponse{LastCheckedAt: st.LastCheckedAt, Checking: st.Checking, Waiting: st.Waiting, Failing: st.Failing}
 	job, err := s.deps.Jobs.Get(ctx, updatesJob)
 	switch {
 	case err == nil:

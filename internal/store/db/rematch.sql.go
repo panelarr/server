@@ -215,25 +215,3 @@ func (q *Queries) RetryState(ctx context.Context, arg RetryStateParams) (RetrySt
 	err := row.Scan(&i.Status, &i.Attached)
 	return i, err
 }
-
-const sourceKeepsFailing = `-- name: SourceKeepsFailing :one
-SELECT count(*) FILTER (WHERE l.status = 'failed') >= $1::bigint FROM (
-    SELECT status FROM work_source_matches
-    WHERE source_id = $2 AND status <> 'pending' AND checked_at >= $3
-    ORDER BY checked_at DESC LIMIT $1::bigint
-) l
-`
-
-type SourceKeepsFailingParams struct {
-	N        int64
-	SourceID string
-	Since    time.Time
-}
-
-// Whether the last n works asked at a source since a time all failed there.
-func (q *Queries) SourceKeepsFailing(ctx context.Context, arg SourceKeepsFailingParams) (bool, error) {
-	row := q.db.QueryRow(ctx, sourceKeepsFailing, arg.N, arg.SourceID, arg.Since)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}

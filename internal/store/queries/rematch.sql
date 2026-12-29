@@ -39,14 +39,6 @@ SELECT m.status, EXISTS (SELECT 1 FROM source_series s
         WHERE s.work_id = m.work_id AND s.source_id = m.source_id AND s.state = 'attached') AS attached
 FROM work_source_matches m WHERE m.work_id = @work_id AND m.source_id = @source_id;
 
--- name: SourceKeepsFailing :one
--- Whether the last n works asked at a source since a time all failed there.
-SELECT count(*) FILTER (WHERE l.status = 'failed') >= @n::bigint FROM (
-    SELECT status FROM work_source_matches
-    WHERE source_id = @source_id AND status <> 'pending' AND checked_at >= @since
-    ORDER BY checked_at DESC LIMIT @n::bigint
-) l;
-
 -- name: FailRetriedMatch :exec
 -- A failure of asking again, unless the work was matched meanwhile.
 UPDATE work_source_matches SET status = 'failed', message = @message, queries = @queries, checked_at = now()

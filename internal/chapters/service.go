@@ -146,8 +146,13 @@ func (s *Service) WorkChanged(ctx context.Context, workID uuid.UUID) {
 
 // SourcesChanged chooses the chapter copies again of every work with a
 // series on these sources, after they became usable or stopped being
-// usable: copies on an unusable source give way, and come back with it.
+// usable: copies on an unusable source give way, and come back with it. Work
+// that rests there goes on: a source that is off isn't asked, and one that was
+// turned on is tried afresh.
 func (s *Service) SourcesChanged(ctx context.Context, sourceIDs []string) {
+	for _, id := range sourceIDs {
+		s.queue.EndRests("source:" + id)
+	}
 	works, err := s.st.WorksOnSources(ctx, sourceIDs)
 	if err != nil {
 		s.log.WarnContext(ctx, "works on changed sources", "sources", sourceIDs, "err", err)

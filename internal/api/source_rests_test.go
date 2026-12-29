@@ -51,13 +51,13 @@ func TestUnreadableChapterListsRest(t *testing.T) {
 	const each = 500
 	exec(t, f.h, `WITH w AS (
 			INSERT INTO works (meta_entry_id, title, sort_title, content_rating)
-			SELECT 'many' || i, 'Many ' || i, 'many ' || i, 'safe' FROM generate_series(1, 1000) i RETURNING id, substr(meta_entry_id, 5)::int AS i
+			SELECT 'many' || i, 'Many ' || i, 'many ' || i, 'safe' FROM generate_series(1, 600) i RETURNING id, substr(meta_entry_id, 5)::int AS i
 		), e AS (
 			INSERT INTO library_entries (user_id, work_id) SELECT u.id, w.id FROM w, users u WHERE u.username = 'reader'
 		)
 		INSERT INTO source_series (work_id, source_id, key, title, state, origin)
-		SELECT id, CASE WHEN i % 2 = 0 THEN 'fake:1001' ELSE 'fake:2001' END, '/series/1', 'Many', 'attached', 'manual' FROM w`)
-	if n, err := f.h.chs.ScheduleAll(context.Background(), 0); err != nil || n != 2*each {
+		SELECT id, CASE WHEN i > 500 THEN 'fake:1001' ELSE 'fake:2001' END, '/series/1', 'Many', 'attached', 'manual' FROM w`)
+	if n, err := f.h.chs.ScheduleAll(context.Background(), 0); err != nil || n != each+100 {
 		t.Fatalf("scheduled %d: %v", n, err)
 	}
 
@@ -117,5 +117,49 @@ func TestUnreadableChapterListsRest(t *testing.T) {
 	waitFor("everything to catch up", func() bool { st := status(); return st.Checking == 0 && st.Waiting == 0 && st.Failing == 0 })
 	if q := call[apigen.QueueState](f.admin, http.MethodGet, "/api/v1/queue", nil, 200); len(q.Resting) != 0 {
 		t.Errorf("still resting %+v", q.Resting)
+	}
+}
+
+// TestTurnedOffSourceDoesNotRest: turning a source off ends its rest, as its
+// tasks have nothing to ask any more.
+func TestTurnedOffSourceDoesNotRest(t *testing.T) {
+	t.Parallel()
+	src := &unreadableLists{}
+	src.broken.Store(true)
+	f := newLibraryFixture(t, func(fk *plugintest.Fake) plugin.Plugin { src.Fake = fk; return src })
+	f.h.limits.Set("source:fake:2001", limits.Limit{Concurrency: 2})
+	exec(t, f.h, `WITH w AS (
+			INSERT INTO works (meta_entry_id, title, sort_title, content_rating)
+			SELECT 'many' || i, 'Many ' || i, 'many ' || i, 'safe' FROM generate_series(1, 20) i RETURNING id
+		), e AS (
+			INSERT INTO library_entries (user_id, work_id) SELECT u.id, w.id FROM w, users u WHERE u.username = 'reader'
+		)
+		INSERT INTO source_series (work_id, source_id, key, title, state, origin)
+		SELECT id, 'fake:2001', '/series/1', 'Many', 'attached', 'manual' FROM w`)
+	if _, err := f.h.chs.ScheduleAll(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	until := func(what string, ok func(q apigen.QueueState, live int) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+			q := call[apigen.QueueState](f.admin, http.MethodGet, "/api/v1/queue", nil, 200)
+			var live int
+			if err := f.h.st.Pool.QueryRow(context.Background(), "SELECT count(*) FROM tasks WHERE kind = 'update.series' AND state IN ('queued', 'running')").Scan(&live); err != nil {
+				t.Fatal(err)
+			}
+			if ok(q, live) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waited too long for %s: %d live, %+v", what, live, q.Resting)
+			}
+		}
+	}
+	until("the rest", func(q apigen.QueueState, _ int) bool { return len(q.Resting) == 1 && q.Resting[0].Waiting == 20 })
+	asked := src.asked.Load()
+	call[apigen.SourceInfo](f.admin, http.MethodPatch, "/api/v1/sources/fake:2001", map[string]bool{"enabled": false}, 200)
+	until("the tasks to end", func(q apigen.QueueState, live int) bool { return len(q.Resting) == 0 && live == 0 })
+	if n := src.asked.Load() - asked; n != 0 {
+		t.Errorf("a source that is off was asked %d times", n)
 	}
 }

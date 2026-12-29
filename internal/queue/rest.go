@@ -5,6 +5,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -147,6 +148,15 @@ func (q *Queue) TryNow(kind, key string) {
 	if due {
 		q.poke()
 	}
+}
+
+// EndRests ends the rests at a key and forgets its failures: it stopped being
+// used, or is used again.
+func (q *Queue) EndRests(key string) {
+	q.mu.Lock()
+	maps.DeleteFunc(q.rests, func(k restKey, _ *rest) bool { return k.key == key })
+	q.mu.Unlock()
+	q.poke()
 }
 
 // restView is what a claim has to know about the rests.

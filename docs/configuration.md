@@ -138,7 +138,7 @@ Each task gives up by itself, but hundreds of them at one source would all fail 
 - **What a person asks for is tried at once**: a work's chapter check, adding or matching a work, retrying a task. Its success ends the rest; when it fails, it waits with the others. Asking for a whole library's checks tries a few of them, as the others would only learn the same. A search by hand that works, and the job [Match again where a source failed](matching.md#matching-again-where-it-failed), bring the next try of the match searches forward.
 - **Other sources don't notice it**: a task that rests holds no worker and no slot.
 
-Admins see what rests, since when, why, how many tasks wait and when the next try is due in `GET /queue` (`resting`), and the log says when a rest begins and ends. In `GET /me/updates/status`, `waiting` counts the checks that wait like this and `checking` leaves them out. A series' last check and a work's status at a source stay what was last found out. A restart forgets a rest, and finds out again after ten failures.
+Admins see what rests, since when, why, how many tasks wait and when the next try is due in `GET /queue` (`resting`), and the log says when a rest begins and ends. In `GET /me/updates/status`, `waiting` counts the checks that wait like this and `checking` leaves them out. A series' last check and a work's status at a source stay what was last found out. A restart, or turning the source off or on, forgets a rest; ten failures are needed again then.
 
 Live changes reach clients over `GET /api/v1/events` (server-sent events), filtered per user.
 

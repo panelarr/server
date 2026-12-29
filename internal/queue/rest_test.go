@@ -234,7 +234,9 @@ func TestWhatCountsForRest(t *testing.T) {
 		f.add(t, kindCheck, badSource, i, 0)
 	}
 	f.start(t)
-	wait(t, "all to end", func() bool { return s.asked(kindCheck, badSource) == 154 && f.states(t, kindCheck, badSource)["failed"] == 144 })
+	wait(t, "all to end", func() bool {
+		return s.asked(kindCheck, badSource) == 154 && f.states(t, kindCheck, badSource)["failed"] == 144
+	})
 	if r := f.q.Rests(); len(r) != 0 {
 		t.Fatalf("rests: %+v", r)
 	}

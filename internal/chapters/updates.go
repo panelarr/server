@@ -40,18 +40,24 @@ type CheckState struct {
 	// LastCheckedAt is the latest check of any of their series; nil when
 	// none was checked yet.
 	LastCheckedAt *time.Time
-	// Checking counts checks running or due now; Failing, series whose
-	// last check failed.
-	Checking, Failing int
+	// Checking counts checks running or due now; Waiting, those due that wait
+	// for a source that keeps failing; Failing, series whose last check failed.
+	Checking, Waiting, Failing int
 }
 
 // ChecksOf returns how the chapter checks of these works stand.
 func (s *Service) ChecksOf(ctx context.Context, workIDs []uuid.UUID) (CheckState, error) {
-	r, err := s.st.UpdateChecksOf(ctx, workIDs)
+	p := db.UpdateChecksOfParams{WorkIds: workIDs}
+	for _, r := range s.queue.Rests() {
+		if r.Kind == KindUpdateSeries {
+			p.RestKeys, p.RestAsked = append(p.RestKeys, r.Key), append(p.RestAsked, r.Asked)
+		}
+	}
+	r, err := s.st.UpdateChecksOf(ctx, p)
 	if err != nil {
 		return CheckState{}, err
 	}
-	out := CheckState{Checking: int(r.Checking), Failing: int(r.Failing)}
+	out := CheckState{Checking: int(r.Checking), Waiting: int(r.Waiting), Failing: int(r.Failing)}
 	if at, ok := r.LastCheckedAt.(time.Time); ok {
 		out.LastCheckedAt = &at
 	}

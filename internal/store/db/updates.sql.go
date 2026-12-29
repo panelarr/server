@@ -13,26 +13,46 @@ import (
 )
 
 const updateChecksOf = `-- name: UpdateChecksOf :one
+WITH checks AS (
+    SELECT tasks.state = 'queued' AND EXISTS (
+        SELECT 1 FROM (SELECT unnest($2::text[]) AS limit_key, unnest($3::timestamptz[]) AS asked) AS rests
+        WHERE rests.limit_key = tasks.limit_key AND (tasks.priority <= 0 OR tasks.updated_at <= rests.asked)) AS waits
+    FROM tasks JOIN source_series AS s ON s.id = (tasks.payload ->> 'series_id')::uuid
+    WHERE tasks.kind = 'update.series' AND s.work_id = ANY($1::uuid[])
+      AND (tasks.state = 'running' OR (tasks.state = 'queued' AND tasks.run_after <= now()))
+)
 SELECT max(source_series.checked_at) AS last_checked_at,
        count(*) FILTER (WHERE source_series.check_error <> '') AS failing,
-       (SELECT count(*) FROM tasks JOIN source_series AS s ON s.id = (tasks.payload ->> 'series_id')::uuid
-        WHERE tasks.kind = 'update.series' AND s.work_id = ANY($1::uuid[])
-          AND (tasks.state = 'running' OR (tasks.state = 'queued' AND tasks.run_after <= now()))) AS checking
+       (SELECT count(*) FROM checks WHERE NOT waits) AS checking,
+       (SELECT count(*) FROM checks WHERE waits) AS waiting
 FROM source_series
 WHERE source_series.work_id = ANY($1::uuid[]) AND source_series.state = 'attached'
 `
+
+type UpdateChecksOfParams struct {
+	WorkIds   []uuid.UUID
+	RestKeys  []string
+	RestAsked []time.Time
+}
 
 type UpdateChecksOfRow struct {
 	LastCheckedAt interface{}
 	Failing       int64
 	Checking      int64
+	Waiting       int64
 }
 
-// How the chapter checks of these works' attached series stand.
-func (q *Queries) UpdateChecksOf(ctx context.Context, workIds []uuid.UUID) (UpdateChecksOfRow, error) {
-	row := q.db.QueryRow(ctx, updateChecksOf, workIds)
+// How the chapter checks of these works' attached series stand. Those of a
+// source whose checks rest wait (as in ClaimCandidates).
+func (q *Queries) UpdateChecksOf(ctx context.Context, arg UpdateChecksOfParams) (UpdateChecksOfRow, error) {
+	row := q.db.QueryRow(ctx, updateChecksOf, arg.WorkIds, arg.RestKeys, arg.RestAsked)
 	var i UpdateChecksOfRow
-	err := row.Scan(&i.LastCheckedAt, &i.Failing, &i.Checking)
+	err := row.Scan(
+		&i.LastCheckedAt,
+		&i.Failing,
+		&i.Checking,
+		&i.Waiting,
+	)
 	return i, err
 }
 

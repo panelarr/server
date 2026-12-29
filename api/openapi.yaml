@@ -4682,7 +4682,8 @@ paths:
       summary: How the chapter checks of your library stand
       description: |
         Poll it after `POST /me/updates/refresh`: `checking` drops to 0 once
-        every queued check has run.
+        every queued check has run, or waits for a source that keeps failing
+        (`waiting`).
       x-panelarr-access: user
       responses:
         "200":
@@ -6359,7 +6360,7 @@ components:
           type: string
     UpdatesStatus:
       type: object
-      required: [checking, failing]
+      required: [checking, waiting, failing]
       properties:
         last_checked_at:
           type: string
@@ -6367,7 +6368,10 @@ components:
           description: The latest check of any series in your library; absent when none was checked yet.
         checking:
           type: integer
-          description: Checks of your library's series running or due now.
+          description: Checks of your library's series running or due now, without those in `waiting`.
+        waiting:
+          type: integer
+          description: Checks that are due but wait because their source keeps failing. They run by themselves once it answers again.
         failing:
           type: integer
           description: Series whose last check failed.
@@ -8213,14 +8217,49 @@ components:
         failed:
           type: integer
           format: int64
+    QueueRest:
+      description: |
+        Background work of one kind that waits because its source failed many
+        times in a row. One task now and then tries again; when one succeeds,
+        the others go on by themselves.
+      type: object
+      required: [kind, limit_key, since, reason, waiting]
+      properties:
+        kind:
+          type: string
+        limit_key:
+          type: string
+          description: What the tasks have in common, as in `Task.limit_key`, e.g. `source:<id>`.
+        source_id:
+          type: string
+          description: The source that keeps failing.
+        since:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          description: The latest failure.
+        next_try_at:
+          type: string
+          format: date-time
+          description: When a waiting task may try again; absent while one does.
+        waiting:
+          type: integer
+          format: int64
+          description: Due tasks that wait for the source.
     QueueState:
       type: object
-      required: [kinds]
+      required: [kinds, resting]
       properties:
         kinds:
           type: array
           items:
             $ref: "#/components/schemas/QueueKind"
+        resting:
+          type: array
+          description: Work that waits because its source keeps failing. A restart of the server forgets it, and finds out again after a few failures.
+          items:
+            $ref: "#/components/schemas/QueueRest"
     UpdateQueueKindRequest:
       type: object
       required: [paused]

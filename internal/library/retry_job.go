@@ -15,7 +15,7 @@ import (
 func (s *Service) RetryFailedJob(every time.Duration) jobs.Definition {
 	return jobs.Definition{
 		ID: "works.rematch-failed", Name: "Match again where a source failed", Group: "Library",
-		Description:    fmt.Sprintf("Searches sources again for the works whose matching failed there, behind people's own actions and downloads. A source that fails %d works in a row is left alone for the rest of the run. Cancelling drops the searches that haven't started.", retryStopAfter),
+		Description:    "Searches sources again for the works whose matching failed there, behind people's own actions and downloads. Where a source keeps failing, the run ends and the other works wait until it answers. Cancelling drops the searches that haven't started.",
 		ScheduleSource: "run by hand", Cancellable: true, Now: s.FailedMatchSummary,
 		Params: []jobs.Param{{Name: "source", Type: jobs.ParamString, Description: "ID of the one source to ask again; empty asks all of them."}},
 		Run: func(ctx context.Context, r *jobs.Run) error {
@@ -40,27 +40,26 @@ func (s *Service) RetryFailedJob(every time.Duration) jobs.Definition {
 // source and one line.
 func reportRetry(r *jobs.Run, out []RetrySource, waiting int) {
 	var total RetrySource
-	stopped := 0
+	failing := 0
 	for _, src := range out {
-		asked := src.Asked - src.NotAsked - src.Skipped - src.Waiting
+		asked := src.Asked - src.Resting - src.Skipped - src.Waiting
 		total.Asked += asked
 		total.Matched += src.Matched
 		total.Candidates += src.Candidates
 		total.NoMatch += src.NoMatch
 		total.Failed += src.Failed
-		total.NotAsked += src.NotAsked
+		total.Resting += src.Resting
 		name := fmt.Sprintf("%s (%s)", src.Name, src.ID)
 		r.Note("info", fmt.Sprintf("%s: asked %d again: %d matched, %d with candidates, %d no match, %d failed",
 			name, asked, src.Matched, src.Candidates, src.NoMatch, src.Failed), src.ID)
-		if src.NotAsked > 0 {
-			stopped++
-			r.Note("warn", fmt.Sprintf("%s: stopped asking after %d failures in a row; %d works left as failed without asking",
-				name, retryStopAfter, src.NotAsked), src.ID)
+		if src.Resting > 0 {
+			failing++
+			r.Note("warn", fmt.Sprintf("%s: keeps failing; %d works wait and are asked when it answers again", name, src.Resting), src.ID)
 		}
 	}
 	for name, n := range map[string]int{
 		"asked": total.Asked, "matched": total.Matched, "candidates": total.Candidates,
-		"no_match": total.NoMatch, "failed": total.Failed, "not_asked": total.NotAsked,
+		"no_match": total.NoMatch, "failed": total.Failed, "waiting": total.Resting,
 	} {
 		r.Count(name, int64(n))
 	}
@@ -69,8 +68,8 @@ func reportRetry(r *jobs.Run, out []RetrySource, waiting int) {
 		msg = fmt.Sprintf("Asked %d again: %d matched, %d with candidates, %d no match, %d failed.",
 			total.Asked, total.Matched, total.Candidates, total.NoMatch, total.Failed)
 	}
-	if stopped > 0 {
-		msg += fmt.Sprintf(" Stopped asking %d failing source(s), %d works not asked.", stopped, total.NotAsked)
+	if failing > 0 {
+		msg += fmt.Sprintf(" %d source(s) keep failing: %d works wait until they answer.", failing, total.Resting)
 	}
 	if waiting > 0 {
 		msg += fmt.Sprintf(" %d searches were already queued.", waiting)

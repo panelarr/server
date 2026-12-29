@@ -15,12 +15,32 @@ SELECT * FROM tasks WHERE id = $1;
 -- Due tasks of the given kinds, best first, locked for this transaction;
 -- the caller picks the ones its limits allow and marks them running. Keys
 -- at their limit are left out here: their waiting tasks, however many,
--- must not fill the batch and hide everyone else's.
+-- must not fill the batch and hide everyone else's. So are the tasks of
+-- work that rests (a kind at a key), except what a person asked for after
+-- the failure that is known.
 SELECT * FROM tasks
 WHERE state = 'queued' AND run_after <= now() AND kind = ANY(@kinds::text[])
     AND limit_key <> ALL(coalesce(@full_keys::text[], '{}'))
+    AND NOT EXISTS (
+        SELECT 1 FROM (SELECT unnest(@rest_kinds::text[]) AS kind, unnest(@rest_keys::text[]) AS limit_key,
+                              unnest(@rest_asked::timestamptz[]) AS asked) AS rests
+        WHERE rests.kind = tasks.kind AND rests.limit_key = tasks.limit_key
+            AND (tasks.priority <= 0 OR tasks.updated_at <= rests.asked))
 ORDER BY priority DESC, run_after, created_at
 LIMIT @lim
+FOR UPDATE SKIP LOCKED;
+
+-- name: TryCandidate :one
+-- The task that tries whether a source at rest answers again: any waiting one
+-- that hasn't failed, or any of those that have when all did. Not the first
+-- in the queue: that may be one of a few that always fail at a source that is
+-- fine, and they would take every try. What a person asked for since the
+-- latest failure is ClaimCandidates' to take.
+SELECT * FROM tasks
+WHERE state = 'queued' AND run_after <= now() AND kind = @kind AND limit_key = @limit_key
+    AND (priority <= 0 OR updated_at <= @asked)
+ORDER BY last_error <> '', random()
+LIMIT 1
 FOR UPDATE SKIP LOCKED;
 
 -- name: StartTask :one
@@ -63,6 +83,24 @@ UPDATE tasks SET state = 'queued', last_error = @last_error, lease_until = NULL,
 WHERE id = @id
 RETURNING *;
 
+-- name: WaitTask :one
+-- Back to the queue to wait until the source answers again, behind what waits
+-- there already and without counting the attempt: a task whose attempt just
+-- failed, or one that failed for good shortly before. It waits as background
+-- work, unless it was asked for again while it ran.
+UPDATE tasks SET state = 'queued', attempts = greatest(attempts - 1, 0), run_after = now(),
+    priority = CASE WHEN payload ? 'again' THEN priority ELSE least(priority, 0) END, payload = payload - 'again',
+    last_error = coalesce(sqlc.narg(last_error)::text, last_error),
+    lease_until = NULL, progress = NULL, result = NULL, finished_at = NULL, updated_at = now()
+WHERE id = @id AND state IN ('running', 'failed')
+RETURNING *;
+
+-- name: CountAtRest :one
+-- The due tasks that wait for a source to answer again.
+SELECT count(*) FROM tasks
+WHERE state = 'queued' AND run_after <= now() AND kind = @kind AND limit_key = @limit_key
+    AND (priority <= 0 OR updated_at <= @asked);
+
 -- name: RequeueExpiredTasks :many
 -- Running tasks whose lease ran out (the server stopped) go back to the
 -- queue, or fail when that was their last attempt: a task that takes the
@@ -77,8 +115,9 @@ WHERE state = 'running' AND (lease_until IS NULL OR lease_until < now())
 RETURNING *;
 
 -- name: RequeueTask :one
--- Retry by hand: a failed or cancelled task runs again with fresh attempts.
-UPDATE tasks SET state = 'queued', attempts = 0, run_after = now(), last_error = '', progress = NULL,
+-- Retry by hand: a failed or cancelled task runs again with fresh attempts,
+-- as something a person asked for.
+UPDATE tasks SET state = 'queued', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = @id AND state IN ('failed', 'cancelled')
 RETURNING *;
@@ -113,11 +152,13 @@ RETURNING *;
 -- name: HurryTask :one
 -- Asking again for queued work brings it forward (e.g. a refresh while a
 -- retry waits out its back-off). Asking at the normal priority (0), as
--- the schedule does, leaves a background task's negative priority. The
--- payload is laid over the task's own ('{}' keeps it).
+-- the schedule does, leaves a background task's negative priority. Only a
+-- request above that counts as asking now (updated_at), which lets a task
+-- through at a source that rests. The payload is laid over the task's own
+-- ('{}' keeps it).
 UPDATE tasks SET payload = payload || @payload::jsonb, run_after = least(run_after, @run_after),
     priority = CASE WHEN @priority::integer = 0 THEN priority ELSE greatest(priority, @priority::integer) END,
-    updated_at = now()
+    updated_at = CASE WHEN @priority::integer > 0 THEN now() ELSE updated_at END
 WHERE dedupe_key = @dedupe_key AND state = 'queued'
 RETURNING *;
 

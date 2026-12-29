@@ -167,7 +167,7 @@ func (f *fixture) restart(t *testing.T) {
 	lim := limits.NewRegistry()
 	unhurried(lim)
 	q := queue.New(f.st, events.NewHub(), lim, nil, nil)
-	q.Poll, q.Backoff = f.q.Poll, f.q.Backoff
+	q.Poll, q.Backoff, q.Rest = f.q.Poll, f.q.Backoff, f.q.Rest
 	f.lib, f.q = library.NewService(f.st, f.metaSvc, f.host, q, lim, events.NewHub(), nil), q
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -256,7 +256,9 @@ func TestRetryManyFailed(t *testing.T) {
 	if left == 0 {
 		t.Fatal("nothing was left to search after the restart")
 	}
-	eventually(t, "the searches left over", func() bool { return f.count(t, liveSearches) == 0 })
+	eventually(t, "the searches left over", func() bool {
+		return f.count(t, liveSearches+" AND limit_key = $1", "source:"+upSource) == 0 && f.q.AtRest(library.KindMatchSource, "source:"+downSource)
+	})
 
 	for _, s := range o.searches(strings.TrimPrefix(upSource, "fake:")) {
 		for _, i := range byHand {
@@ -269,7 +271,7 @@ func TestRetryManyFailed(t *testing.T) {
 		t.Errorf("%d of %d matched by hand stayed as they were", n, len(byHand))
 	}
 	// The source that is up answered for every work; the one that is down was
-	// left alone soon.
+	// asked less soon.
 	if n := f.count(t, failedAt, upSource); n != 0 {
 		t.Errorf("%d still failed at the source that is up", n)
 	}
@@ -282,19 +284,33 @@ func TestRetryManyFailed(t *testing.T) {
 		t.Errorf("%d failed at the source that is down", stillDown)
 	}
 
-	// Asked again: only the source that is down has anything left, and it is
-	// left alone again.
+	// None of its tasks ended: they wait until it answers, so asking again adds
+	// nothing, but tries it once more.
+	if n := f.count(t, `SELECT count(*) FROM tasks WHERE kind = 'match.source' AND state = 'failed'`); n != 0 {
+		t.Errorf("%d searches failed for good", n)
+	}
 	before := len(o.searches("2001"))
 	third := <-startRetry(ctx, f, "")
-	if third.err != nil || len(third.out) != 1 {
+	if third.err != nil || len(third.out) != 0 || third.waiting != stillDown {
 		t.Fatalf("third run: %+v", third)
 	}
-	got := bySource(t, third.out, downSource)
-	if got.Asked != stillDown || got.Waiting != 0 || got.Failed+got.NotAsked != stillDown || got.NotAsked < stillDown-40 || got.Failed < 10 {
-		t.Errorf("third run: %+v", got)
-	}
-	if n := len(o.searches("2001")) - before; n > 40 {
+	eventually(t, "one more try", func() bool {
+		return len(o.searches("2001")) > before && f.q.AtRest(library.KindMatchSource, "source:"+downSource)
+	})
+	if n := len(o.searches("2001")) - before; n > 2 {
 		t.Errorf("searched %d times in the third run", n)
+	}
+
+	// Once it answers, a person's search there is enough for the rest to go on.
+	o.mu.Lock()
+	o.down["2001"] = false
+	o.mu.Unlock()
+	if _, err := f.lib.FindOnSource(ctx, admin, downSource, "anything", 1); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the source to catch up", func() bool { return f.count(t, liveSearches) == 0 })
+	if n := f.count(t, failedAt, downSource); n != 0 {
+		t.Errorf("%d still failed after it answered", n)
 	}
 }
 
@@ -525,12 +541,12 @@ func TestRetryJob(t *testing.T) {
 	if err != nil || got.Status != jobs.StatusSucceeded {
 		t.Fatalf("%+v %v", got, err)
 	}
-	for _, want := range []string{"30 no match", "Stopped asking 1 failing source(s)"} {
+	for _, want := range []string{"30 no match", "1 source(s) keep failing: 30 works wait until they answer."} {
 		if !strings.Contains(got.Message, want) {
 			t.Errorf("message %q lacks %q", got.Message, want)
 		}
 	}
-	for _, want := range []string{"Example Comics (fake:1001): asked 30 again", "Beispiel Comics (fake:2001): stopped asking after 10 failures in a row"} {
+	for _, want := range []string{"Example Comics (fake:1001): asked 30 again", "Beispiel Comics (fake:2001): keeps failing; 30 works wait and are asked when it answers again"} {
 		if !strings.Contains(string(got.Notes), want) {
 			t.Errorf("notes %s lack %q", got.Notes, want)
 		}

@@ -393,7 +393,8 @@ visible to the hook. So apply looks once more after the commit; whichever commit
 doesn't fail the series, which is applied: `import.pending` tries again.
 
 An import's works are matched and first checked behind downloads, which can take days. So what waits has no deadline
-while the work's matching or the first check of one of its series is queued or running. 24 hours
+while the work's matching or the first check of one of its series is queued or running, also when it waits for a source that
+[keeps failing](configuration.md#when-a-source-keeps-failing). 24 hours
 (`importer.PendingFor`) after that is over (chapters listed, no source found, the check failed for good or was
 cancelled; noticed at the next retry, at most 3 hours later), what is left counts as `unplaced` and the series'
 message says so. A later, scheduled check of a series that was never listed doesn't stop the clock again. A chapter

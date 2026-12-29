@@ -290,7 +290,21 @@ func (s *Server) queueState(ctx context.Context) (apigen.QueueState, error) {
 		}
 		counts[st.Kind][st.State] = st.N
 	}
-	out := apigen.QueueState{Kinds: []apigen.QueueKind{}}
+	out := apigen.QueueState{Kinds: []apigen.QueueKind{}, Resting: []apigen.QueueRest{}}
+	for _, r := range s.deps.Queue.Rests() {
+		n, err := s.deps.Store.CountAtRest(ctx, db.CountAtRestParams{Kind: r.Kind, LimitKey: r.Key, Asked: r.Asked})
+		if err != nil {
+			return apigen.QueueState{}, err
+		}
+		v := apigen.QueueRest{Kind: r.Kind, LimitKey: r.Key, Since: r.Since, Reason: taskError(isAdmin(ctx), r.Reason), Waiting: n}
+		if id, ok := strings.CutPrefix(r.Key, "source:"); ok {
+			v.SourceId = &id
+		}
+		if !r.NextTry.IsZero() {
+			v.NextTryAt = &r.NextTry
+		}
+		out.Resting = append(out.Resting, v)
+	}
 	for _, k := range s.deps.Queue.State() {
 		out.Kinds = append(out.Kinds, apigen.QueueKind{
 			Kind: k.Kind, Paused: k.Paused, Running: k.Running, Concurrency: k.Concurrency,

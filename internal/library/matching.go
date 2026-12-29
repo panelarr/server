@@ -338,7 +338,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 		return nil, err
 	}
 	if p.Retry != "" {
-		outcome, err := s.retryOutcome(ctx, t, p)
+		outcome, err := s.retryOutcome(ctx, p)
 		if err != nil {
 			return nil, err
 		}
@@ -359,6 +359,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 		found   = map[string]*candidate{}
 	)
 	fail := func(err error) (any, error) {
+		t.Answer(plugins.AnswerOf(err))
 		msg := err.Error()
 		var pe *plugin.Error
 		if errors.As(err, &pe) {
@@ -462,6 +463,10 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 			n := len(chs)
 			c.evidence.ChapterCount = &n
 		}
+	}
+
+	if len(queries) > 0 {
+		t.Answer(queue.Answered)
 	}
 
 	// Strong: the exact title and a shared author. Auto-attach only when

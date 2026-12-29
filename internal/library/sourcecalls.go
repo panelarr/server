@@ -66,7 +66,7 @@ func (s *Service) CallSource(ctx context.Context, userID uuid.UUID, pv plugins.V
 	if need != "" && !slices.Contains(src.Capabilities, need) {
 		return plugins.ErrUnsupported
 	}
-	return s.inTurn(ctx, Viewer{UserID: userID}, sourceID, func(ctx context.Context, pace func() error) error {
+	err = s.inTurn(ctx, Viewer{UserID: userID}, sourceID, func(ctx context.Context, pace func() error) error {
 		if err := pace(); err != nil {
 			return err
 		}
@@ -74,7 +74,15 @@ func (s *Service) CallSource(ctx context.Context, userID uuid.UUID, pv plugins.V
 		defer cancel()
 		return silent(ctx, cctx, f(cctx))
 	})
+	if err == nil && need == "search" {
+		s.searchWorked(sourceID)
+	}
+	return err
 }
+
+// searchWorked: a person's search was answered, so matching that rests there
+// is tried now.
+func (s *Service) searchWorked(sourceID string) { s.queue.TryNow(KindMatchSource, "source:"+sourceID) }
 
 // PersonSeries reads a series of a source for a person who is waiting. The
 // series has a key, the one asked for when the source names none.

@@ -439,6 +439,43 @@ func TestWhoWaitsForRate(t *testing.T) {
 	}
 }
 
+// A cover that others wait before, whose turns at the rate fill its wait, says
+// at once that the source is busy.
+func TestCoverBehindCoversTooLate(t *testing.T) {
+	t.Parallel()
+	limit := oneSlot()
+	limit.MaxImageConcurrencyPerSource = 1
+	limit.ImageRateLimit = perSecond(1)
+	limit.ImageRateLimit.Period = durationpb.New(11 * time.Second)
+	_, wrap := ordered(limit)
+	f := newLibraryFixture(t, wrap)
+	if res := f.user.do(http.MethodGet, coverLink("test:1"), nil); res.status != 200 {
+		t.Fatalf("%d", res.status)
+	}
+	// The next turns come in 11, 22 and 33 seconds. A cover waits 30, so two
+	// can still be had.
+	var others []chan int
+	for _, ref := range []string{"test:2", "test:3"} {
+		status := make(chan int, 1)
+		go func() { status <- f.user.do(http.MethodGet, coverLink(ref), nil).status }()
+		others = append(others, status)
+		time.Sleep(300 * time.Millisecond) // it is in line by now
+	}
+	begin := time.Now()
+	res := f.user.do(http.MethodGet, coverLink("test:4"), nil)
+	if res.status != 429 || res.problem(t).Code != "source_busy" || res.header.Get("Retry-After") == "" {
+		t.Errorf("%d %q", res.status, res.header)
+	}
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Errorf("told after %s", took)
+	}
+	for i, status := range others {
+		if s := <-status; s != 200 {
+			t.Errorf("cover %d in line: %d", i+1, s)
+		}
+	}
+}
+
 // A cover whose turn can't come in time says that the source is busy.
 func TestCoverTooLate(t *testing.T) {
 	t.Parallel()

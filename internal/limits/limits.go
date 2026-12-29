@@ -225,7 +225,19 @@ func (k *Key) tell(free bool) {
 
 // Acquire waits for a concurrency slot; Release gives it back.
 func (k *Key) Acquire(ctx context.Context, who Class) error {
+	return k.AcquireIf(ctx, who, nil)
+}
+
+// AcquireIf is Acquire for a caller that may not want to stand in the line: ok
+// is told how many wait in it, and unless it agrees the caller doesn't join and
+// gets ErrTooLate. Both happen as one, so nobody joins in between. A nil ok
+// always agrees. ok must not use this key.
+func (k *Key) AcquireIf(ctx context.Context, who Class, ok func(waiting int) bool) error {
 	k.mu.Lock()
+	if ok != nil && !ok(k.slots.len()) {
+		k.mu.Unlock()
+		return ErrTooLate
+	}
 	w := k.slots.join(who, last)
 	free := k.hand()
 	k.mu.Unlock()
@@ -320,6 +332,19 @@ func (k *Key) Wait(ctx context.Context, who Class) error {
 		return nil // it may go: that can't be taken back
 	}
 	return ctx.Err()
+}
+
+// TooLate tells whether the rate can't let a request go before ctx's deadline
+// that comes after all who wait for it now and ahead more. It can still be too
+// late when this says no: others may go before.
+func (k *Key) TooLate(ctx context.Context, ahead int) bool {
+	by, ok := ctx.Deadline()
+	if !ok || k.every == 0 {
+		return false
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.until(k.rate.len()+ahead+1) > time.Until(by)
 }
 
 // pace lets those in line for the rate go, as many as may now, and comes back

@@ -78,11 +78,14 @@ func (s *Service) CoverTurn(ctx context.Context, sourceID string) (done func(), 
 	front := "cover:" + sourceID
 	s.limits.Set(front, limits.Limit{Concurrency: 1})
 	first := s.limits.For(front)
-	if err := first.Acquire(ctx, limits.Background); err != nil {
+	key := s.limits.For(name)
+	// A cover whose turn at the rate can't come after those of the covers in
+	// front of it is told now, not when its wait ends.
+	inTime := func(covers int) bool { return !key.TooLate(ctx, covers) }
+	if err := first.AcquireIf(ctx, limits.Background, inTime); err != nil {
 		return nil, busy(err)
 	}
 	defer first.Release()
-	key := s.limits.For(name)
 	if err := key.Wait(ctx, limits.Background); err != nil {
 		return nil, busy(err)
 	}

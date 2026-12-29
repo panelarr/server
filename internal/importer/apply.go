@@ -104,6 +104,9 @@ const (
 	whyNoSuchSeries = "the source has no such series, so it isn't attached; chapters are placed by number"
 	whyMayNotAttach = "reading imported; the series isn't attached: your account may not add works or fix matches, so chapters are placed by number"
 	whyNotPlacedFmt = "%d chapters couldn't be placed: Panelarr has no such chapters"
+	// At a source that rests (see queue.RestRule).
+	whyResting   = "waiting for a source that keeps failing: if it stays so, the chapters are given up 24 hours after this was noticed"
+	whyRestedFmt = "%d chapters couldn't be placed: the source keeps failing, so the work's chapters aren't known; check the work for updates to try again"
 )
 
 // Apply starts applying one of the user's imports, which must be in
@@ -546,7 +549,7 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 				fin.Message = joinMessage(fin.Message, fmt.Sprintf(whyKeptUnreadFmt, lp.keptUnread))
 			}
 		} else {
-			if deadline, err = s.pendingDeadline(ctx, q, p.workID.UUID, nil); err != nil {
+			if deadline, _, err = s.pendingDeadline(ctx, q, p.workID.UUID, nil); err != nil {
 				return err
 			}
 			if res, err = s.place(ctx, q, imp.UserID, p.workID.UUID, p.sourceID, it.SeriesKey, chs, imp.CreatedAt); err != nil {
@@ -631,19 +634,36 @@ func (r placement) setPending(n *int32, raw *[]byte, until **time.Time, deadline
 // deadline they have now (nil: none yet). There is none while the work's
 // matching or first check is still to come; PendingFor starts when a look
 // finds that over, however it ended: chapters listed, no source for the
-// work, a check that failed for good or one that was cancelled.
-func (s *Service) pendingDeadline(ctx context.Context, q *db.Queries, workID uuid.UUID, current *time.Time) (*time.Time, error) {
-	live, err := q.WorkStartLive(ctx, workID)
+// work, a check that failed for good or one that was cancelled. It starts
+// too when all that is still to come waits at a source that rests, which
+// resting says: that may last for ever.
+func (s *Service) pendingDeadline(ctx context.Context, q *db.Queries, workID uuid.UUID, current *time.Time) (until *time.Time, resting bool, err error) {
+	live, resting, err := s.workStart(ctx, q, workID)
 	switch {
 	case err != nil:
-		return nil, err
-	case live:
-		return nil, nil
+		return nil, false, err
+	case live && !resting:
+		return nil, false, nil
 	case current != nil:
-		return current, nil
+		return current, resting, nil
 	}
 	d := s.now().Add(PendingFor)
-	return &d, nil
+	return &d, resting, nil
+}
+
+// workStart says whether a work's matching or a first check of it is queued
+// or running, and if so whether all of it waits for a source that rests.
+func (s *Service) workStart(ctx context.Context, q *db.Queries, workID uuid.UUID) (live, resting bool, err error) {
+	tasks, err := q.WorkStartTasks(ctx, workID)
+	if err != nil {
+		return false, false, err
+	}
+	for i := range tasks {
+		if !s.queue.Waits(&tasks[i]) {
+			return true, false, nil
+		}
+	}
+	return len(tasks) > 0, len(tasks) > 0, nil
 }
 
 // mark is the reading to write on one Panelarr chapter, merged from the
@@ -916,11 +936,11 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 		// placed by import.place. Looking at each of thousands costs far
 		// more than asking this.
 		if r.PendingUntil == nil && r.WorkID.Valid {
-			live, err := s.st.WorkStartLive(ctx, r.WorkID.UUID)
+			live, resting, err := s.workStart(ctx, s.st.Queries, r.WorkID.UUID)
 			if err != nil {
 				return nil, err
 			}
-			if live {
+			if live && !resting {
 				waiting++
 				continue
 			}
@@ -955,6 +975,7 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int32) (int32, *time.Time, error) {
 	var left int32
 	var until *time.Time
+	var revived uuid.UUID // whose import, if given up chapters wait again
 	cur, err := s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: importID, Idx: idx})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !cur.WorkID.Valid) {
 		return 0, nil, nil // deleted, or its work was
@@ -984,22 +1005,45 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 			left, err = s.placeWaitingList(ctx, q, row.UserID, it, row.ImportCreatedAt)
 			return err
 		}
+		givenUp := false
 		if it.Pending == 0 {
-			return nil
+			// Given up at a source that rested, unless nothing was.
+			if it.PendingUntil == nil {
+				return nil
+			}
+			if err := waitAgain(&it); err != nil {
+				return err
+			}
+			givenUp = true
 		}
-		upd := db.SetImportItemPendingParams{ImportID: importID, Idx: idx, Placed: it.Placed, Unplaced: it.Unplaced, Message: it.Message}
-		deadline, err := s.pendingDeadline(ctx, q, it.WorkID.UUID, it.PendingUntil)
+		upd := db.SetImportItemPendingParams{ImportID: importID, Idx: idx, Placed: it.Placed, Unplaced: it.Unplaced}
+		deadline, resting, err := s.pendingDeadline(ctx, q, it.WorkID.UUID, it.PendingUntil)
 		if err != nil {
 			return err
 		}
+		upd.Message = dropNote(it.Message, whyResting)
 		if deadline != nil && !s.now().Before(*deadline) {
-			if it.Attach != "" {
-				// The series' own source, once attached, may place them yet.
+			if it.Attach != "" || resting {
+				// The series' own source, once attached or answering again,
+				// may place them yet.
 				upd.PendingChapters = it.PendingChapters
 			}
 			upd.Unplaced += it.Pending
-			upd.Message = joinMessage(it.Message, fmt.Sprintf(whyNotPlacedFmt, upd.Unplaced))
+			if resting {
+				// PlaceableImportItems looks for this: given up, and a
+				// chapter check may still bring them back.
+				upd.PendingUntil = deadline
+				if it.Unplaced > 0 {
+					upd.Message = joinMessage(upd.Message, fmt.Sprintf(whyNotPlacedFmt, it.Unplaced))
+				}
+				upd.Message = joinMessage(upd.Message, fmt.Sprintf(whyRestedFmt, it.Pending))
+			} else {
+				upd.Message = joinMessage(upd.Message, fmt.Sprintf(whyNotPlacedFmt, upd.Unplaced))
+			}
 			return q.SetImportItemPending(ctx, upd)
+		}
+		if resting {
+			upd.Message = joinMessage(upd.Message, whyResting)
 		}
 		var chs []Chapter
 		if err := json.Unmarshal(it.PendingChapters, &chs); err != nil {
@@ -1009,7 +1053,7 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 		if err != nil {
 			return err
 		}
-		if res.placed == 0 && res.unplaced == 0 && deadline == it.PendingUntil {
+		if res.placed == 0 && res.unplaced == 0 && deadline == it.PendingUntil && upd.Message == it.Message && !givenUp {
 			left, until = it.Pending, deadline
 			return nil // nothing new
 		}
@@ -1021,10 +1065,32 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 		if err := res.setPending(&upd.Pending, &upd.PendingChapters, &upd.PendingUntil, deadline); err != nil {
 			return err
 		}
+		if upd.Pending == 0 {
+			upd.Message = dropNote(upd.Message, whyResting)
+		} else if givenUp {
+			revived = row.UserID
+		}
 		left, until = upd.Pending, upd.PendingUntil
 		return q.SetImportItemPending(ctx, upd)
 	})
+	if err == nil && revived != uuid.Nil {
+		// The look that gave up may have been the last one.
+		s.schedulePending(ctx, importID, revived)
+	}
 	return left, until, err
+}
+
+// waitAgain makes the chapters given up at a resting source wait like before
+// (see placePending).
+func waitAgain(it *db.ImportItem) error {
+	var kept []Chapter
+	if err := json.Unmarshal(it.PendingChapters, &kept); err != nil {
+		return err
+	}
+	n := int32(len(kept)) //nolint:gosec // a series' chapters
+	it.Message = dropNote(it.Message, fmt.Sprintf(whyRestedFmt, n))
+	it.Unplaced, it.Pending, it.PendingUntil = max(it.Unplaced-n, 0), n, nil
+	return nil
 }
 
 // Resolution is the user's choice for a series: a catalogue entry, or

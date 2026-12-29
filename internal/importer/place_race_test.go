@@ -206,8 +206,8 @@ func TestApplySurvivesAFailedSecondLook(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the work's match to end", func() bool {
-		live, err := f.st.WorkStartLive(ctx, f.item(t).WorkID.UUID)
-		return err == nil && !live
+		tasks, err := f.st.WorkStartTasks(ctx, f.item(t).WorkID.UUID)
+		return err == nil && len(tasks) == 0
 	})
 	f.exec(t, `UPDATE tasks SET run_after = now() WHERE id = $1`, retry.ID)
 	f.placedOnce(t)

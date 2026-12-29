@@ -266,6 +266,14 @@ WHERE i.work_id = @work_id::uuid AND i.list IS NOT NULL AND i.result IN ('applie
     OR EXISTS (
         SELECT c.number FROM chapters c WHERE c.work_id = i.work_id AND c.number <= (i.list ->> 'read_through')::float8
         EXCEPT SELECT unnest(i.read_numbers)))
+UNION ALL
+-- Given up at a source that rested (their deadline is kept, with nothing
+-- pending), and the work has one of those chapters after all.
+SELECT i.import_id, i.idx FROM import_items i
+WHERE i.work_id = @work_id::uuid AND i.pending = 0 AND i.pending_until IS NOT NULL AND i.list IS NULL
+    AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(i.pending_chapters) p
+        JOIN chapters c ON c.work_id = i.work_id AND c.number = (p ->> 'number')::float8)
 ORDER BY import_id, idx;
 
 -- name: PendingImportItemsOfImport :many

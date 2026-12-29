@@ -945,8 +945,8 @@ func TestRebuildWaitsForPlacing(t *testing.T) {
 	f.wantState(work, "2")
 }
 
-// TestManyWaitingWorks: thousands of works that wait make neither a chapter
-// check slower nor queue work for nothing.
+// TestManyWaitingWorks: thousands of works that wait make a chapter check
+// neither read through them all nor queue work for nothing.
 func TestManyWaitingWorks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -978,10 +978,23 @@ func TestManyWaitingWorks(t *testing.T) {
 	for _, id := range ids {
 		f.n.imp.WorkChaptersChanged(ctx, id)
 	}
-	each := time.Since(start) / time.Duration(len(ids))
-	t.Logf("%s per chapter check with %d waiting works", each, works)
-	if each > 20*time.Millisecond {
-		t.Fatalf("%s per check", each)
+	t.Logf("%s per chapter check with %d waiting works", time.Since(start)/time.Duration(len(ids)), works)
+	// The time says little on a busy machine; what the database read says
+	// whether the check found its items by the index.
+	if err := f.st.InTx(ctx, func(q *db.Queries, tx pgx.Tx) error {
+		if _, err := q.PlaceableImportItems(ctx, ids[0]); err != nil {
+			return err
+		}
+		var scans int
+		if err := tx.QueryRow(ctx, `SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname = 'import_items'`).Scan(&scans); err != nil {
+			return err
+		}
+		if scans != 0 {
+			t.Errorf("a chapter check read all of import_items %d times", scans)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	var tasks int
 	if err := f.st.Pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1`, KindPlace).Scan(&tasks); err != nil || tasks != 0 {

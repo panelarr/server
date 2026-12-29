@@ -310,9 +310,9 @@ func reviveChapters(set *db.SetImportItemAttachParams, cur db.ImportItem) error 
 			return err
 		}
 	}
-	back := 0
+	back, givenUp := 0, len(waiting)
 	if cur.Pending == 0 {
-		back = len(waiting) // given up
+		back = givenUp
 	}
 	for _, c := range all {
 		if c.Number < 0 {
@@ -327,7 +327,11 @@ func reviveChapters(set *db.SetImportItemAttachParams, cur db.ImportItem) error 
 	if err != nil {
 		return err
 	}
+	set.Message = dropNote(set.Message, whyResting)
 	set.Message = dropNote(set.Message, fmt.Sprintf(whyNotPlacedFmt, cur.Unplaced))
+	if cur.Pending == 0 && givenUp > 0 {
+		set.Message = dropNote(set.Message, fmt.Sprintf(whyRestedFmt, givenUp))
+	}
 	set.Unplaced = max(cur.Unplaced-int32(back), 0) //nolint:gosec // a series' chapters
 	if set.Unplaced > 0 {
 		set.Message = joinMessage(set.Message, fmt.Sprintf(whyNotPlacedFmt, set.Unplaced))

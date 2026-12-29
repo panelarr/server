@@ -264,19 +264,48 @@ func check(t *testing.T, cases map[string]string) {
 	}
 }
 
-// Messages come from plugins and may be long: cleaning one takes linear time.
-func TestCleanLong(t *testing.T) {
+// Ignoring case, the patterns take some letters that are not ASCII for ASCII
+// ones: a long s (U+017F) for "s", the Kelvin sign for "k". A name or a scheme
+// written with them hides its value too.
+func TestCleanFoldedLetters(t *testing.T) {
 	t.Parallel()
+	const s, k = "\xc5\xbf", "\xe2\x84\xaa"
+	check(t, map[string]string{
+		"pa" + s + s + "word: hunter2": "pa" + s + s + "word: (hidden)",
+		"to" + k + "en=hunter2":        "to" + k + "en=(hidden)",
+		"Coo" + k + "ie: sid=hunter2":  "Coo" + k + "ie: (hidden)",
+		"ba" + s + "ic hunter2":        "ba" + s + "ic (hidden)",
+	})
+}
+
+// Messages come from plugins and may be long: cleaning one takes linear time.
+// Each is timed against a shorter one, so that the machine's speed does not
+// matter: 8 times the length takes about 8 times as long, and quadratic work
+// 64 times. The limit is between them, as a regexp is quicker on a short
+// text. A part that stays within 4 ms times the limit is not slow, whatever
+// its ratio. Not parallel, so that other tests do not disturb the timing.
+func TestCleanLong(t *testing.T) {
+	clean := func(part string, length int) time.Duration {
+		long := strings.Repeat(part, length/len(part))
+		start := time.Now()
+		Clean(long)
+		return time.Since(start)
+	}
 	for _, part := range []string{
 		"a", "key", ":", "@", "a:", "a@", "key=", "key= ", "keyword=", `key="`, "token: ", "password:", `"token":`, `"token":"`,
 		"cookie ", "bearer ", "bearer token ", "bearer: ", "x.", "%25", `\`,
 		"pass:", "a-pass:", "credentials: x ", "credentials: ", `password=\"`, "%22key%22%3a%22", "%22key%22:", "%0apwd:", "pwd: no ", "cookies:", "cookies: no ", "x-auth-key%3a", "%20", `password="\`, "authorization=token ",
 	} {
-		long := strings.Repeat(part, 100_000/len(part))
-		start := time.Now()
-		Clean(long)
-		if d := time.Since(start); d > 10*time.Second {
-			t.Errorf("Clean of repeated %q took %v", part, d)
+		short := max(min(clean(part, 4_000), clean(part, 4_000)), 4*time.Millisecond)
+		// A busy machine may stall one run, but hardly three.
+		long := clean(part, 32_000)
+		for range 2 {
+			if long > 32*short {
+				long = min(long, clean(part, 32_000))
+			}
+		}
+		if long > 32*short {
+			t.Errorf("Clean of repeated %q took %v for 4000 bytes and %v for 32000", part, short, long)
 		}
 	}
 }

@@ -394,6 +394,10 @@ func (s *Server) GetPackageIcon(ctx context.Context, req apigen.GetPackageIconRe
 // packageError is pluginError for package calls: a request the plugin
 // refuses (e.g. a language the package doesn't have) is 422.
 func packageError(ctx context.Context, err error) error {
+	var pending *plugins.InstallPendingError
+	if errors.As(err, &pending) {
+		return NewProblem(http.StatusConflict, "install_pending", pending.Error())
+	}
 	var pe *plugin.Error
 	if errors.As(err, &pe) && pe.Code == plugin.CodeInvalidArgument && pe.Reason == "" {
 		return NewProblem(http.StatusUnprocessableEntity, "package_rejected", safeMessage(pe.Message))

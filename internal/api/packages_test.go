@@ -82,6 +82,11 @@ func TestPackagesAPI(t *testing.T) {
 	if again := call[apigen.TaskRef](admin, http.MethodPost, base+"/multi.comics/install", nil, 202); again.TaskId != ref.TaskId {
 		t.Fatal("the same install was queued twice")
 	}
+	if again := call[apigen.TaskRef](admin, http.MethodPost, base+"/multi.comics/install", map[string]string{"origin_id": "store-b"}, 202); again.TaskId != ref.TaskId {
+		t.Fatal("the same offer was queued twice")
+	}
+	// Another offer can't join that task, which installs store-b's.
+	admin.expectProblem(http.MethodPost, base+"/multi.comics/install", map[string]string{"origin_id": "store-a"}, 409, "install_pending")
 	pending := call[apigen.Package](admin, http.MethodGet, base+"/multi.comics", nil, 200)
 	if pending.TaskId == nil || *pending.TaskId != ref.TaskId {
 		t.Fatalf("pending %+v", pending)

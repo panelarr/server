@@ -1453,6 +1453,10 @@ paths:
         the package (signature, checksum) and the task fails with its
         reason when it doesn't pass. The plugin is synced when it's done,
         so the package's sources appear within seconds. Needs a plugin with the `packages` capability (else `422`, code `no_packages`) that is turned on (else `409`, code `plugin_disabled`).
+        Asking again while the install is queued or running answers with
+        that task, when `origin_id` is the same or empty. Naming another
+        offer then, or any offer while the queued install named none, is
+        `409`, code `install_pending`.
       x-panelarr-access: admin
       requestBody:
         content:
@@ -5615,7 +5619,7 @@ paths:
       operationId: moveStorage
       tags: [storage]
       summary: Move every file to another storage
-      description: Runs as a task (with progress); files stay readable throughout.
+      description: "Runs as a task (with progress); files stay readable throughout. One move of a storage's files at a time: asking again for the same target answers with that task, and asking for another target while it is queued or running is `409`, code `move_pending`."
       x-panelarr-access: admin
       parameters:
         - $ref: "#/components/parameters/StorageId"
@@ -5627,7 +5631,7 @@ paths:
               $ref: "#/components/schemas/MoveStorageRequest"
       responses:
         "202":
-          description: Queued.
+          description: Queued (or already queued).
           content:
             application/json:
               schema:

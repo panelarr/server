@@ -264,6 +264,31 @@ func (q *Queue) Enqueue(ctx context.Context, n NewTask) (db.Task, bool, error) {
 	return q.EnqueueWith(ctx, q.st.Queries, n)
 }
 
+// ErrDiffers is an EnqueueSame refused because the live task with its dedupe
+// key would do something else.
+var ErrDiffers = errors.New("queue: a different task with this key is queued or running")
+
+// EnqueueSame is Enqueue for requests that can share a dedupe key and still
+// ask for different things. A live task that same accepts is returned as
+// usual; otherwise it is returned with ErrDiffers, so the caller can say why
+// rather than let the request pass for queued.
+func (q *Queue) EnqueueSame(ctx context.Context, n NewTask, same func(*Task) bool) (db.Task, error) {
+	// Looked at first, so a refused request doesn't bring the live task
+	// forward; looked at again for one queued in between.
+	live, err := q.st.GetLiveTaskByDedupeKey(ctx, n.DedupeKey)
+	switch {
+	case err == nil && !same(&Task{Task: live}):
+		return live, ErrDiffers
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return db.Task{}, err
+	}
+	t, created, err := q.Enqueue(ctx, n)
+	if err == nil && !created && !same(&Task{Task: t}) {
+		return t, ErrDiffers
+	}
+	return t, err
+}
+
 // EnqueueWith enqueues with dbq, so the task can join a transaction.
 func (q *Queue) EnqueueWith(ctx context.Context, dbq *db.Queries, n NewTask) (db.Task, bool, error) {
 	q.mu.Lock()

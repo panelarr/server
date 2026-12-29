@@ -132,6 +132,8 @@ Two kinds of background work show in the admin:
 
 Each task gives up by itself, but hundreds of them at one source would all fail the same way. So after **10 failures in a row**, with no success between, the background work of that kind at that source **rests**: its tasks stay queued, and one of them tries again after a minute, then after 2, 4, 8 and so on up to an hour (or later, when the source asks to be left alone for longer). When one succeeds, the others go on by themselves.
 
+The task that tries is any one that hasn't failed yet, or any of the others when all have. It isn't simply the next in the queue: a few series that always fail, at a source that is otherwise fine, would then take every try and hold the healthy ones back. When the try finds its series gone, the source has answered but nothing is learned about the others, so another is tried after a minute.
+
 - **One kind of work at one source rests**, not the source. Chapter checks and match searches are counted apart, so a source whose chapter lists can't be read is still searched. Downloads, reading and what an import reads itself don't rest.
 - **Every failure counts**, also a definite one such as a missing browser service, except those about one series (not found). What never got to the source (it is turned off, the metadata service is down) neither counts nor ends a rest.
 - **Nothing ends as failed because of it.** A task that fails while its work rests goes back to wait with the others as background work, without using up an attempt; so do those of the ten that had failed for good. Before that, a definite answer still fails a task at once, as described above.
@@ -139,6 +141,8 @@ Each task gives up by itself, but hundreds of them at one source would all fail 
 - **Other sources don't notice it**: a task that rests holds no worker and no slot.
 
 Admins see what rests, since when, why, how many tasks wait and when the next try is due in `GET /queue` (`resting`), and the log says when a rest begins and ends. In `GET /me/updates/status`, `waiting` counts the checks that wait like this and `checking` leaves them out. A series' last check and a work's status at a source stay what was last found out. A restart, or turning the source off or on, forgets a rest; ten failures are needed again then.
+
+A source that stays down keeps its tasks waiting for as long as it does. To clear them, turn the source off: they then end without asking it (chapter checks are skipped, and match searches end saying that the source is gone or turned off).
 
 Live changes reach clients over `GET /api/v1/events` (server-sent events), filtered per user.
 

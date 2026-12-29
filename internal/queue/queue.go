@@ -568,8 +568,8 @@ func (q *Queue) keep(keys []*limits.Key) {
 // nor has one kept.
 //
 // Tasks of work that rests (see rest.go) are left out like those of a full key,
-// so they take nothing from the others. When a try is due, the best one of them
-// is claimed as usual, and the rest stay out.
+// so they take nothing from the others. When a try is due, one of them
+// (TryCandidate) joins the candidates at its priority, and the rest stay out.
 //
 // It also returns the keys with a slot kept, and puts those within the half
 // into half. On an error it still returns both, to let go of them.
@@ -635,7 +635,21 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			fullKeys[name] = true
 		}
 	}
-	rests, trying := q.restView(), map[restKey]bool{}
+	rests := q.restView()
+	var tries []db.Task
+	for work, asked := range rests.due {
+		if !slices.Contains(kinds, work.kind) || fullKeys[work.key] || !fits(work.kind) {
+			continue
+		}
+		t, err := dbq.TryCandidate(ctx, db.TryCandidateParams{Kind: work.kind, LimitKey: work.key, Asked: asked})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // none waits
+		}
+		if err != nil {
+			return started, kept, err
+		}
+		tries = append(tries, t)
+	}
 	for more := true; more; {
 		for _, k := range q.limits.Full() {
 			fullKeys[k] = true
@@ -651,6 +665,17 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 		if err != nil {
 			return started, kept, err
 		}
+		more = len(cands) == claimBatch
+		// Behind what a person asked for, ahead of the other work of its
+		// priority.
+		for _, t := range tries {
+			i := slices.IndexFunc(cands, func(c db.Task) bool { return c.Priority <= t.Priority })
+			if i < 0 {
+				i = len(cands)
+			}
+			cands = slices.Insert(cands, i, t)
+		}
+		tries = nil
 		for _, c := range cands {
 			if len(started)+len(kept) >= free {
 				return started, kept, nil
@@ -662,12 +687,8 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 				fullKinds[c.Kind] = true
 				continue
 			}
-			work := restKey{c.Kind, c.LimitKey}
-			asked, due := rests.due[work]
+			asked, due := rests.due[restKey{c.Kind, c.LimitKey}]
 			try := due && !askedSince(&c, asked)
-			if try && trying[work] {
-				continue
-			}
 			var key *limits.Key
 			if c.LimitKey != "" {
 				key = q.limits.For(c.LimitKey)
@@ -697,12 +718,7 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			perKind[c.Kind]++
 			startedAt[c.LimitKey]++
 			started = append(started, claimed{task: t, key: key, try: try})
-			if try {
-				trying[work] = true
-				rests.leaveOut(work, asked)
-			}
 		}
-		more = len(cands) == claimBatch
 	}
 	for _, w := range behind {
 		if len(started)+len(kept) < free && fits(w.kind) {

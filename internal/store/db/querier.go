@@ -309,8 +309,10 @@ type Querier interface {
 	History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error)
 	// Asking again for queued work brings it forward (e.g. a refresh while a
 	// retry waits out its back-off). Asking at the normal priority (0), as
-	// the schedule does, leaves a background task's negative priority. The
-	// payload is laid over the task's own ('{}' keeps it).
+	// the schedule does, leaves a background task's negative priority. Only a
+	// request above that counts as asking now (updated_at), which lets a task
+	// through at a source that rests. The payload is laid over the task's own
+	// ('{}' keeps it).
 	HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error)
 	// A person asked for this work: raises what still has to happen before it
 	// has chapters (matching it, and the first check of a series) to the
@@ -704,6 +706,12 @@ type Querier interface {
 	TouchSession(ctx context.Context, arg TouchSessionParams) error
 	TouchUserIdentity(ctx context.Context, arg TouchUserIdentityParams) error
 	TouchUserLogin(ctx context.Context, id uuid.UUID) error
+	// The task that tries whether a source at rest answers again: any waiting one
+	// that hasn't failed, or any of those that have when all did. Not the first
+	// in the queue: that may be one of a few that always fail at a source that is
+	// fine, and they would take every try. What a person asked for since the
+	// latest failure is ClaimCandidates' to take.
+	TryCandidate(ctx context.Context, arg TryCandidateParams) (Task, error)
 	// Back to the queue without counting the attempt (the server stopped).
 	UnclaimTask(ctx context.Context, id uuid.UUID) (Task, error)
 	// Works without an entry that somebody follows and that are due, least

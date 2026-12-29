@@ -169,7 +169,9 @@ func TestFailingSourceRests(t *testing.T) {
 			if name == "may pass" {
 				n = 100
 			}
-			f, s := newSite(t, queue.RestRule{After: 10, First: 100 * time.Millisecond, Longest: 400 * time.Millisecond})
+			// No try is due while the test runs, unless it asks for one, so
+			// the counts don't depend on how fast the machine is.
+			f, s := newSite(t, never)
 			s.answer(kindCheck, badSource, failure)
 			for i := range n {
 				f.add(t, kindCheck, badSource, i, 0)
@@ -184,16 +186,20 @@ func TestFailingSourceRests(t *testing.T) {
 			})
 			f.rests(t, kindCheck, badSource)
 			before := s.asked(kindCheck, badSource)
+			if before < 10 || before > 12 {
+				t.Errorf("asked %d times before the rest", before)
+			}
 			s.answer(kindCheck, badSource, failure) // counts calls at once anew
-			time.Sleep(2 * time.Second)
-			if more := s.asked(kindCheck, badSource) - before; more < 3 || more > 8 {
-				t.Errorf("%d tries in 2 s with a wait of 0.4 s", more)
+			for i := range 3 {
+				f.q.TryNow(kindCheck, badSource)
+				wait(t, "a try", func() bool { return s.asked(kindCheck, badSource) == before+1+i })
+				f.rests(t, kindCheck, badSource)
+			}
+			if got := s.asked(kindCheck, badSource) - before; got != 3 {
+				t.Errorf("%d calls for 3 tries", got)
 			}
 			if most := s.atOnce(kindCheck, badSource); most > 1 {
 				t.Errorf("%d tries at once", most)
-			}
-			if before > 60 {
-				t.Errorf("asked %d times before and while the others ran", before)
 			}
 			wait(t, "the tasks that failed to wait", func() bool { return f.states(t, kindCheck, badSource)["queued"] >= n-1 })
 			if got := f.states(t, kindCheck, badSource); got["failed"] != 0 {
@@ -205,6 +211,7 @@ func TestFailingSourceRests(t *testing.T) {
 			}
 
 			s.answer(kindCheck, badSource, nil)
+			f.q.TryNow(kindCheck, badSource)
 			wait(t, "everything to catch up", func() bool { return f.states(t, kindCheck, badSource)["succeeded"] == n })
 			if r := f.q.Rests(); len(r) != 0 {
 				t.Errorf("still rests: %+v", r)

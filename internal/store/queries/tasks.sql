@@ -30,6 +30,19 @@ ORDER BY priority DESC, run_after, created_at
 LIMIT @lim
 FOR UPDATE SKIP LOCKED;
 
+-- name: TryCandidate :one
+-- The task that tries whether a source at rest answers again: any waiting one
+-- that hasn't failed, or any of those that have when all did. Not the first
+-- in the queue: that may be one of a few that always fail at a source that is
+-- fine, and they would take every try. What a person asked for since the
+-- latest failure is ClaimCandidates' to take.
+SELECT * FROM tasks
+WHERE state = 'queued' AND run_after <= now() AND kind = @kind AND limit_key = @limit_key
+    AND (priority <= 0 OR updated_at <= @asked)
+ORDER BY last_error <> '', random()
+LIMIT 1
+FOR UPDATE SKIP LOCKED;
+
 -- name: StartTask :one
 -- Leases are written and compared by the database's clock, so that of the
 -- machine running the task doesn't matter.
@@ -139,11 +152,13 @@ RETURNING *;
 -- name: HurryTask :one
 -- Asking again for queued work brings it forward (e.g. a refresh while a
 -- retry waits out its back-off). Asking at the normal priority (0), as
--- the schedule does, leaves a background task's negative priority. The
--- payload is laid over the task's own ('{}' keeps it).
+-- the schedule does, leaves a background task's negative priority. Only a
+-- request above that counts as asking now (updated_at), which lets a task
+-- through at a source that rests. The payload is laid over the task's own
+-- ('{}' keeps it).
 UPDATE tasks SET payload = payload || @payload::jsonb, run_after = least(run_after, @run_after),
     priority = CASE WHEN @priority::integer = 0 THEN priority ELSE greatest(priority, @priority::integer) END,
-    updated_at = now()
+    updated_at = CASE WHEN @priority::integer > 0 THEN now() ELSE updated_at END
 WHERE dedupe_key = @dedupe_key AND state = 'queued'
 RETURNING *;
 

@@ -330,7 +330,7 @@ func (q *Queries) GetTask(ctx context.Context, id uuid.UUID) (Task, error) {
 const hurryTask = `-- name: HurryTask :one
 UPDATE tasks SET payload = payload || $1::jsonb, run_after = least(run_after, $2),
     priority = CASE WHEN $3::integer = 0 THEN priority ELSE greatest(priority, $3::integer) END,
-    updated_at = now()
+    updated_at = CASE WHEN $3::integer > 0 THEN now() ELSE updated_at END
 WHERE dedupe_key = $4 AND state = 'queued'
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
 `
@@ -344,8 +344,10 @@ type HurryTaskParams struct {
 
 // Asking again for queued work brings it forward (e.g. a refresh while a
 // retry waits out its back-off). Asking at the normal priority (0), as
-// the schedule does, leaves a background task's negative priority. The
-// payload is laid over the task's own ('{}' keeps it).
+// the schedule does, leaves a background task's negative priority. Only a
+// request above that counts as asking now (updated_at), which lets a task
+// through at a source that rests. The payload is laid over the task's own
+// ('{}' keeps it).
 func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, hurryTask,
 		arg.Payload,
@@ -818,6 +820,53 @@ func (q *Queries) TaskStats(ctx context.Context) ([]TaskStatsRow, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const tryCandidate = `-- name: TryCandidate :one
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
+WHERE state = 'queued' AND run_after <= now() AND kind = $1 AND limit_key = $2
+    AND (priority <= 0 OR updated_at <= $3)
+ORDER BY last_error <> '', random()
+LIMIT 1
+FOR UPDATE SKIP LOCKED
+`
+
+type TryCandidateParams struct {
+	Kind     string
+	LimitKey string
+	Asked    time.Time
+}
+
+// The task that tries whether a source at rest answers again: any waiting one
+// that hasn't failed, or any of those that have when all did. Not the first
+// in the queue: that may be one of a few that always fail at a source that is
+// fine, and they would take every try. What a person asked for since the
+// latest failure is ClaimCandidates' to take.
+func (q *Queries) TryCandidate(ctx context.Context, arg TryCandidateParams) (Task, error) {
+	row := q.db.QueryRow(ctx, tryCandidate, arg.Kind, arg.LimitKey, arg.Asked)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Payload,
+		&i.DedupeKey,
+		&i.LimitKey,
+		&i.Priority,
+		&i.State,
+		&i.Attempts,
+		&i.MaxAttempts,
+		&i.RunAfter,
+		&i.LeaseUntil,
+		&i.LastError,
+		&i.Progress,
+		&i.Result,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const unclaimTask = `-- name: UnclaimTask :one

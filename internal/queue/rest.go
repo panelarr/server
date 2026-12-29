@@ -164,12 +164,9 @@ type restView struct {
 	// The work whose waiting tasks are left out, in the form of the query.
 	kinds, keys []string
 	asked       []time.Time
-	// due is the work of which one waiting task may try, and since when.
+	// due is the work of which one waiting task may try (TryCandidate), and
+	// since when what was asked for doesn't count.
 	due map[restKey]time.Time
-}
-
-func (v *restView) leaveOut(k restKey, asked time.Time) {
-	v.kinds, v.keys, v.asked = append(v.kinds, k.kind), append(v.keys, k.key), append(v.asked, asked)
 }
 
 func (q *Queue) restView() *restView {
@@ -178,12 +175,12 @@ func (q *Queue) restView() *restView {
 	v := &restView{due: map[restKey]time.Time{}}
 	now := time.Now()
 	for k, r := range q.rests {
-		switch {
-		case !r.resting():
-		case r.trying == uuid.Nil && !r.next.After(now):
+		if !r.resting() {
+			continue
+		}
+		v.kinds, v.keys, v.asked = append(v.kinds, k.kind), append(v.keys, k.key), append(v.asked, r.asked)
+		if r.trying == uuid.Nil && !r.next.After(now) {
 			v.due[k] = r.asked
-		default:
-			v.leaveOut(k, r.asked)
 		}
 	}
 	return v
@@ -213,8 +210,10 @@ func (q *Queue) learn(t *db.Task, a Answer, err error) (rests bool, waitToo []uu
 		}
 		delete(q.rests, k)
 	case AboutOne:
+		// The source has answered, so a try needn't wait long for the next
+		// one. Not at once: they may all be like this.
 		if tried {
-			r.next, r.early = now.Add(r.wait), false
+			r.next, r.early = now.Add(q.Rest.First), false
 		}
 	case NoAnswer:
 		if err == nil {

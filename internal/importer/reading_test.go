@@ -982,7 +982,7 @@ func TestManyWaitingWorks(t *testing.T) {
 	// The time says little on a busy machine; what the database read says
 	// whether the check found its items by the index.
 	if err := f.st.InTx(ctx, func(q *db.Queries, tx pgx.Tx) error {
-		if _, err := q.PlaceableImportItems(ctx, ids[0]); err != nil {
+		if _, err := q.PlaceableImportItems(ctx, db.PlaceableImportItemsParams{WorkID: ids[0], RestedNote: whyRestedNote}); err != nil {
 			return err
 		}
 		var scans int

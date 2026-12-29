@@ -550,8 +550,11 @@ type Querier interface {
 	// up to read_through they haven't marked yet (or, applied before
 	// read_numbers existed, any).
 	// Given up at a source that rested (their deadline is kept, with nothing
-	// pending), and the work has one of those chapters after all.
-	PlaceableImportItems(ctx context.Context, workID uuid.UUID) ([]PlaceableImportItemsRow, error)
+	// pending), and the work has one of those chapters after all: by number, or
+	// by the key of the series' own source (as ChaptersBySourceKey). Or every
+	// attached series was listed without an error while the message still blames
+	// the source (rested_note): then they wait again, to be reported as usual.
+	PlaceableImportItems(ctx context.Context, arg PlaceableImportItemsParams) ([]PlaceableImportItemsRow, error)
 	// After a chapter's file was deleted: a file kept from a joined work (see
 	// docs/joining.md) takes over.
 	PromoteSpareFile(ctx context.Context, chapterID uuid.UUID) (int64, error)

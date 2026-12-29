@@ -81,6 +81,16 @@ func TestRepairedExtensionEndsRests(t *testing.T) {
 				t.Fatalf("scheduled %d: %v", n, err)
 			}
 			waitFor(t, "both to rest", func() bool { return len(resting(f.h)) == 2 })
+			// The other source is of another package.
+			since := func() (at time.Time) {
+				for _, r := range f.h.queue.Rests() {
+					if r.Key == "source:fake:2001" {
+						at = r.Since
+					}
+				}
+				return at
+			}
+			other := since()
 
 			src.first.Store(false)
 			repair(f.admin)
@@ -94,6 +104,9 @@ func TestRepairedExtensionEndsRests(t *testing.T) {
 			})
 			if got := resting(f.h); !slices.Equal(got, []string{"source:fake:2001"}) {
 				t.Errorf("resting %v", got)
+			}
+			if at := since(); !at.Equal(other) {
+				t.Errorf("another package's rest was ended: resting since %v, not %v", at, other)
 			}
 		})
 	}

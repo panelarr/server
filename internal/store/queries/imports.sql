@@ -268,12 +268,23 @@ WHERE i.work_id = @work_id::uuid AND i.list IS NOT NULL AND i.result IN ('applie
         EXCEPT SELECT unnest(i.read_numbers)))
 UNION ALL
 -- Given up at a source that rested (their deadline is kept, with nothing
--- pending), and the work has one of those chapters after all.
+-- pending), and the work has one of those chapters after all: by number, or
+-- by the key of the series' own source (as ChaptersBySourceKey). Or every
+-- attached series was listed without an error while the message still blames
+-- the source (rested_note): then they wait again, to be reported as usual.
 SELECT i.import_id, i.idx FROM import_items i
 WHERE i.work_id = @work_id::uuid AND i.pending = 0 AND i.pending_until IS NOT NULL AND i.list IS NULL
-    AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements(i.pending_chapters) p
-        JOIN chapters c ON c.work_id = i.work_id AND c.number = (p ->> 'number')::float8)
+    AND (EXISTS (
+            SELECT 1 FROM jsonb_array_elements(i.pending_chapters) p
+            WHERE (p ->> 'number')::float8 IN (
+                    SELECT c.number FROM chapters c WHERE c.work_id = @work_id::uuid AND c.number IS NOT NULL)
+                OR (i.source_id, i.series_key, p ->> 'key') IN (
+                    SELECT ss.source_id, ss.key, sc.key FROM source_series ss
+                    JOIN source_chapters sc ON sc.source_series_id = ss.id
+                    WHERE ss.work_id = @work_id::uuid AND ss.state = 'attached' AND sc.chapter_id IS NOT NULL))
+        OR (position(@rested_note::text IN i.message) > 0 AND NOT EXISTS (
+            SELECT 1 FROM source_series ss
+            WHERE ss.work_id = @work_id::uuid AND ss.state = 'attached' AND (ss.listed_at IS NULL OR ss.check_error <> ''))))
 ORDER BY import_id, idx;
 
 -- name: PendingImportItemsOfImport :many

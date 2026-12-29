@@ -330,7 +330,10 @@ func reviveChapters(set *db.SetImportItemAttachParams, cur db.ImportItem) error 
 	set.Message = dropNote(set.Message, whyResting)
 	set.Message = dropNote(set.Message, fmt.Sprintf(whyNotPlacedFmt, cur.Unplaced))
 	if cur.Pending == 0 && givenUp > 0 {
+		// Given up at a resting source, what was unplaced before is told
+		// apart.
 		set.Message = dropNote(set.Message, fmt.Sprintf(whyRestedFmt, givenUp))
+		set.Message = dropNote(set.Message, fmt.Sprintf(whyNotPlacedFmt, cur.Unplaced-int32(givenUp))) //nolint:gosec // a series' chapters
 	}
 	set.Unplaced = max(cur.Unplaced-int32(back), 0) //nolint:gosec // a series' chapters
 	if set.Unplaced > 0 {

@@ -22,6 +22,7 @@ func mayDownload(g users.Grants) bool { return g.MayDownload }
 // storageError maps storage errors; failures of the write/read probe are
 // 422 with the reason.
 func storageError(err error, probing bool) error {
+	var pending *downloads.MovePendingError
 	switch {
 	case err == nil:
 		return nil
@@ -41,6 +42,8 @@ func storageError(err error, probing bool) error {
 		return NewProblem(http.StatusBadRequest, CodeInvalidRequest, err.Error())
 	case errors.Is(err, downloads.ErrSameTarget):
 		return fieldProblem("to", err.Error())
+	case errors.As(err, &pending):
+		return NewProblem(http.StatusConflict, "move_pending", pending.Error())
 	case probing:
 		return NewProblem(http.StatusUnprocessableEntity, "storage_check_failed", err.Error())
 	}

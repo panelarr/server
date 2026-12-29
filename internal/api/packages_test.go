@@ -82,6 +82,11 @@ func TestPackagesAPI(t *testing.T) {
 	if again := call[apigen.TaskRef](admin, http.MethodPost, base+"/multi.comics/install", nil, 202); again.TaskId != ref.TaskId {
 		t.Fatal("the same install was queued twice")
 	}
+	if again := call[apigen.TaskRef](admin, http.MethodPost, base+"/multi.comics/install", map[string]string{"origin_id": "store-b"}, 202); again.TaskId != ref.TaskId {
+		t.Fatal("the same offer was queued twice")
+	}
+	// Another offer can't join that task, which installs store-b's.
+	admin.expectProblem(http.MethodPost, base+"/multi.comics/install", map[string]string{"origin_id": "store-a"}, 409, "install_pending")
 	pending := call[apigen.Package](admin, http.MethodGet, base+"/multi.comics", nil, 200)
 	if pending.TaskId == nil || *pending.TaskId != ref.TaskId {
 		t.Fatalf("pending %+v", pending)
@@ -146,6 +151,27 @@ func TestPackagesAPI(t *testing.T) {
 	call[apigen.Plugin](admin, http.MethodPatch, "/api/v1/plugins/fake", map[string]any{"enabled": false}, 200)
 	admin.expectProblem(http.MethodGet, base, nil, 409, "plugin_disabled")
 	admin.expectProblem(http.MethodPost, base+"/beispiel.comics/install", nil, 409, "plugin_disabled")
+}
+
+// An install that names no offer leaves the choice to the plugin, so an
+// install from a named offer can't join it: the plugin may pick another.
+func TestInstallFromAnOfferWhileOneNamingNoneIsQueued(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	admin, _ := h.setupAdmin()
+	u := pluginstest.Serve(t, plugintest.New(), pluginKey)
+	call[apigen.Plugin](admin, http.MethodPost, "/api/v1/plugins", map[string]string{"url": u, "api_key": pluginKey}, 201)
+	const base = "/api/v1/plugins/fake/packages"
+
+	pauseKind(admin, "plugin.package", true)
+	ref := call[apigen.TaskRef](admin, http.MethodPost, base+"/multi.comics/install", nil, 202)
+	p := admin.expectProblem(http.MethodPost, base+"/multi.comics/install", map[string]string{"origin_id": "store-a"}, 409, "install_pending")
+	if p.Detail == nil || !strings.Contains(*p.Detail, "the plugin picks") {
+		t.Fatalf("the reason doesn't say the queued install was left to the plugin: %+v", p)
+	}
+	if again := call[apigen.TaskRef](admin, http.MethodPost, base+"/multi.comics/install", nil, 202); again.TaskId != ref.TaskId {
+		t.Fatal("the same install was queued twice")
+	}
 }
 
 func TestSingleSitePluginHasNoPackages(t *testing.T) {

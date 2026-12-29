@@ -52,6 +52,18 @@ type PackagePayload struct {
 	OriginID  string `json:"origin_id,omitempty"`
 }
 
+// InstallPendingError refuses installing a package from one offer while its
+// install from another, or from one left to the plugin, is queued or running.
+type InstallPendingError struct{ LeftToPlugin bool }
+
+func (e *InstallPendingError) Error() string {
+	from := "from another offer"
+	if e.LeftToPlugin {
+		from = "from an offer the plugin picks"
+	}
+	return "an install of this package " + from + " is queued or running; wait for it to finish, or cancel its task, before installing from this one"
+}
+
 // PackageQuery narrows a plugin's package list.
 type PackageQuery struct {
 	Query, Lang, OriginID      string
@@ -148,7 +160,8 @@ func (h *Host) RegisterPackageTasks(q *queue.Queue) {
 }
 
 // QueuePackage queues installing, updating or uninstalling a package. The
-// same action on the same package is queued once; a plugin without the
+// same action on the same package is queued once, and an install that names
+// another offer than the queued one is refused (InstallPendingError). A plugin without the
 // capability or turned off, or a package it doesn't know, is refused up
 // front.
 func (h *Host) QueuePackage(ctx context.Context, by uuid.UUID, p PackagePayload) (db.Task, error) {
@@ -159,10 +172,18 @@ func (h *Host) QueuePackage(ctx context.Context, by uuid.UUID, p PackagePayload)
 	if _, err := h.Package(ctx, p.PluginID, p.PackageID); err != nil {
 		return db.Task{}, err
 	}
-	t, _, err := h.queue.Enqueue(ctx, queue.NewTask{
+	var live PackagePayload
+	t, err := h.queue.EnqueueSame(ctx, queue.NewTask{
 		Kind: KindPackage, Payload: p, CreatedBy: by, Priority: 10,
 		DedupeKey: "package:" + p.PluginID + ":" + p.PackageID + ":" + p.Action,
+	}, func(t *queue.Task) bool {
+		live = PackagePayload{}
+		// Naming no offer leaves the choice open, so any queued one will do.
+		return t.Decode(&live) == nil && (p.OriginID == "" || live.OriginID == p.OriginID)
 	})
+	if errors.Is(err, queue.ErrDiffers) {
+		return db.Task{}, &InstallPendingError{LeftToPlugin: live.OriginID == ""}
+	}
 	return t, err
 }
 

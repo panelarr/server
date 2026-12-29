@@ -491,7 +491,16 @@ type movePayload struct {
 	To   string `json:"to"`
 }
 
-// Move queues moving every file from one storage to another.
+// MovePendingError refuses a move while a storage's files are on their way,
+// or queued to go, somewhere else.
+type MovePendingError struct{ To string } // the other target's name
+
+func (e *MovePendingError) Error() string {
+	return fmt.Sprintf("a move of these files to %q is queued or running; wait for it to finish, or cancel its task, before moving them elsewhere", e.To)
+}
+
+// Move queues moving every file from one storage to another. Asking again for
+// the same target returns the task there is.
 func (s *Service) Move(ctx context.Context, by uuid.UUID, from, to string) (db.Task, error) {
 	if from == to {
 		return db.Task{}, ErrSameTarget
@@ -501,10 +510,28 @@ func (s *Service) Move(ctx context.Context, by uuid.UUID, from, to string) (db.T
 			return db.Task{}, err
 		}
 	}
-	t, _, err := s.queue.Enqueue(ctx, queue.NewTask{
+	t, err := s.queue.EnqueueSame(ctx, queue.NewTask{
 		Kind: KindMove, Payload: movePayload{From: from, To: to}, DedupeKey: "move:" + from, CreatedBy: by,
+	}, func(live *queue.Task) bool {
+		var p movePayload
+		return live.Decode(&p) == nil && p.To == to
 	})
+	if errors.Is(err, queue.ErrDiffers) {
+		return db.Task{}, s.movePending(ctx, t)
+	}
 	return t, err
+}
+
+func (s *Service) movePending(ctx context.Context, live db.Task) error {
+	var p movePayload
+	if err := (&queue.Task{Task: live}).Decode(&p); err != nil {
+		return err
+	}
+	name := p.To
+	if row, err := s.storages.Get(ctx, p.To); err == nil {
+		name = row.Name
+	}
+	return &MovePendingError{To: name}
 }
 
 const moveBatch = 100

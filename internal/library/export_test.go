@@ -24,7 +24,7 @@ func SaveMatchesPaused(ctx context.Context, s *Service, workID uuid.UUID, source
 	if err != nil {
 		return err
 	}
-	_, _, err = s.saveMatchesPaused(ctx, w, sourceID, cands, nil, pause)
+	_, _, err = s.saveMatchesPaused(ctx, w, sourceID, cands, nil, false, nil, pause)
 	return err
 }
 
@@ -35,6 +35,6 @@ func SaveMatchesOf(ctx context.Context, s *Service, w db.Work, sourceID string, 
 	for _, se := range series {
 		cands = append(cands, &candidate{series: se, score: 0.5})
 	}
-	status, _, err := s.saveMatches(ctx, w, sourceID, cands, nil)
+	status, _, err := s.saveMatches(ctx, w, sourceID, cands, nil, false, nil)
 	return status, err
 }

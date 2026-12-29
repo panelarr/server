@@ -103,6 +103,9 @@ type matchWorkPayload struct {
 type matchSourcePayload struct {
 	WorkID   uuid.UUID `json:"work_id"`
 	SourceID string    `json:"source_id"`
+	// Retry names the run that asks again where matching failed (retry.go):
+	// the time it began.
+	Retry string `json:"retry,omitempty"`
 }
 
 // Rematch queues matching of a work against every usable source.
@@ -174,7 +177,7 @@ func (s *Service) handleMatchWork(ctx context.Context, t *queue.Task) (any, erro
 		}
 		if _, _, err := s.queue.Enqueue(ctx, queue.NewTask{
 			Kind: KindMatchSource, Payload: matchSourcePayload{WorkID: p.WorkID, SourceID: src.ID},
-			DedupeKey: "match:" + p.WorkID.String() + ":" + src.ID, LimitKey: "source:" + src.ID, CreatedBy: by, Priority: s.priorityNow(ctx, t),
+			DedupeKey: matchSourceKey(p.WorkID, src.ID), LimitKey: "source:" + src.ID, CreatedBy: by, Priority: s.priorityNow(ctx, t),
 		}); err != nil {
 			return nil, err
 		}
@@ -313,6 +316,9 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	}
 	src, err := s.host.Source(ctx, p.SourceID, adminViewer.plugins())
 	if errors.Is(err, plugins.ErrNotFound) {
+		if p.Retry != "" {
+			return map[string]any{"status": retrySkipped}, nil // turned off meanwhile
+		}
 		return nil, queue.Permanent(errors.New(queue.ReasonSourceGone))
 	}
 	if err != nil {
@@ -323,10 +329,22 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	}
 	w, err := s.st.GetWork(ctx, p.WorkID)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if p.Retry != "" {
+			return map[string]any{"status": retrySkipped}, nil // deleted meanwhile
+		}
 		return nil, queue.Permanent(ErrNotFound)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if p.Retry != "" {
+		outcome, err := s.retryOutcome(ctx, t, p)
+		if err != nil {
+			return nil, err
+		}
+		if outcome != "" {
+			return map[string]any{"status": outcome}, nil
+		}
 	}
 	names, err := s.namesOf(ctx, w, src.Lang, adminViewer)
 	if err != nil {
@@ -349,9 +367,17 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 				msg = string(pe.Reason) + ": " + pe.Message
 			}
 		}
-		if serr := s.st.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
-			WorkID: p.WorkID, SourceID: src.ID, Status: MatchFailed, Message: msg, Queries: nonNil(queries),
-		}); serr != nil {
+		var serr error
+		if p.Retry != "" {
+			serr = s.st.FailRetriedMatch(ctx, db.FailRetriedMatchParams{
+				WorkID: p.WorkID, SourceID: src.ID, Message: msg, Queries: nonNil(queries),
+			})
+		} else {
+			serr = s.st.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
+				WorkID: p.WorkID, SourceID: src.ID, Status: MatchFailed, Message: msg, Queries: nonNil(queries),
+			})
+		}
+		if serr != nil {
 			return nil, serr
 		}
 		s.notify(ctx, p.WorkID)
@@ -446,7 +472,21 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 			strong = append(strong, c)
 		}
 	}
-	status, attached, err := s.saveMatches(ctx, w, src.ID, cands, strong)
+	// How it stands on the source, written with the candidates.
+	record := func(q *db.Queries, status string, attached *db.SourceSeries) error {
+		msg := fmt.Sprintf("%d candidates", len(cands))
+		if len(cands) == 0 && status == MatchCandidates {
+			// The search found none; one chosen by hand stays.
+			msg = "nothing new found"
+		}
+		if attached != nil {
+			msg = "attached " + attached.Title
+		}
+		return q.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
+			WorkID: p.WorkID, SourceID: src.ID, Status: status, Message: msg, Queries: nonNil(queries),
+		})
+	}
+	status, attached, err := s.saveMatches(ctx, w, src.ID, cands, strong, p.Retry != "", record)
 	if errors.Is(err, errWorkMoved) {
 		// The work was matched to an entry, or that was taken back, while the
 		// source was asked with its old names.
@@ -459,38 +499,38 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 		}
 		return s.handleMatchSource(ctx, t)
 	}
+	if errors.Is(err, errMatchedMeanwhile) {
+		return map[string]any{"status": retrySkipped}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	msg := fmt.Sprintf("%d candidates", len(cands))
-	if len(cands) == 0 && status == MatchCandidates {
-		// The search found none; one chosen by hand stays.
-		msg = "nothing new found"
-	}
 	if attached != nil {
-		msg = "attached " + attached.Title
 		s.hooks.SeriesAttached(ctx, *attached, s.priorityNow(ctx, t) < 0)
-	}
-	if err := s.st.UpsertWorkSourceMatch(ctx, db.UpsertWorkSourceMatchParams{
-		WorkID: p.WorkID, SourceID: src.ID, Status: status, Message: msg, Queries: nonNil(queries),
-	}); err != nil {
-		return nil, err
 	}
 	s.notify(ctx, p.WorkID)
 	return map[string]any{"status": status, "candidates": len(cands)}, nil
 }
 
+// errMatchedMeanwhile: a task asking again found the work matched since.
+var errMatchedMeanwhile = errors.New("library: matched meanwhile")
+
 // saveMatches replaces a source's candidates for a work and attaches the
 // single strong one, unless a series is attached already or the strong
 // one was rejected before.
 // errWorkMoved when the work doesn't have the entry it was read with any more.
-func (s *Service) saveMatches(ctx context.Context, w db.Work, sourceID string, cands, strong []*candidate) (status string, attached *db.SourceSeries, err error) {
-	return s.saveMatchesPaused(ctx, w, sourceID, cands, strong, nil)
+// With retry, errMatchedMeanwhile and nothing changed when the work doesn't
+// need asking again any more. record, when set, stores the outcome in the
+// same transaction.
+func (s *Service) saveMatches(ctx context.Context, w db.Work, sourceID string, cands, strong []*candidate, retry bool, record recordMatch) (status string, attached *db.SourceSeries, err error) {
+	return s.saveMatchesPaused(ctx, w, sourceID, cands, strong, retry, record, nil)
 }
+
+type recordMatch func(q *db.Queries, status string, attached *db.SourceSeries) error
 
 // saveMatchesPaused is saveMatches; tests pass pause to run something
 // between dropping the old candidates and saving the new ones.
-func (s *Service) saveMatchesPaused(ctx context.Context, w db.Work, sourceID string, cands, strong []*candidate, pause func()) (status string, attached *db.SourceSeries, err error) {
+func (s *Service) saveMatchesPaused(ctx context.Context, w db.Work, sourceID string, cands, strong []*candidate, retry bool, record recordMatch, pause func()) (status string, attached *db.SourceSeries, err error) {
 	workID := w.ID
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		// The work's lock first, as every writer of its series takes it:
@@ -503,6 +543,15 @@ func (s *Service) saveMatchesPaused(ctx context.Context, w db.Work, sourceID str
 		}
 		if err != nil {
 			return err
+		}
+		if retry {
+			st, err := q.RetryState(ctx, db.RetryStateParams{WorkID: workID, SourceID: sourceID})
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && st.Status != MatchPending && (st.Status != MatchFailed || st.Attached) {
+				return errMatchedMeanwhile
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if err := q.DropCandidates(ctx, db.DropCandidatesParams{WorkID: workID, SourceID: sourceID}); err != nil {
 			return err
@@ -548,6 +597,9 @@ func (s *Service) saveMatchesPaused(ctx context.Context, w db.Work, sourceID str
 			if slices.ContainsFunc(all, func(se db.SourceSeries) bool { return se.SourceID == sourceID && se.State == StateCandidate }) {
 				status = MatchCandidates
 			}
+		}
+		if record != nil {
+			return record(q, status, attached)
 		}
 		return nil
 	})

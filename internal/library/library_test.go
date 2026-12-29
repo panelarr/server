@@ -13,6 +13,7 @@ import (
 
 	metav1 "github.com/panelarr/meta/gen/panelarr/meta/v1"
 	metadatav1 "github.com/panelarr/meta/gen/panelarr/metadata/v1"
+	"github.com/panelarr/source-api/sdk/plugin"
 	"github.com/panelarr/source-api/sdk/plugintest"
 
 	"github.com/panelarr/server/internal/events"
@@ -38,6 +39,11 @@ type fixture struct {
 	user library.Viewer
 	q    *queue.Queue
 	host *plugins.Host
+	lim  *limits.Registry
+	// metaSvc is the client of meta, the fake metadata service.
+	metaSvc *meta.Service
+	// stop stops the queue and waits for it.
+	stop func()
 }
 
 func entry(id, title string, rating metadatav1.ContentRating, author string, alts ...*metadatav1.Title) *metav1.Entry {
@@ -50,7 +56,8 @@ func entry(id, title string, rating metadatav1.ContentRating, author string, alt
 	}
 }
 
-func newFixture(t *testing.T) *fixture {
+// newFixture serves a fake plugin through wrap, when given.
+func newFixture(t *testing.T, wrap ...func(*plugintest.Fake) plugin.Plugin) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	st := storetest.New(t)
@@ -70,7 +77,11 @@ func newFixture(t *testing.T) *fixture {
 
 	fake := plugintest.New()
 	host := plugins.NewHost(st, box, plugins.RemoteDialer, nil)
-	if _, err := host.Register(ctx, plugins.NewPlugin{URL: pluginstest.Serve(t, fake, "k"), APIKey: "k"}); err != nil {
+	var served plugin.Plugin = fake
+	for _, w := range wrap {
+		served = w(fake)
+	}
+	if _, err := host.Register(ctx, plugins.NewPlugin{URL: pluginstest.Serve(t, served, "k"), APIKey: "k"}); err != nil {
 		t.Fatal(err)
 	}
 	lim := limits.NewRegistry()
@@ -80,14 +91,15 @@ func newFixture(t *testing.T) *fixture {
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = q.Run(runCtx) }()
-	t.Cleanup(func() { stop(); <-done })
+	halt := func() { stop(); <-done }
+	t.Cleanup(halt)
 
 	u, err := st.CreateUser(ctx, db.CreateUserParams{Username: "reader", PasswordHash: "x", Role: "user", MayAdd: true,
 		ContentRatingCeiling: "suggestive", AllSources: true, AllowedSources: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{st: st, lib: lib, fake: fake, meta: mf, q: q, host: host, user: library.Viewer{UserID: u.ID, Grants: users.GrantsOf(u)}}
+	return &fixture{st: st, lib: lib, fake: fake, meta: mf, q: q, host: host, stop: halt, lim: lim, metaSvc: m, user: library.Viewer{UserID: u.ID, Grants: users.GrantsOf(u)}}
 }
 
 // waitMatched waits until every source of a work has a final status.

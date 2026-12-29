@@ -28,6 +28,9 @@ type Querier interface {
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
 	AddWorkAlias(ctx context.Context, arg AddWorkAliasParams) error
 	AllowEntry(ctx context.Context, arg AllowEntryParams) (int64, error)
+	// TryCandidate for a source with no slot free: nothing can start, so the
+	// first one found stands in line for a slot and the rest aren't read.
+	AnyTryCandidate(ctx context.Context, arg AnyTryCandidateParams) (Task, error)
 	// Whether one of two works is kept apart from a third and the other isn't.
 	ApartFromThird(ctx context.Context, ids []uuid.UUID) (bool, error)
 	AskJoin(ctx context.Context, arg AskJoinParams) error
@@ -546,6 +549,8 @@ type Querier interface {
 	// only when there is a chapter to place something on: one they list, or one
 	// up to read_through they haven't marked yet (or, applied before
 	// read_numbers existed, any).
+	// Given up at a source that rested (their deadline is kept, with nothing
+	// pending), and the work has one of those chapters after all.
 	PlaceableImportItems(ctx context.Context, workID uuid.UUID) ([]PlaceableImportItemsRow, error)
 	// After a chapter's file was deleted: a file kept from a joined work (see
 	// docs/joining.md) takes over.
@@ -770,10 +775,10 @@ type Querier interface {
 	WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error)
 	WorkOfEntry(ctx context.Context, metaEntryID string) (Work, error)
 	WorkProgress(ctx context.Context, arg WorkProgressParams) ([]Progress, error)
-	// Whether a work's matching or a first check of it is queued or running
-	// (the same tasks as HurryWorkStart): until then it may have no chapters
-	// only because its turn hasn't come.
-	WorkStartLive(ctx context.Context, workID uuid.UUID) (bool, error)
+	// A work's matching and first checks that are queued or running (the same
+	// tasks as HurryWorkStart): until they end it may have no chapters only
+	// because its turn hasn't come.
+	WorkStartTasks(ctx context.Context, workID uuid.UUID) ([]Task, error)
 	// Present chapters of a work's attached series, with what decides the
 	// preferred variant.
 	WorkVariants(ctx context.Context, workID uuid.UUID) ([]WorkVariantsRow, error)

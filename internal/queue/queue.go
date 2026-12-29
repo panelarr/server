@@ -187,8 +187,9 @@ type Queue struct {
 	// they are never taken back, even with a lease that ran out.
 	held     map[uuid.UUID]bool
 	byKind   map[string]int
-	atKey    map[string]int // running tasks per limit key, also those that gave their slot back
-	kept     []*limits.Key  // with a slot kept for a task (see claimIn); only Run uses it
+	atKey    map[string]int       // running tasks per limit key, also those that gave their slot back
+	kept     []*limits.Key        // with a slot kept for a task (see claimIn); only Run uses it
+	half     map[string]halfPlace // of those, the ones within the half, by limit key; only Run uses it
 	wake     chan struct{}
 	wg       sync.WaitGroup
 	runCtx   context.Context //nolint:containedctx // the queue's lifetime
@@ -428,12 +429,32 @@ func (s *sweeper) run(ctx context.Context, now time.Time, ping, take func(contex
 // claimBatch is how many due tasks one query of a claim looks at.
 const claimBatch = 50
 
+// claimGrace is how long a claim that a shutdown meets may still take.
+const claimGrace = 10 * time.Second
+
 type claimed struct {
 	task db.Task
 	key  *limits.Key
 }
 
+// halfPlace is the place of a waiting task within the half of the workers and
+// places that waiting tasks may hold (see claimIn).
+type halfPlace struct {
+	kind     string
+	priority int32
+}
+
 func (q *Queue) claim(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	// A shutdown doesn't cut a claim off. One that loses the answer to its
+	// commit would leave tasks marked as running with nobody working on them,
+	// until their lease ends. Those claimed now start with a cancelled context
+	// and go back to the queue.
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(claimGrace, cancel) })()
 	q.mu.Lock()
 	free := q.Workers - len(q.running)
 	var kinds []string
@@ -450,10 +471,11 @@ func (q *Queue) claim(ctx context.Context) error {
 	var (
 		started []claimed
 		kept    []*limits.Key
+		half    = map[string]halfPlace{}
 	)
-	err := q.st.InTx(ctx, func(dbq *db.Queries, _ pgx.Tx) error {
+	err := q.st.InTx(cctx, func(dbq *db.Queries, _ pgx.Tx) error {
 		var err error
-		started, kept, err = q.claimIn(ctx, dbq, kinds, free)
+		started, kept, err = q.claimIn(cctx, dbq, kinds, free, half)
 		return err
 	})
 	if err != nil {
@@ -467,6 +489,7 @@ func (q *Queue) claim(ctx context.Context) error {
 		return err
 	}
 	q.keep(kept)
+	q.half = half
 	for _, c := range started {
 		q.start(c.task, c.key)
 	}
@@ -480,7 +503,7 @@ func (q *Queue) keep(keys []*limits.Key) {
 			k.Withdraw()
 		}
 	}
-	q.kept = keys
+	q.kept, q.half = keys, nil
 }
 
 // claimIn marks up to free due tasks of kinds as running, best first. A kind
@@ -504,13 +527,18 @@ func (q *Queue) keep(keys []*limits.Key) {
 // of a kind, does stay free for a task that waits, as otherwise any long task
 // could take it before each time.
 //
+// A key that has a place in the half keeps it until its slot comes: a task of
+// another key counts it as taken, also when it is due before, unless its
+// priority is higher. Else a task could lose its place in the key's line to an
+// older one again and again, and wait for the whole backlog of other keys.
+//
 // A key with as many running tasks as slots is full, also when some of them
 // gave their slot back (Task.ReleaseSlot): its next task neither takes a slot
 // nor has one kept.
 //
-// It also returns the keys with a slot kept. On an error it still returns
-// both, to let go of them.
-func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int) (started []claimed, kept []*limits.Key, err error) {
+// It also returns the keys with a slot kept, and puts those within the half
+// into half. On an error it still returns both, to let go of them.
+func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int, half map[string]halfPlace) (started []claimed, kept []*limits.Key, err error) {
 	type waiting struct {
 		kind string
 		key  *limits.Key
@@ -520,6 +548,9 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 		startedAt       = map[string]int{}
 		behind          []waiting // those over the half
 	)
+	// The places in the half from the claim before, until this one comes to
+	// their key.
+	had := maps.Clone(q.half)
 	fitsAt := func(name string, key *limits.Key) bool {
 		q.mu.Lock()
 		defer q.mu.Unlock()
@@ -530,19 +561,45 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 		defer q.mu.Unlock()
 		return q.byKind[kind]+perKind[kind] < q.kinds[kind].Concurrency
 	}
-	overHalf := func(kind string) bool {
+	// overHalf tells whether a task would be one too many. To a newcomer the
+	// places of others are taken, unless its priority is higher.
+	overHalf := func(kind string, priority int32, newcomer bool) bool {
+		n, ofKind := len(kept), keptOf[kind]
+		if newcomer {
+			for _, p := range had {
+				if p.priority >= priority {
+					n++
+					if p.kind == kind {
+						ofKind++
+					}
+				}
+			}
+		}
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		return len(kept) >= max(1, q.Workers/2) || keptOf[kind] >= max(1, q.kinds[kind].Concurrency/2)
+		return n >= max(1, q.Workers/2) || ofKind >= max(1, q.kinds[kind].Concurrency/2)
 	}
-	keep := func(w waiting) {
-		if w.key.Keep() {
+	keep := func(w waiting) bool {
+		ok := w.key.Keep()
+		if ok {
 			kept = append(kept, w.key)
 			perKind[w.kind]++
 			keptOf[w.kind]++
 		}
+		return ok
 	}
 	fullKinds, fullKeys := map[string]bool{}, map[string]bool{}
+	// A key with as many running tasks as slots is full from the start, also
+	// when limits.Full doesn't list it because some gave their slot back: else
+	// its waiting tasks would fill a batch before it is left out.
+	q.mu.Lock()
+	atKey := maps.Clone(q.atKey)
+	q.mu.Unlock()
+	for name, n := range atKey {
+		if n >= q.limits.For(name).Slots() {
+			fullKeys[name] = true
+		}
+	}
 	for more := true; more; {
 		for _, k := range q.limits.Full() {
 			fullKeys[k] = true
@@ -570,16 +627,18 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			var key *limits.Key
 			if c.LimitKey != "" {
 				key = q.limits.For(c.LimitKey)
+				_, held := had[c.LimitKey]
+				delete(had, c.LimitKey)
 				if !fitsAt(c.LimitKey, key) {
 					fullKeys[c.LimitKey] = true
 					continue
 				}
 				if !key.TryAcquire() {
 					fullKeys[c.LimitKey] = true
-					if w := (waiting{c.Kind, key}); overHalf(c.Kind) {
+					if w := (waiting{c.Kind, key}); overHalf(c.Kind, c.Priority, !held) {
 						behind = append(behind, w)
-					} else {
-						keep(w)
+					} else if keep(w) {
+						half[c.LimitKey] = halfPlace{c.Kind, c.Priority}
 					}
 					continue
 				}

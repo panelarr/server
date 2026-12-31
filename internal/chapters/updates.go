@@ -63,19 +63,3 @@ func (s *Service) ChecksOf(ctx context.Context, workIDs []uuid.UUID) (CheckState
 	}
 	return out, nil
 }
-
-// RefreshWorks queues chapter checks of every attached series of these
-// works, ahead of scheduled ones, and returns how many series it queued.
-func (s *Service) RefreshWorks(ctx context.Context, workIDs []uuid.UUID, by uuid.UUID) (int, error) {
-	n := 0
-	for _, id := range workIDs {
-		// Not Refresh: checking everything doesn't move waiting imports
-		// ahead of downloads.
-		queued, err := s.checkSeries(ctx, id, by)
-		if err != nil {
-			return n, err
-		}
-		n += queued
-	}
-	return n, nil
-}

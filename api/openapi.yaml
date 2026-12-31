@@ -3763,6 +3763,7 @@ paths:
         | `work.updated` | admins, the work's followers, and who changed its match to the catalogue | `WorkEvent` |
         | `chapters.new` | admins, the work's followers | `WorkEvent` (`new`) |
         | `chapter.downloaded` | admins, the work's followers | `WorkEvent` (`chapter_id`) |
+        | `updates.run` | the user whose library the run updates; admins, when it is for everyone | `UpdateRunEvent` (at most once a second for each run) |
         | `library.changed` | the user | `WorkEvent` |
         | `work.joined` | admins, the followers of either work, and who asked for it | `WorkJoinedEvent` (`work_id` is now `into`) |
         | `progress.synced` | the user (all devices) | `WorkEvent` (`chapter_id`, `page`, `completed` when one chapter changed) |
@@ -4681,9 +4682,11 @@ paths:
       tags: [library]
       summary: How the chapter checks of your library stand
       description: |
-        Poll it after `POST /me/updates/refresh`: `checking` drops to 0 once
-        every queued check has run, or waits for a source that keeps failing
-        (`waiting`).
+        `checking` drops to 0 once every check of your library's series that
+        is due has run, or waits for a source that keeps failing
+        (`waiting`), whoever asked for it. `active_run` is your own update
+        while one is going on, and `everyone_run` says that one for
+        everyone is.
       x-panelarr-access: user
       responses:
         "200":
@@ -4701,19 +4704,209 @@ paths:
       tags: [library]
       summary: Check your library for new chapters now
       description: |
-        Queues a chapter check of every attached series of the works in your
-        library you may see, ahead of scheduled ones. Checks already queued
-        are brought forward, not doubled. `queued` counts series. Follow it
-        with `GET /me/updates/status`. Admins check everyone's library by
-        running the `updates.check` job.
+        Starts an update run of the works in your library you may see:
+        a chapter check of every attached series (`full`, also without a
+        body), or of the works you are reading (`reading`: those the
+        conditions in `GET /me/updates/status` select, by your own reading
+        only). The checks go ahead of scheduled ones and of downloads, and
+        behind what is asked for one work. A series that is being checked or
+        queued already isn't checked twice. `queued` counts series, and
+        `run_id` is the run: see `GET /updates/runs/{run_id}`. One update of
+        your library runs at a time: another answers `409`, code
+        `already_running`, with `current_run_id`. Admins update everyone's
+        library with `POST /updates/runs`.
       x-panelarr-access: user
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRunStart"
       responses:
         "202":
-          description: Checks queued.
+          description: The run started.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/RefreshQueued"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /updates/runs:
+    get:
+      operationId: listUpdateRuns
+      tags: [library]
+      summary: Updates of your library, newest first
+      description: |
+        Your own runs and, for admins, those for everyone. Runs are kept for
+        30 days. A run with state `skipped` is a scheduled reading update
+        that was due while another one for everyone was going on. Admins
+        don't see other users' own runs: what those check tells what a
+        person reads.
+      x-panelarr-access: user
+      parameters:
+        - name: scope
+          in: query
+          description: Only your own runs, or only those for everyone (admins; others get `403`). Both without it.
+          schema:
+            type: string
+            enum: [mine, everyone]
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: A page of runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateRunList"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: startUpdateRun
+      tags: [library]
+      summary: Update everyone's library now
+      description: |
+        Starts a run for everyone. `reading` checks the works the
+        conditions in the settings select for at least one person who has
+        the work; `full` every followed work. The checks are ordinary
+        background work, spread over a second each and half an hour at most.
+        One run for everyone runs at a time: another answers `409`, code
+        `already_running`, with `current_run_id`. The scheduled updates count
+        from it. The `updates.check` job starts a full one.
+      x-panelarr-access: admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRunStart"
+      responses:
+        "202":
+          description: The run started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateRun"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /updates/runs/{run_id}:
+    parameters:
+      - $ref: "#/components/parameters/UpdateRunID"
+    get:
+      operationId: getUpdateRun
+      tags: [library]
+      summary: One update of your library
+      description: |
+        Your own run or, for admins, one for everyone; any other is `404`.
+        `updates.run` events say when it changes, at most once a second.
+      x-panelarr-access: user
+      responses:
+        "200":
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateRun"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /updates/runs/{run_id}/items:
+    parameters:
+      - $ref: "#/components/parameters/UpdateRunID"
+    get:
+      operationId: listUpdateRunItems
+      tags: [library]
+      summary: The series of an update, by title
+      description: |
+        One line per series, for whoever may see the run (else `404`). They
+        are kept for 7 days after the run ended; its counts stay. The list
+        never says whose reading put a work there. Works you may no longer
+        see, or no longer have, are left out of your own run's list, but not
+        of its counts.
+      x-panelarr-access: user
+      parameters:
+        - name: state
+          in: query
+          description: Only series in this state.
+          schema:
+            $ref: "#/components/schemas/UpdateRunItemState"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: A page of series.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateRunItemList"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /updates/runs/{run_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/UpdateRunID"
+    post:
+      operationId: cancelUpdateRun
+      tags: [library]
+      summary: Cancel an update
+      description: |
+        Ends your own run or, for admins, one for everyone (any other is
+        `404`). Queued checks are dropped. Those running now finish and keep
+        their result, but aren't tried again when they fail; `checking`
+        counts them until then. A check that a person asked for, the first
+        check of a series and a check another run counts on go on without
+        this run. A run that has ended answers `409`, code `not_running`. The
+        schedule goes on at its normal time.
+      x-panelarr-access: user
+      responses:
+        "200":
+          description: Cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateRun"
+        default:
+          $ref: "#/components/responses/Problem"
+
+  /system/updates/settings:
+    get:
+      operationId: getUpdateSettings
+      tags: [library]
+      summary: The scheduled updates, and what a reading update checks
+      x-panelarr-access: admin
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateSettings"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: setUpdateSettings
+      tags: [library]
+      summary: Change the scheduled updates
+      description: |
+        Applies at once, without a restart. The next time of each update is
+        its last run's start plus the interval, so a shorter interval can
+        make it due now. Runs going on keep the conditions they started
+        with. Turning everything in `conditions` off is refused: no work
+        would ever be checked.
+      x-panelarr-access: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSettings"
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateSettings"
         default:
           $ref: "#/components/responses/Problem"
 
@@ -5751,6 +5944,13 @@ components:
       description: A personal API key as a bearer token.
 
   parameters:
+    UpdateRunID:
+      name: run_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     ProfileId:
       name: profile_id
       in: path
@@ -6378,7 +6578,225 @@ components:
         next_check_at:
           type: string
           format: date-time
-          description: When the scheduled check of everyone's library runs next; absent when it isn't scheduled.
+          description: When the next scheduled update of everyone's library is due, of either kind; absent when both are turned off.
+        next_reading_at:
+          type: string
+          format: date-time
+          description: When the scheduled update of what people are reading is due next; absent when it is turned off.
+        next_full_at:
+          type: string
+          format: date-time
+          description: When the scheduled update of everything is due next; absent when it is turned off.
+        conditions:
+          $ref: "#/components/schemas/UpdateConditions"
+        paused:
+          type: boolean
+          description: An admin paused chapter checks, so updates stand still.
+        active_run:
+          $ref: "#/components/schemas/UpdateRun"
+        everyone_run:
+          $ref: "#/components/schemas/EveryoneUpdate"
+    EveryoneUpdate:
+      type: object
+      description: An update for everyone that is going on. What it checks is for admins; `checking` counts the checks of your own series.
+      required: [kind, started_at]
+      properties:
+        kind:
+          $ref: "#/components/schemas/UpdateKind"
+        started_at:
+          type: string
+          format: date-time
+    UpdateKind:
+      type: string
+      enum: [reading, full]
+      description: "`reading` checks the works the conditions select, `full` every work."
+    UpdateRunStart:
+      type: object
+      properties:
+        kind:
+          description: "`full` without it."
+          allOf:
+            - $ref: "#/components/schemas/UpdateKind"
+    UpdateRunCounts:
+      type: object
+      description: Series by state (see UpdateRunItemState); `total` is all of them.
+      required: [total, queued, checking, waiting, done, failed, skipped, cancelled, new_chapters]
+      properties:
+        total:
+          type: integer
+        queued:
+          type: integer
+        checking:
+          type: integer
+        waiting:
+          type: integer
+        done:
+          type: integer
+        failed:
+          type: integer
+        skipped:
+          type: integer
+        cancelled:
+          type: integer
+        new_chapters:
+          type: integer
+          description: Chapters the run's checks found.
+    UpdateRun:
+      type: object
+      description: One update of a library.
+      required: [id, kind, everyone, trigger, state, started_at, counts]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/UpdateKind"
+        everyone:
+          type: boolean
+          description: For everyone's library; else your own.
+        trigger:
+          type: string
+          enum: [schedule, manual]
+        started_by:
+          type: string
+          description: Who started a run for everyone by hand, when that is known.
+        conditions:
+          $ref: "#/components/schemas/UpdateConditions"
+        state:
+          type: string
+          enum: [running, finished, cancelled, skipped]
+          description: >-
+            `finished` when nothing is queued or being checked; what waits for
+            a source that keeps failing may still be checked later, which
+            changes the counts. `skipped` runs checked nothing.
+        paused:
+          type: boolean
+          description: Chapter checks are paused, so this running update stands still.
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        counts:
+          $ref: "#/components/schemas/UpdateRunCounts"
+    UpdateRunList:
+      type: object
+      required: [runs, next_page_token]
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: "#/components/schemas/UpdateRun"
+        next_page_token:
+          type: string
+    UpdateRunItemState:
+      type: string
+      enum: [queued, checking, waiting, done, failed, skipped, cancelled]
+      description: >-
+        `queued` (also between two tries, then with the last try's `error`),
+        `checking`, `waiting` (the source keeps failing; it is checked once
+        the source answers again), `done`, `failed`, `skipped` (there was
+        nothing to ask, such as a source that is turned off) or `cancelled`.
+    UpdateRunItem:
+      type: object
+      required: [series_id, work_id, work_title, state, new_chapters]
+      properties:
+        series_id:
+          type: string
+          format: uuid
+        work_id:
+          type: string
+          format: uuid
+        work_title:
+          type: string
+        work_cover_url:
+          type: string
+        source_id:
+          type: string
+          description: Absent when the source isn't one you may use.
+        source_name:
+          type: string
+        state:
+          $ref: "#/components/schemas/UpdateRunItemState"
+        new_chapters:
+          type: integer
+        error:
+          type: string
+          description: Why the check failed or was skipped, or how its last try failed.
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    UpdateRunItemList:
+      type: object
+      required: [items, next_page_token]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/UpdateRunItem"
+        next_page_token:
+          type: string
+    UpdateRunEvent:
+      type: object
+      description: The data of `updates.run` events.
+      required: [run_id, kind, everyone, state, counts]
+      properties:
+        run_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/UpdateKind"
+        everyone:
+          type: boolean
+        state:
+          type: string
+          enum: [running, finished, cancelled, skipped]
+        counts:
+          $ref: "#/components/schemas/UpdateRunCounts"
+    UpdateSchedule:
+      type: object
+      required: [enabled, interval_hours]
+      properties:
+        enabled:
+          type: boolean
+        interval_hours:
+          type: integer
+          minimum: 1
+          maximum: 168
+    UpdateConditions:
+      type: object
+      description: >-
+        Which works a reading update checks. For a run for everyone they are
+        looked at for each person who has the work, and one is enough.
+      required: [match, started, not_completed, auto_download]
+      properties:
+        match:
+          type: string
+          enum: [all, any]
+          description: Whether `started` and `not_completed` must both hold, or one of them, when both are on.
+        started:
+          type: boolean
+          description: The person opened a chapter or marked one read.
+        not_completed:
+          type: boolean
+          description: The publication isn't completed or cancelled. An unknown status counts as not completed.
+        auto_download:
+          type: boolean
+          description: Also the works whose new chapters are downloaded automatically, whatever the other two say.
+    UpdateSettings:
+      type: object
+      required: [reading, full, conditions]
+      properties:
+        reading:
+          $ref: "#/components/schemas/UpdateSchedule"
+        full:
+          $ref: "#/components/schemas/UpdateSchedule"
+        conditions:
+          $ref: "#/components/schemas/UpdateConditions"
     ReaderSettings:
       type: object
       required: [effective]
@@ -6556,8 +6974,13 @@ components:
         queued:
           type: integer
           description: >-
-            Chapter checks queued, one per attached series. A series being
-            checked at that moment is checked once more afterwards.
+            Chapter checks queued, one per attached series. Asked for one
+            work, a series being checked at that moment is checked once more
+            afterwards; an update of your library counts that check.
+        run_id:
+          type: string
+          format: uuid
+          description: Only for an update of your library, the run it started.
         matching:
           type: boolean
           description: >-

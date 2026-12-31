@@ -307,6 +307,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 		Storages:       storages,
 		Network:        netSvc,
 		Joins:          jn,
+		Updates:        up,
 		Importer:       imp,
 		SSO:            ssoProvider,
 		MCP:            cfg.MCPEnabled,

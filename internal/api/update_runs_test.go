@@ -195,8 +195,12 @@ func TestUpdateRunsForEveryone(t *testing.T) {
 	user.expectProblem(http.MethodPost, path+"/cancel", nil, 404, "not_found")
 	user.expectProblem(http.MethodGet, "/api/v1/updates/runs?scope=everyone", nil, 403, "forbidden")
 	st := call[apigen.UpdatesStatus](user, http.MethodGet, "/api/v1/me/updates/status", nil, 200)
-	if st.EveryoneRun == nil || st.EveryoneRun.Kind != apigen.UpdateKindReading || st.ActiveRun != nil {
+	if st.EveryoneRun == nil || st.EveryoneRun.Kind != apigen.UpdateKindReading || st.EveryoneRun.Id != nil || st.ActiveRun != nil {
 		t.Errorf("a reader's status %+v", st)
+	}
+	st = call[apigen.UpdatesStatus](admin, http.MethodGet, "/api/v1/me/updates/status", nil, 200)
+	if st.EveryoneRun == nil || st.EveryoneRun.Id == nil || *st.EveryoneRun.Id != run.Id {
+		t.Errorf("an admin's status %+v", st.EveryoneRun)
 	}
 	p := admin.expectProblem(http.MethodPost, "/api/v1/updates/runs", nil, 409, "already_running")
 	if p.CurrentRunId == nil || *p.CurrentRunId != run.Id {

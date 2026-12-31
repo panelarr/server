@@ -132,6 +132,9 @@ func (s *Server) GetMyUpdatesStatus(ctx context.Context, _ apigen.GetMyUpdatesSt
 	}
 	if all != nil {
 		out.EveryoneRun = &apigen.EveryoneUpdate{Kind: apigen.UpdateKind(all.Kind), StartedAt: all.StartedAt}
+		if updateViewer(ctx).Admin {
+			out.EveryoneRun.Id = &all.ID
+		}
 	}
 	return out, nil
 }

@@ -6602,6 +6602,10 @@ components:
       description: An update for everyone that is going on. What it checks is for admins; `checking` counts the checks of your own series.
       required: [kind, started_at]
       properties:
+        id:
+          type: string
+          format: uuid
+          description: The run, for admins only, who can follow and cancel it.
         kind:
           $ref: "#/components/schemas/UpdateKind"
         started_at:
@@ -6696,8 +6700,8 @@ components:
       enum: [queued, checking, waiting, done, failed, skipped, cancelled]
       description: >-
         `queued` (also between two tries, then with the last try's `error`),
-        `checking`, `waiting` (the source keeps failing; it is checked once
-        the source answers again), `done`, `failed`, `skipped` (there was
+        `checking`, `waiting` (the source keeps failing, or the run ended
+        before the check could run; it is checked later), `done`, `failed`, `skipped` (there was
         nothing to ask, such as a source that is turned off) or `cancelled`.
     UpdateRunItem:
       type: object

@@ -123,6 +123,10 @@ func TestUpdateRunsOfAReader(t *testing.T) {
 		}
 	}
 
+	if st := call[apigen.UpdatesStatus](admin, http.MethodGet, "/api/v1/me/updates/status", nil, 200); st.ActiveRun != nil || st.EveryoneRun != nil {
+		t.Errorf("an admin's status shows a person's run %+v", st)
+	}
+
 	c := call[apigen.UpdateRun](user, http.MethodPost, path+"/cancel", nil, 200)
 	if c.State != apigen.UpdateRunStateCancelled || c.Counts.Cancelled != 3 || c.Paused != nil {
 		t.Errorf("cancelled %+v", c)

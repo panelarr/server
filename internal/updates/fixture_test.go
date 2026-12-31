@@ -58,7 +58,7 @@ func (f *fixture) newServer() {
 	}
 	f.q = queue.New(f.st, f.hub, lim, nil, nil)
 	f.q.Poll, f.q.Backoff = 10*time.Millisecond, func(int32) time.Duration { return 0 }
-	f.q.Register(chapters.KindUpdateSeries, queue.Kind{Concurrency: 8, MaxAttempts: chapters.UpdateAttempts, Handler: f.handle})
+	f.q.Register(chapters.KindUpdateSeries, queue.Kind{Concurrency: 6, MaxAttempts: chapters.UpdateAttempts, Handler: f.handle})
 	f.q.Register("other", queue.Kind{Handler: func(context.Context, *queue.Task) (any, error) { return nil, nil }})
 	f.s = NewService(f.st, f.q, f.hub, nil)
 	f.s.Every, f.s.Idle, f.s.Delay = 10*time.Millisecond, 50*time.Millisecond, -1

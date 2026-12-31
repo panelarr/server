@@ -24,7 +24,7 @@ Admins turn each on or off, and choose whether the first two must **both** hold 
 - **For everyone** (scheduled, or started by an admin): the conditions are looked at for each person who has the work in their library. One of them is enough, and the series is checked once.
 - **Your own** (`POST /api/v1/me/updates/refresh`): only the works in your library you may see, and only your own reading.
 
-What people read stays private. The list of a run for everyone is for admins and never says whose reading put a work there; everyone else only learns that such a run is going on. A person's own run is theirs alone, also towards admins, because its list would say what they read. For the same reason the checks it queues don't name the person in the task list.
+What people read stays private. The list of a run for everyone is for admins and never says whose reading put a work there; everyone else only learns that such a run is going on. A person's own run is theirs alone, also towards admins, because its list would say what they read. Admins get `404` for it, no `updates.run` event, and nothing in their own status; and when a run for everyone counts on the same check, its lines and counts don't show that. The admins' task list does show which series are being checked, without saying for whom.
 
 ## What a run shows
 

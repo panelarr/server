@@ -9,10 +9,13 @@ SELECT pg_advisory_xact_lock(hashtextextended('panelarr.update_runs', 0));
 -- (as in ClaimCandidates). An item of a cancelled run is over once its check
 -- isn't running, whoever else still waits for that check; only one that was
 -- cut off while it ran ('no_retry') goes on. A failed item is looked at too:
--- its task may be queued again. Items that a check is writing to at this
+-- its task may be queued again. A run for everyone doesn't show that a person
+-- counts on the same check: a line that waits stays so when they ask for it,
+-- and none started before the run. Items that a check is writing to at this
 -- moment are left for the next time.
 WITH now AS (
-    SELECT i.run_id, i.series_id, i.state AS was, t.started_at, t.finished_at,
+    SELECT i.run_id, i.series_id, i.state AS was, t.finished_at,
+        CASE WHEN t.started_at IS NOT NULL THEN greatest(t.started_at, r.started_at) END AS started_at,
         CASE WHEN i.checked THEN 'done'
              WHEN t.id IS NULL THEN CASE WHEN i.state = 'failed' THEN 'failed' ELSE 'skipped' END
              WHEN t.state = 'running' THEN 'checking'
@@ -22,7 +25,7 @@ WITH now AS (
              WHEN r.state = 'cancelled' THEN CASE WHEN i.state IN ('checking', 'failed') THEN 'failed' ELSE 'cancelled' END
              WHEN EXISTS (
                 SELECT 1 FROM (SELECT unnest(@rest_keys::text[]) AS limit_key, unnest(@rest_asked::timestamptz[]) AS asked) AS rests
-                WHERE rests.limit_key = t.limit_key AND (t.priority <= 0 OR t.updated_at <= rests.asked)) THEN 'waiting'
+                WHERE rests.limit_key = t.limit_key AND (r.user_id IS NULL OR t.priority <= 0 OR t.updated_at <= rests.asked)) THEN 'waiting'
              ELSE 'queued' END AS state,
         CASE WHEN i.checked THEN i.new_chapters
              WHEN t.state = 'succeeded' THEN coalesce((t.result ->> 'new_chapters')::integer, 0) ELSE 0 END AS new_chapters,

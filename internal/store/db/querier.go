@@ -724,7 +724,9 @@ type Querier interface {
 	// (as in ClaimCandidates). An item of a cancelled run is over once its check
 	// isn't running, whoever else still waits for that check; only one that was
 	// cut off while it ran ('no_retry') goes on. A failed item is looked at too:
-	// its task may be queued again. Items that a check is writing to at this
+	// its task may be queued again. A run for everyone doesn't show that a person
+	// counts on the same check: a line that waits stays so when they ask for it,
+	// and none started before the run. Items that a check is writing to at this
 	// moment are left for the next time.
 	SettleUpdateItems(ctx context.Context, arg SettleUpdateItemsParams) ([]uuid.UUID, error)
 	// Keeps a work and its list of chapters as they are until the transaction

@@ -210,6 +210,64 @@ func TestRestingSourceDoesNotHoldARunOpen(t *testing.T) {
 	}
 }
 
+// TestSharedChecksDontShow: a run for everyone looks the same when a person's
+// own run counts on its checks, in its lines and its events.
+func TestSharedChecksDontShow(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.q.Rest = queue.RestRule{After: 1, First: time.Hour, Longest: time.Hour}
+	_, runs := f.work("Runs", "releasing", f.alice, f.bob)
+	w, _ := f.work("Rests", "releasing", f.alice, f.bob)
+	rests := f.series(w, "p:2")
+	f.exec(`DELETE FROM source_series WHERE work_id = $1 AND source_id = 'p:1'`, w)
+	in, out := make(chan struct{}, 9), make(chan struct{})
+	f.check = func(_ context.Context, t *queue.Task, series uuid.UUID) (int, error) {
+		if series == rests {
+			t.Answer(queue.NoAnswer)
+			return 0, errBroken
+		}
+		in <- struct{}{}
+		<-out
+		return 1, nil
+	}
+	admins := f.hub.Subscribe(events.Viewer{UserID: f.bob, Admin: true})
+	f.own(f.alice, KindFull)
+	stop := f.start()
+	<-in // alice's check runs before the run for everyone begins
+	f.eventually("the rest", func() bool { return len(f.q.Rests()) == 1 })
+	all := f.everyone(KindFull)
+	f.settle()
+	if got := f.item(all.ID, rests); got[:7] != "waiting" {
+		t.Errorf("the line that waits: %q", got)
+	}
+	// Alice asks again for what waits: a new run, over the same checks. None of
+	// them begins before the look.
+	if err := f.q.SetPaused(chapters.KindUpdateSeries, true); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE update_runs SET state = 'finished', finished_at = now() WHERE user_id = $1`, f.alice)
+	before := CountsOf(f.run(all.ID))
+	f.own(f.alice, KindFull)
+	f.settle()
+	if got := CountsOf(f.run(all.ID)); got != before {
+		t.Errorf("counts %+v, were %+v", got, before)
+	}
+	if err := f.q.SetPaused(chapters.KindUpdateSeries, false); err != nil {
+		t.Fatal(err)
+	}
+	close(out)
+	f.eventually("the end", func() bool { return f.run(all.ID).State == StateFinished })
+	if early := one[bool](f, `SELECT i.started_at < r.started_at FROM update_run_items i JOIN update_runs r ON r.id = i.run_id WHERE r.id = $1 AND i.series_id = $2`, all.ID, runs); early {
+		t.Error("a line started before its run")
+	}
+	stop()
+	for len(admins.C) > 0 {
+		if e, ok := (<-admins.C).Data.(Event); ok && (e.RunID != all.ID || !e.Everyone || e.Counts.Total != 2) {
+			t.Errorf("admins got %+v", e)
+		}
+	}
+}
+
 // TestPausedChecks: the run stays open and says so.
 func TestPausedChecks(t *testing.T) {
 	t.Parallel()

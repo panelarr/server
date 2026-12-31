@@ -15,6 +15,7 @@ import (
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/auth"
+	"github.com/panelarr/server/internal/expression"
 	"github.com/panelarr/server/internal/imagecache"
 	"github.com/panelarr/server/internal/library"
 	"github.com/panelarr/server/internal/meta"
@@ -143,6 +144,31 @@ func (s *Server) ListLibrary(ctx context.Context, req apigen.ListLibraryRequestO
 		out.NextPageToken = encodePageToken(page.Next.SortTitle + "\x00" + page.Next.ID.String())
 	}
 	return out, nil
+}
+
+// MatchLibrary says which works of the caller's library an expression matches.
+func (s *Server) MatchLibrary(ctx context.Context, req apigen.MatchLibraryRequestObject) (apigen.MatchLibraryResponseObject, error) {
+	e, err := expression.Compile(req.Body.Expression)
+	if err != nil {
+		return nil, expressionError(err)
+	}
+	works, err := s.deps.Library.Matches(ctx, s.libraryViewer(ctx), e)
+	if err != nil {
+		return nil, expressionError(err)
+	}
+	out := apigen.MatchLibrary200JSONResponse{WorkIds: make([]uuid.UUID, len(works))}
+	for i, w := range works {
+		out.WorkIds[i] = w.ID
+	}
+	return out, nil
+}
+
+func expressionError(err error) error {
+	var bad *expression.Error
+	if errors.As(err, &bad) {
+		return placedProblem("expression", bad.Message, bad.Position)
+	}
+	return err
 }
 
 func seriesRef(r *apigen.SeriesRef) *library.SourceRef {

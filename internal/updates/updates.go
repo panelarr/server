@@ -72,6 +72,8 @@ type Service struct {
 	// plugins connect first. Negative: there is no schedule.
 	Delay time.Duration
 
+	matcher Matcher
+
 	wake chan struct{}
 	mu   sync.Mutex
 	// changed are the runs whose event is still to be sent.

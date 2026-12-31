@@ -257,3 +257,18 @@ func fieldProblem(field, message string) *Problem {
 	return &Problem{Status: http.StatusBadRequest, Code: CodeInvalidRequest, Detail: message,
 		Fields: []apigen.FieldError{{Field: field, Message: message}}}
 }
+
+// placedProblem is fieldProblem about one character of the field's text,
+// counted from 1; 0 when it isn't known.
+func placedProblem(field, message string, position int) *Problem {
+	p := fieldProblem(field, message)
+	p.Fields[0].Position = positionOf(position)
+	return p
+}
+
+func positionOf(n int) *int {
+	if n == 0 {
+		return nil
+	}
+	return &n
+}

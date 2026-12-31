@@ -170,6 +170,8 @@ type Service struct {
 	onMerged func(ctx context.Context, w db.Work, entry string) error
 	searches searches
 	joiner   Joiner
+	// counting holds a place for each library that is counted (inSnapshot).
+	counting chan struct{}
 }
 
 // ChapterHooks lets the chapters service follow a work's series.
@@ -199,7 +201,7 @@ func NewService(st *store.Store, m *meta.Service, host *plugins.Host, q *queue.Q
 	if lim == nil {
 		lim = limits.NewRegistry()
 	}
-	s := &Service{st: st, meta: m, host: host, queue: q, limits: lim, hub: hub, log: log, now: time.Now, hooks: noHooks{}}
+	s := &Service{st: st, meta: m, host: host, queue: q, limits: lim, hub: hub, log: log, now: time.Now, hooks: noHooks{}, counting: make(chan struct{}, maxCounting)}
 	q.Register(KindMatchWork, queue.Kind{Handler: s.handleMatchWork, Concurrency: 2, MaxAttempts: 3})
 	q.Register(KindMatchSource, queue.Kind{Handler: s.handleMatchSource, Concurrency: 8, MaxAttempts: 4})
 	return s

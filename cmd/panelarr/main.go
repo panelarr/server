@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/panelarr/server/internal/api"
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/buildinfo"
@@ -25,6 +27,7 @@ import (
 	"github.com/panelarr/server/internal/config"
 	"github.com/panelarr/server/internal/downloads"
 	"github.com/panelarr/server/internal/events"
+	"github.com/panelarr/server/internal/expression"
 	"github.com/panelarr/server/internal/imagecache"
 	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/jobs"
@@ -230,6 +233,9 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	}
 	jm := jobs.NewManager(st, hub, m, logging.Component(log, "jobs"))
 	up := updates.NewService(st, q, hub, logging.Component(log, "updates"))
+	up.SetMatcher(func(ctx context.Context, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
+		return lib.MatchesOf(ctx, user, metaSvc.HideUnknown(ctx), e)
+	})
 	registerJobs(jm, st, authSvc, host, lib, chs, netSvc, metaSvc, jn, up)
 	if err := jm.Start(ctx); err != nil {
 		return err

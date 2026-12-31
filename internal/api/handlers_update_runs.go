@@ -15,20 +15,30 @@ import (
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/auth"
+	"github.com/panelarr/server/internal/expression"
 	"github.com/panelarr/server/internal/store/db"
 	"github.com/panelarr/server/internal/updates"
 )
 
 // Updates of the library: runs that check many series (docs/updates.md).
 
-func updatesError(err error) error {
+func updatesError(ctx context.Context, err error) error {
+	admin := isAdmin(ctx)
 	var active *updates.ActiveError
 	var bad *updates.SettingsError
+	var cond *updates.ConditionsError
 	switch {
 	case errors.As(err, &active):
 		return &Problem{Status: http.StatusConflict, Code: "already_running", Detail: "an update is running as " + active.Run.ID.String(), CurrentRunID: &active.Run.ID}
 	case errors.As(err, &bad):
-		return fieldProblem(bad.Field, bad.Reason)
+		return placedProblem(bad.Field, bad.Reason, bad.Position)
+	case errors.As(err, &cond):
+		// What the admins wrote is theirs to see.
+		p := NewProblem(http.StatusConflict, "conditions_invalid", "the conditions of this update can't be used; an admin has to correct them")
+		if admin {
+			p.Fields = placedProblem("conditions.expression", cond.Err.Message, cond.Err.Position).Fields
+		}
+		return p
 	case errors.Is(err, updates.ErrNotFound):
 		return NewProblem(http.StatusNotFound, CodeNotFound, "no such update")
 	case errors.Is(err, updates.ErrNotRunning):
@@ -49,11 +59,24 @@ func updateKind(body *apigen.UpdateRunStart) string {
 	return updates.KindFull
 }
 
-func toConditions(c updates.Conditions) apigen.UpdateConditions {
-	return apigen.UpdateConditions{Match: apigen.UpdateConditionsMatch(c.Match), Started: c.Started, NotCompleted: c.NotCompleted, AutoDownload: c.AutoDownload}
+// toConditions leaves the expression out for all but admins: it is their text,
+// and may name a work others don't get to see.
+func toConditions(ctx context.Context, c updates.Conditions) apigen.UpdateConditions {
+	out := apigen.UpdateConditions{Match: apigen.UpdateConditionsMatch(c.Match), Started: c.Started, NotCompleted: c.NotCompleted, AutoDownload: c.AutoDownload}
+	if isAdmin(ctx) {
+		out.Expression = nonEmpty(c.Expression)
+	}
+	return out
 }
 
-func (s *Server) toUpdateRun(r db.UpdateRun, startedBy string) apigen.UpdateRun {
+func toExpressionError(e *expression.Error) *apigen.ExpressionError {
+	if e == nil {
+		return nil
+	}
+	return &apigen.ExpressionError{Message: e.Message, Position: positionOf(e.Position)}
+}
+
+func (s *Server) toUpdateRun(ctx context.Context, r db.UpdateRun, startedBy string) apigen.UpdateRun {
 	c := updates.CountsOf(r)
 	out := apigen.UpdateRun{
 		Id: r.ID, Kind: apigen.UpdateKind(r.Kind), Everyone: !r.UserID.Valid, Trigger: apigen.UpdateRunTrigger(r.Trigger),
@@ -67,9 +90,12 @@ func (s *Server) toUpdateRun(r db.UpdateRun, startedBy string) apigen.UpdateRun 
 		out.StartedBy = nonEmpty(startedBy)
 	}
 	if len(r.Conditions) > 0 {
-		var cond updates.Conditions
+		var cond updates.RunConditions
 		if json.Unmarshal(r.Conditions, &cond) == nil {
-			out.Conditions = ptr(toConditions(cond))
+			out.Conditions = ptr(toConditions(ctx, cond.Conditions))
+			if isAdmin(ctx) {
+				out.ExpressionError = toExpressionError(cond.Error)
+			}
 		}
 	}
 	if r.State == updates.StateRunning && s.deps.Updates.Paused() {
@@ -88,7 +114,7 @@ func (s *Server) updateRun(ctx context.Context, r db.UpdateRun) (apigen.UpdateRu
 		}
 		name = u.Username
 	}
-	return s.toUpdateRun(r, name), nil
+	return s.toUpdateRun(ctx, r, name), nil
 }
 
 // GetMyUpdatesStatus says how the chapter checks of the caller's library
@@ -114,7 +140,7 @@ func (s *Server) GetMyUpdatesStatus(ctx context.Context, _ apigen.GetMyUpdatesSt
 	out := apigen.GetMyUpdatesStatus200JSONResponse{
 		LastCheckedAt: st.LastCheckedAt, Checking: st.Checking, Waiting: st.Waiting, Failing: st.Failing,
 		NextReadingAt: next.Reading, NextFullAt: next.Full, NextCheckAt: earlier(next.Reading, next.Full),
-		Conditions: ptr(toConditions(set.Conditions)),
+		Conditions: ptr(toConditions(ctx, set.Conditions)),
 	}
 	if s.deps.Updates.Paused() {
 		out.Paused = ptr(true)
@@ -124,7 +150,7 @@ func (s *Server) GetMyUpdatesStatus(ctx context.Context, _ apigen.GetMyUpdatesSt
 		return nil, err
 	}
 	if own != nil {
-		out.ActiveRun = ptr(s.toUpdateRun(*own, ""))
+		out.ActiveRun = ptr(s.toUpdateRun(ctx, *own, ""))
 	}
 	all, err := s.deps.Updates.Active(ctx, uuid.Nil)
 	if err != nil {
@@ -155,7 +181,7 @@ func (s *Server) RefreshMyUpdates(ctx context.Context, req apigen.RefreshMyUpdat
 	}
 	run, err := s.deps.Updates.Start(ctx, updates.Start{Kind: updateKind(req.Body), User: v.UserID, Works: works, By: v.UserID})
 	if err != nil {
-		return nil, updatesError(err)
+		return nil, updatesError(ctx, err)
 	}
 	return apigen.RefreshMyUpdates202JSONResponse{Queued: updates.CountsOf(run).Total, RunId: &run.ID}, nil
 }
@@ -164,7 +190,7 @@ func (s *Server) RefreshMyUpdates(ctx context.Context, req apigen.RefreshMyUpdat
 func (s *Server) StartUpdateRun(ctx context.Context, req apigen.StartUpdateRunRequestObject) (apigen.StartUpdateRunResponseObject, error) {
 	run, err := s.deps.Updates.Start(ctx, updates.Start{Kind: updateKind(req.Body), By: auth.FromContext(ctx).User.ID})
 	if err != nil {
-		return nil, updatesError(err)
+		return nil, updatesError(ctx, err)
 	}
 	out, err := s.updateRun(ctx, run)
 	if err != nil {
@@ -205,7 +231,7 @@ func (s *Server) ListUpdateRuns(ctx context.Context, req apigen.ListUpdateRunsRe
 		out.NextPageToken = timeCursor(last.StartedAt, last.ID)
 	}
 	for _, r := range rows {
-		out.Runs = append(out.Runs, s.toUpdateRun(r.UpdateRun, r.StartedByName))
+		out.Runs = append(out.Runs, s.toUpdateRun(ctx, r.UpdateRun, r.StartedByName))
 	}
 	return out, nil
 }
@@ -214,7 +240,7 @@ func (s *Server) ListUpdateRuns(ctx context.Context, req apigen.ListUpdateRunsRe
 func (s *Server) GetUpdateRun(ctx context.Context, req apigen.GetUpdateRunRequestObject) (apigen.GetUpdateRunResponseObject, error) {
 	run, err := s.deps.Updates.Get(ctx, updateViewer(ctx), req.RunId)
 	if err != nil {
-		return nil, updatesError(err)
+		return nil, updatesError(ctx, err)
 	}
 	out, err := s.updateRun(ctx, run)
 	if err != nil {
@@ -227,7 +253,7 @@ func (s *Server) GetUpdateRun(ctx context.Context, req apigen.GetUpdateRunReques
 func (s *Server) ListUpdateRunItems(ctx context.Context, req apigen.ListUpdateRunItemsRequestObject) (apigen.ListUpdateRunItemsResponseObject, error) {
 	run, err := s.deps.Updates.Get(ctx, updateViewer(ctx), req.RunId)
 	if err != nil {
-		return nil, updatesError(err)
+		return nil, updatesError(ctx, err)
 	}
 	after, err := decodePageToken(req.Params.PageToken)
 	if err != nil {
@@ -290,7 +316,7 @@ func (s *Server) ListUpdateRunItems(ctx context.Context, req apigen.ListUpdateRu
 func (s *Server) CancelUpdateRun(ctx context.Context, req apigen.CancelUpdateRunRequestObject) (apigen.CancelUpdateRunResponseObject, error) {
 	run, err := s.deps.Updates.Cancel(ctx, updateViewer(ctx), req.RunId)
 	if err != nil {
-		return nil, updatesError(err)
+		return nil, updatesError(ctx, err)
 	}
 	if !run.UserID.Valid {
 		s.deps.Log.InfoContext(ctx, "update for everyone cancelled", "component", "audit", "run", run.ID, "actor", auth.FromContext(ctx).User.ID)
@@ -302,11 +328,13 @@ func (s *Server) CancelUpdateRun(ctx context.Context, req apigen.CancelUpdateRun
 	return apigen.CancelUpdateRun200JSONResponse(out), nil
 }
 
-func toUpdateSettings(v updates.Settings) apigen.UpdateSettings {
+func toUpdateSettings(ctx context.Context, v updates.Settings) apigen.UpdateSettings {
 	return apigen.UpdateSettings{
 		Reading:    apigen.UpdateSchedule{Enabled: v.Reading.Enabled, IntervalHours: v.Reading.IntervalHours},
 		Full:       apigen.UpdateSchedule{Enabled: v.Full.Enabled, IntervalHours: v.Full.IntervalHours},
-		Conditions: toConditions(v.Conditions),
+		Conditions: toConditions(ctx, v.Conditions),
+
+		ExpressionError: toExpressionError(v.Conditions.ExpressionError()),
 	}
 }
 
@@ -316,7 +344,7 @@ func (s *Server) GetUpdateSettings(ctx context.Context, _ apigen.GetUpdateSettin
 	if err != nil {
 		return nil, err
 	}
-	return apigen.GetUpdateSettings200JSONResponse(toUpdateSettings(set)), nil
+	return apigen.GetUpdateSettings200JSONResponse(toUpdateSettings(ctx, set)), nil
 }
 
 // SetUpdateSettings changes the scheduled updates.
@@ -329,9 +357,16 @@ func (s *Server) SetUpdateSettings(ctx context.Context, req apigen.SetUpdateSett
 			Match: string(b.Conditions.Match), Started: b.Conditions.Started, NotCompleted: b.Conditions.NotCompleted, AutoDownload: b.Conditions.AutoDownload,
 		},
 	}
-	if err := s.deps.Updates.SetSettings(ctx, set); err != nil {
-		return nil, updatesError(err)
+	var err error
+	if b.Conditions.Expression != nil {
+		set.Conditions.Expression = *b.Conditions.Expression
+		err = s.deps.Updates.SetSettings(ctx, set)
+	} else {
+		set, err = s.deps.Updates.SetOtherSettings(ctx, set)
+	}
+	if err != nil {
+		return nil, updatesError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "update settings changed", "component", "audit", "actor", auth.FromContext(ctx).User.ID)
-	return apigen.SetUpdateSettings200JSONResponse(toUpdateSettings(set)), nil
+	return apigen.SetUpdateSettings200JSONResponse(toUpdateSettings(ctx, set)), nil
 }

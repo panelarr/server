@@ -20,11 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/auth"
 	"github.com/panelarr/server/internal/chapters"
 	"github.com/panelarr/server/internal/downloads"
 	"github.com/panelarr/server/internal/events"
+	"github.com/panelarr/server/internal/expression"
 	"github.com/panelarr/server/internal/imagecache"
 	"github.com/panelarr/server/internal/importer"
 	"github.com/panelarr/server/internal/jobs"
@@ -183,6 +186,9 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	qDone := make(chan struct{})
 	go func() { defer close(qDone); _ = q.Run(runCtx) }()
 	up := updates.NewService(st, q, hub, nil)
+	up.SetMatcher(func(ctx context.Context, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
+		return lib.MatchesOf(ctx, user, m.HideUnknown(ctx), e)
+	})
 	// Runs are followed, but nothing is scheduled.
 	up.Every, up.Delay = 20*time.Millisecond, -1
 	upDone := make(chan struct{})

@@ -61,31 +61,43 @@ func TestConditions(t *testing.T) {
 		{"not completed, any", Conditions{Match: MatchAny, NotCompleted: true}, going},
 		{"auto, all", Conditions{Match: MatchAll, AutoDownload: true}, []string{"auto-completed"}},
 		{"auto, any", Conditions{Match: MatchAny, AutoDownload: true}, []string{"auto-completed"}},
+		{"an expression alone", Conditions{Match: MatchAll, Expression: "status == \"completed\""}, []string{"started-completed", "untouched-completed", "auto-completed"}},
+		{"an expression and started", Conditions{Match: MatchAll, Started: true, Expression: "status == \"completed\""}, []string{"started-completed"}},
+		{"an expression narrows auto, too", Conditions{Match: MatchAll, Started: true, AutoDownload: true, Expression: "status != \"completed\""}, []string{"started", "started-hiatus", "started-no-status", "started-unknown", "started-cancelled"}},
+		{"an expression nothing meets", Conditions{Match: MatchAny, Started: true, NotCompleted: true, AutoDownload: true, Expression: "chapters > 1000"}, nil},
 	} {
-		set := DefaultSettings
-		set.Conditions = c.c
-		if err := f.s.SetSettings(context.Background(), set); err != nil {
-			t.Fatal(err)
-		}
-		for _, run := range []uuid.UUID{f.everyone(KindReading).ID, f.own(f.alice, KindReading).ID} {
-			got := f.items(run)
-			for _, n := range c.want {
-				found := false
-				for id := range got {
-					if names[id] == n {
-						found = true
-						delete(got, id)
+		// With an expression the others are decided in Go: one that is always
+		// true has to give the same works as none.
+		for _, e := range []string{c.c.Expression, "true"} {
+			if e == "true" && c.c.Expression != "" {
+				continue
+			}
+			set := DefaultSettings
+			set.Conditions = c.c
+			set.Conditions.Expression = e
+			if err := f.s.SetSettings(context.Background(), set); err != nil {
+				t.Fatal(err)
+			}
+			for _, run := range []uuid.UUID{f.everyone(KindReading).ID, f.own(f.alice, KindReading).ID} {
+				got := f.items(run)
+				for _, n := range c.want {
+					found := false
+					for id := range got {
+						if names[id] == n {
+							found = true
+							delete(got, id)
+						}
+					}
+					if !found {
+						t.Errorf("%s, %q: %s isn't checked", c.name, e, n)
 					}
 				}
-				if !found {
-					t.Errorf("%s: %s isn't checked", c.name, n)
+				for id := range got {
+					t.Errorf("%s, %q: %s is checked", c.name, e, names[id])
 				}
 			}
-			for id := range got {
-				t.Errorf("%s: %s is checked", c.name, names[id])
-			}
+			f.exec(`UPDATE update_runs SET state = 'finished', finished_at = now()`)
 		}
-		f.exec(`UPDATE update_runs SET state = 'finished', finished_at = now()`)
 	}
 	// A full one checks every followed work, whatever the conditions.
 	if n := len(f.items(f.everyone(KindFull).ID)); n != 10 {

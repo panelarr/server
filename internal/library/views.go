@@ -20,19 +20,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/panelarr/server/internal/events"
+	"github.com/panelarr/server/internal/expression"
 	"github.com/panelarr/server/internal/store/db"
 )
 
 // Saved library views: each user names views of their own library (filters,
 // a sort and display settings). The server only stores and validates them;
-// clients apply them. Every user has exactly one default view as soon as
+// clients apply them, and ask the server which works an expression matches
+// (Matches). Every user has exactly one default view as soon as
 // they have any, and their views have a gap-free order (positions 0..n-1).
 
 // Limits of saved views.
 const (
 	MaxViews           = 50
 	MaxViewName        = 60   // characters
-	MaxViewDefinition  = 4096 // bytes of the stored JSON
+	MaxViewDefinition  = 4096 // bytes of the stored JSON, without the expression
 	MaxViewValues      = 20   // types or statuses
 	MaxViewValueLength = 40   // characters of one type or status
 	MaxUpdatedWithin   = 365  // days
@@ -58,6 +60,8 @@ type ViewError struct {
 	// Field is the request field, e.g. "name" or "definition.sort".
 	Field  string
 	Reason string
+	// Position is the character of the field it is about, from 1; 0 without one.
+	Position int
 }
 
 func (e *ViewError) Error() string { return "library: " + e.Field + ": " + e.Reason }
@@ -105,6 +109,10 @@ type viewDefinition struct {
 	Sort              *string      `json:"sort,omitempty"`
 	Reverse           *bool        `json:"reverse,omitempty"`
 	Display           *viewDisplay `json:"display,omitempty"`
+	// Expression is one more filter: only works for which it is true. An
+	// app that doesn't know it leaves it out when it saves a view, so a change
+	// without it keeps the stored one, and an empty one removes it.
+	Expression *string `json:"expression,omitempty"`
 }
 
 type viewFilters struct {
@@ -132,8 +140,28 @@ func cleanViewName(name string) (string, error) {
 }
 
 // cleanViewDefinition checks a definition (unknown keys and values are
-// refused) and returns it as stored.
-func cleanViewDefinition(raw json.RawMessage) ([]byte, error) {
+// refused) and returns it as stored. Without an expression it keeps the one of
+// was, the stored definition it replaces (nil: none), as it is: one that has
+// stopped working isn't in the way of other changes.
+func cleanViewDefinition(raw json.RawMessage, was []byte) ([]byte, error) {
+	d, err := checkViewDefinition(raw)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case d.Expression == nil && was != nil:
+		var old viewDefinition
+		if err := json.Unmarshal(was, &old); err != nil {
+			return nil, err
+		}
+		d.Expression = old.Expression
+	case d.Expression != nil && expression.Blank(*d.Expression):
+		d.Expression = nil
+	}
+	return json.Marshal(d)
+}
+
+func checkViewDefinition(raw json.RawMessage) (*viewDefinition, error) {
 	bad := func(field, reason string) error {
 		return &ViewError{Field: "definition" + field, Reason: reason}
 	}
@@ -204,14 +232,24 @@ func cleanViewDefinition(raw json.RawMessage) ([]byte, error) {
 			return nil, err
 		}
 	}
-	out, err := json.Marshal(d)
+	if d.Expression != nil && !expression.Blank(*d.Expression) {
+		var wrong *expression.Error
+		if _, err := expression.Compile(*d.Expression); errors.As(err, &wrong) {
+			return nil, &ViewError{Field: "definition.expression", Reason: wrong.Message, Position: wrong.Position}
+		}
+	}
+	// The expression has its own limit. One that is kept can't make a
+	// definition too large for an app that doesn't know about it.
+	rest := d
+	rest.Expression = nil
+	out, err := json.Marshal(rest)
 	if err != nil {
 		return nil, err
 	}
 	if len(out) > MaxViewDefinition {
 		return nil, bad("", fmt.Sprintf("at most %d bytes", MaxViewDefinition))
 	}
-	return out, nil
+	return &d, nil
 }
 
 func toView(r db.LibraryView) View {
@@ -284,7 +322,7 @@ func (s *Service) CreateView(ctx context.Context, userID uuid.UUID, name string,
 	if err != nil {
 		return View{}, err
 	}
-	def, err := cleanViewDefinition(definition)
+	def, err := cleanViewDefinition(definition, nil)
 	if err != nil {
 		return View{}, err
 	}
@@ -331,13 +369,6 @@ func (s *Service) UpdateView(ctx context.Context, userID, id uuid.UUID, p ViewPa
 		name = pgtype.Text{String: n, Valid: true}
 	}
 	var def []byte
-	if p.Definition != nil {
-		d, err := cleanViewDefinition(p.Definition)
-		if err != nil {
-			return View{}, err
-		}
-		def = d
-	}
 	var out View
 	err := s.inViews(ctx, userID, func(q *db.Queries) error {
 		cur, err := getView(ctx, q, userID, id)
@@ -346,6 +377,11 @@ func (s *Service) UpdateView(ctx context.Context, userID, id uuid.UUID, p ViewPa
 		}
 		if p.Default != nil && !*p.Default && cur.Default {
 			return ErrDefaultRequired
+		}
+		if p.Definition != nil {
+			if def, err = cleanViewDefinition(p.Definition, cur.Definition); err != nil {
+				return err
+			}
 		}
 		if name.Valid || def != nil {
 			if _, err := q.UpdateLibraryView(ctx, db.UpdateLibraryViewParams{Name: name, Definition: def, ID: id, UserID: userID}); err != nil {

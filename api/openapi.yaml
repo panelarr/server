@@ -5280,7 +5280,8 @@ paths:
         nothing twice (result `already_imported`). Chapters Panelarr doesn't
         know yet (a newly attached series is checked first) are placed
         when they appear (`pending`): a backup's for up to 24 hours after
-        the work's matching and first check are done, a list's without a
+        the work's matching and first check are done, or after they are
+        found waiting for a source that keeps failing, a list's without a
         limit, as long as the import isn't deleted.
 
         `read_through` of a list's item marks every numbered chapter up to
@@ -7357,10 +7358,10 @@ components:
           description: Chapters whose reading was placed on a Panelarr chapter, by the source's chapter key, else by number; with `read_through`, also those marked by it.
         unplaced:
           type: integer
-          description: Chapters that couldn't be placed (no number, or, for a backup, no such chapter in Panelarr after 24 hours).
+          description: Chapters that couldn't be placed (no number, or, for a backup, no such chapter in Panelarr after 24 hours). Those given up after that time are kept, and a later chapter check that brings them places them, so that they are no longer counted here.
         pending:
           type: integer
-          description: Listed chapters waiting for the work's chapters to be known; placed when they appear, a backup's for up to 24 hours after its matching and first check.
+          description: Listed chapters waiting for the work's chapters to be known; placed when they appear, a backup's for up to 24 hours after its matching and first check, or after those are found waiting for a source that keeps failing.
         without_source:
           type: boolean
           description: Set when the series was applied without its source because it didn't answer (see the import's `without_source`).

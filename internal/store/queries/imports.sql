@@ -254,10 +254,10 @@ WHERE import_id = @import_id AND idx = @idx AND result = '' AND entry_id = @chos
 -- only when there is a chapter to place something on: one they list, or one
 -- up to read_through they haven't marked yet (or, applied before
 -- read_numbers existed, any).
-SELECT i.import_id, i.idx FROM import_items i
+SELECT i.import_id, i.idx, false AS stale FROM import_items i
 WHERE i.work_id = @work_id::uuid AND i.pending > 0 AND i.list IS NULL
 UNION ALL
-SELECT i.import_id, i.idx FROM import_items i
+SELECT i.import_id, i.idx, false FROM import_items i
 WHERE i.work_id = @work_id::uuid AND i.list IS NOT NULL AND i.result IN ('applied', 'already_imported')
   AND ((i.read_numbers IS NULL AND EXISTS (SELECT 1 FROM chapters c WHERE c.work_id = i.work_id AND c.number IS NOT NULL))
     OR (i.pending > 0 AND EXISTS (
@@ -266,7 +266,36 @@ WHERE i.work_id = @work_id::uuid AND i.list IS NOT NULL AND i.result IN ('applie
     OR EXISTS (
         SELECT c.number FROM chapters c WHERE c.work_id = i.work_id AND c.number <= (i.list ->> 'read_through')::float8
         EXCEPT SELECT unnest(i.read_numbers)))
+UNION ALL
+-- Given up (their deadline is kept, with nothing pending; the chapters stay
+-- for good), and either the work has one of those chapters after all, by
+-- number or by the key of the series' own source (as ChaptersBySourceKey),
+-- or its message is out of date (stale): it blames a resting source
+-- (rested_note) though every attached series was listed without an error, or
+-- says that nothing is listed (unlisted_note) though the work has chapters.
+SELECT g.import_id, g.idx, g.stale FROM (
+    SELECT i.import_id, i.idx,
+        ((position(@rested_note::text IN i.message) > 0 AND NOT EXISTS (
+                SELECT 1 FROM source_series ss
+                WHERE ss.work_id = @work_id::uuid AND ss.state = 'attached' AND (ss.listed_at IS NULL OR ss.check_error <> '')))
+            OR (position(@unlisted_note::text IN i.message) > 0 AND EXISTS (
+                SELECT 1 FROM chapters c WHERE c.work_id = @work_id::uuid)))::boolean AS stale,
+        EXISTS (
+            SELECT 1 FROM jsonb_array_elements(i.pending_chapters) p
+            WHERE (p ->> 'number')::float8 IN (
+                    SELECT c.number FROM chapters c WHERE c.work_id = @work_id::uuid AND c.number IS NOT NULL)
+                OR (i.source_id, i.series_key, p ->> 'key') IN (
+                    SELECT ss.source_id, ss.key, sc.key FROM source_series ss
+                    JOIN source_chapters sc ON sc.source_series_id = ss.id
+                    WHERE ss.work_id = @work_id::uuid AND ss.state = 'attached' AND sc.chapter_id IS NOT NULL)) AS found
+    FROM import_items i
+    WHERE i.work_id = @work_id::uuid AND i.pending = 0 AND i.pending_until IS NOT NULL AND i.list IS NULL
+) g
+WHERE g.found OR g.stale
 ORDER BY import_id, idx;
+
+-- name: WorkHasChapters :one
+SELECT EXISTS (SELECT 1 FROM chapters WHERE work_id = $1);
 
 -- name: PendingImportItemsOfImport :many
 -- Series of a backup with waiting chapters. Lists have no deadline: a

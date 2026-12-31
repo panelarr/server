@@ -28,6 +28,9 @@ type Querier interface {
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
 	AddWorkAlias(ctx context.Context, arg AddWorkAliasParams) error
 	AllowEntry(ctx context.Context, arg AllowEntryParams) (int64, error)
+	// TryCandidate for a source with no slot free: nothing can start, so the
+	// first one found stands in line for a slot and the rest aren't read.
+	AnyTryCandidate(ctx context.Context, arg AnyTryCandidateParams) (Task, error)
 	// Whether one of two works is kept apart from a third and the other isn't.
 	ApartFromThird(ctx context.Context, ids []uuid.UUID) (bool, error)
 	AskJoin(ctx context.Context, arg AskJoinParams) error
@@ -546,7 +549,13 @@ type Querier interface {
 	// only when there is a chapter to place something on: one they list, or one
 	// up to read_through they haven't marked yet (or, applied before
 	// read_numbers existed, any).
-	PlaceableImportItems(ctx context.Context, workID uuid.UUID) ([]PlaceableImportItemsRow, error)
+	// Given up (their deadline is kept, with nothing pending; the chapters stay
+	// for good), and either the work has one of those chapters after all, by
+	// number or by the key of the series' own source (as ChaptersBySourceKey),
+	// or its message is out of date (stale): it blames a resting source
+	// (rested_note) though every attached series was listed without an error, or
+	// says that nothing is listed (unlisted_note) though the work has chapters.
+	PlaceableImportItems(ctx context.Context, arg PlaceableImportItemsParams) ([]PlaceableImportItemsRow, error)
 	// After a chapter's file was deleted: a file kept from a joined work (see
 	// docs/joining.md) takes over.
 	PromoteSpareFile(ctx context.Context, chapterID uuid.UUID) (int64, error)
@@ -768,12 +777,13 @@ type Querier interface {
 	// failed, or one that failed for good shortly before. It waits as background
 	// work, unless it was asked for again while it ran.
 	WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error)
+	WorkHasChapters(ctx context.Context, workID uuid.UUID) (bool, error)
 	WorkOfEntry(ctx context.Context, metaEntryID string) (Work, error)
 	WorkProgress(ctx context.Context, arg WorkProgressParams) ([]Progress, error)
-	// Whether a work's matching or a first check of it is queued or running
-	// (the same tasks as HurryWorkStart): until then it may have no chapters
-	// only because its turn hasn't come.
-	WorkStartLive(ctx context.Context, workID uuid.UUID) (bool, error)
+	// A work's matching and first checks that are queued or running (the same
+	// tasks as HurryWorkStart): until they end it may have no chapters only
+	// because its turn hasn't come.
+	WorkStartTasks(ctx context.Context, workID uuid.UUID) ([]Task, error)
 	// Present chapters of a work's attached series, with what decides the
 	// preferred variant.
 	WorkVariants(ctx context.Context, workID uuid.UUID) ([]WorkVariantsRow, error)

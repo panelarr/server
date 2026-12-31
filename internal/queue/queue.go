@@ -491,7 +491,10 @@ func (q *Queue) claim(ctx context.Context) error {
 	defer cancel()
 	defer context.AfterFunc(ctx, func() { time.AfterFunc(claimGrace, cancel) })()
 	q.mu.Lock()
-	free := q.Workers - len(q.running)
+	// The free workers and what each kind runs are taken at the same moment.
+	// Else tasks that end during the claim would free places in their kind but
+	// no worker, and a kind could take the workers it is meant to leave free.
+	free, busy := q.Workers-len(q.running), maps.Clone(q.byKind)
 	var kinds []string
 	for name, k := range q.kinds {
 		if !q.paused[name] && q.byKind[name] < k.Concurrency {
@@ -510,7 +513,7 @@ func (q *Queue) claim(ctx context.Context) error {
 	)
 	err := q.st.InTx(cctx, func(dbq *db.Queries, _ pgx.Tx) error {
 		var err error
-		started, kept, err = q.claimIn(cctx, dbq, kinds, free, half)
+		started, kept, err = q.claimIn(cctx, dbq, kinds, free, busy, half)
 		return err
 	})
 	if err != nil {
@@ -577,7 +580,7 @@ func (q *Queue) keep(keys []*limits.Key) {
 //
 // It also returns the keys with a slot kept, and puts those within the half
 // into half. On an error it still returns both, to let go of them.
-func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int, half map[string]halfPlace) (started []claimed, kept []*limits.Key, err error) {
+func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int, busy map[string]int, half map[string]halfPlace) (started []claimed, kept []*limits.Key, err error) {
 	type waiting struct {
 		kind string
 		key  *limits.Key
@@ -598,7 +601,7 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 	fits := func(kind string) bool {
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		return q.byKind[kind]+perKind[kind] < q.kinds[kind].Concurrency
+		return busy[kind]+perKind[kind] < q.kinds[kind].Concurrency
 	}
 	// overHalf tells whether a task would be one too many. To a newcomer the
 	// places of others are taken, unless its priority is higher.

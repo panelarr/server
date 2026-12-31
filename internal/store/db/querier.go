@@ -220,9 +220,12 @@ type Querier interface {
 	DropResolvedJoin(ctx context.Context, joinedWorkID uuid.UUID) error
 	// The same pair found the other way round.
 	DropReversedJoin(ctx context.Context, arg DropReversedJoinParams) error
-	// The checks of a cancelled run: those another active run counts on pass to
-	// that run, queued ones are cancelled, and a running one isn't tried again
-	// when it fails (RetryTaskLater, WaitTask).
+	// The checks of a cancelled run: those another run counts on pass to that run,
+	// queued ones are cancelled, and a running one isn't tried again when it
+	// fails (RetryTaskLater, WaitTask). A run that has finished counts on a check
+	// too while its line is open: it waits for a source that keeps failing. A
+	// run that is going on takes it first. Passing a check on isn't asking for it
+	// (updated_at), which would let it through at a source that rests.
 	DropRunChecks(ctx context.Context, runID uuid.UUID) (int64, error)
 	// Those that weren't found again. What a person rejected stays.
 	DropSuggestions(ctx context.Context, arg DropSuggestionsParams) error
@@ -329,7 +332,8 @@ type Querier interface {
 	// request above that counts as asking now (updated_at), which lets a task
 	// through at a source that rests. The payload is laid over the task's own
 	// ('{}' keeps it). With a payload somebody asks for this work itself (Again),
-	// so cancelling a run no longer cancels it.
+	// so cancelling a run no longer cancels it. Whoever asks, a check of a
+	// cancelled run that was cut off gets its tries back ('no_retry').
 	HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error)
 	// A person asked for this work: raises what still has to happen before it
 	// has chapters (matching it, and the first check of a series) to the
@@ -735,8 +739,11 @@ type Querier interface {
 	// cut off while it ran ('no_retry') goes on. A failed item is looked at too:
 	// its task may be queued again. A run for everyone doesn't show that a person
 	// counts on the same check: a line that waits stays so when they ask for it,
-	// and none started before the run. Items that a check is writing to at this
-	// moment are left for the next time.
+	// and none started before the run. In a finished run a queued check waits: the
+	// run would have stayed open for any other, but a restart forgets the rests.
+	// Only the items that change are locked, so that a look at runs that stand
+	// still writes nothing. Items that a check is writing to at this moment are
+	// left for the next time.
 	SettleUpdateItems(ctx context.Context, arg SettleUpdateItemsParams) ([]uuid.UUID, error)
 	// Keeps a work and its list of chapters as they are until the transaction
 	// ends: rebuilding the chapters (LockWork) and deleting the work wait.

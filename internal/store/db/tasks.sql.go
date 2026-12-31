@@ -378,7 +378,7 @@ func (q *Queries) GetTask(ctx context.Context, id uuid.UUID) (Task, error) {
 }
 
 const hurryTask = `-- name: HurryTask :one
-UPDATE tasks SET run_id = CASE WHEN $1::jsonb = '{}' THEN run_id END, payload = payload || $1::jsonb, run_after = least(run_after, $2),
+UPDATE tasks SET run_id = CASE WHEN $1::jsonb = '{}' THEN run_id END, payload = (payload - 'no_retry') || $1::jsonb, run_after = least(run_after, $2),
     priority = CASE WHEN $3::integer = 0 THEN priority ELSE greatest(priority, $3::integer) END,
     updated_at = CASE WHEN $3::integer > 0 THEN now() ELSE updated_at END
 WHERE dedupe_key = $4 AND state = 'queued'
@@ -398,7 +398,8 @@ type HurryTaskParams struct {
 // request above that counts as asking now (updated_at), which lets a task
 // through at a source that rests. The payload is laid over the task's own
 // ('{}' keeps it). With a payload somebody asks for this work itself (Again),
-// so cancelling a run no longer cancels it.
+// so cancelling a run no longer cancels it. Whoever asks, a check of a
+// cancelled run that was cut off gets its tries back ('no_retry').
 func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, hurryTask,
 		arg.Payload,

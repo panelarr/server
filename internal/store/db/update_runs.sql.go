@@ -380,8 +380,13 @@ func (q *Queries) RecordUpdateResult(ctx context.Context, arg RecordUpdateResult
 
 const settleUpdateItems = `-- name: SettleUpdateItems :many
 WITH now AS (
-    SELECT i.run_id, i.series_id, i.state AS was, t.finished_at,
+    SELECT i.run_id, i.series_id, t.finished_at,
         CASE WHEN t.started_at IS NOT NULL THEN greatest(t.started_at, r.started_at) END AS started_at,
+        n.state, n.error,
+        CASE WHEN i.checked THEN i.new_chapters
+             WHEN t.state = 'succeeded' THEN coalesce((t.result ->> 'new_chapters')::integer, 0) ELSE 0 END AS new_chapters
+    FROM update_run_items i JOIN update_runs r ON r.id = i.run_id LEFT JOIN tasks t ON t.id = i.task_id
+    CROSS JOIN LATERAL (SELECT
         CASE WHEN i.checked THEN 'done'
              WHEN t.id IS NULL THEN CASE WHEN i.state = 'failed' THEN 'failed' ELSE 'skipped' END
              WHEN t.state = 'running' THEN 'checking'
@@ -389,24 +394,21 @@ WITH now AS (
              WHEN t.state <> 'queued' THEN t.state
              WHEN r.state = 'cancelled' AND t.payload ? 'no_retry' THEN 'checking'
              WHEN r.state = 'cancelled' THEN CASE WHEN i.state IN ('checking', 'failed') THEN 'failed' ELSE 'cancelled' END
+             WHEN r.state = 'finished' THEN 'waiting'
              WHEN EXISTS (
                 SELECT 1 FROM (SELECT unnest($1::text[]) AS limit_key, unnest($2::timestamptz[]) AS asked) AS rests
                 WHERE rests.limit_key = t.limit_key AND (r.user_id IS NULL OR t.priority <= 0 OR t.updated_at <= rests.asked)) THEN 'waiting'
              ELSE 'queued' END AS state,
-        CASE WHEN i.checked THEN i.new_chapters
-             WHEN t.state = 'succeeded' THEN coalesce((t.result ->> 'new_chapters')::integer, 0) ELSE 0 END AS new_chapters,
         CASE WHEN i.checked OR t.state IN ('running', 'cancelled') THEN ''
              WHEN t.state = 'succeeded' THEN coalesce(t.result ->> 'skipped', '')
-             WHEN t.id IS NULL THEN i.error ELSE t.last_error END AS error
-    FROM update_run_items i JOIN update_runs r ON r.id = i.run_id LEFT JOIN tasks t ON t.id = i.task_id
-    WHERE i.state IN ('queued', 'checking', 'waiting', 'failed')
+             WHEN t.id IS NULL THEN i.error ELSE t.last_error END AS error) AS n
+    WHERE i.state IN ('queued', 'checking', 'waiting', 'failed') AND (n.state <> i.state OR n.error <> i.error)
     FOR UPDATE OF i SKIP LOCKED
 )
 UPDATE update_run_items i SET state = now.state, new_chapters = now.new_chapters, error = now.error,
     started_at = CASE WHEN now.state IN ('checking', 'done', 'failed') THEN coalesce(now.started_at, i.started_at) ELSE i.started_at END,
     finished_at = CASE WHEN now.state IN ('done', 'failed', 'skipped', 'cancelled') THEN coalesce(now.finished_at, clock_timestamp()) END
 FROM now WHERE i.run_id = now.run_id AND i.series_id = now.series_id
-    AND (now.state <> i.state OR now.error <> i.error)
 RETURNING i.run_id
 `
 
@@ -422,8 +424,11 @@ type SettleUpdateItemsParams struct {
 // cut off while it ran ('no_retry') goes on. A failed item is looked at too:
 // its task may be queued again. A run for everyone doesn't show that a person
 // counts on the same check: a line that waits stays so when they ask for it,
-// and none started before the run. Items that a check is writing to at this
-// moment are left for the next time.
+// and none started before the run. In a finished run a queued check waits: the
+// run would have stayed open for any other, but a restart forgets the rests.
+// Only the items that change are locked, so that a look at runs that stand
+// still writes nothing. Items that a check is writing to at this moment are
+// left for the next time.
 func (q *Queries) SettleUpdateItems(ctx context.Context, arg SettleUpdateItemsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, settleUpdateItems, arg.RestKeys, arg.RestAsked)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/panelarr/server/internal/chapters"
 	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store/db"
 )
@@ -282,6 +283,162 @@ func TestNewRunTakesARunningCheckOver(t *testing.T) {
 	g.open <- nil
 	f.eventually("the new run", func() bool { return f.run(r2.ID).State == StateFinished })
 	wantItem(t, "its line", f.item(r2.ID, s), "done 2 ")
+}
+
+// TestCancelKeepsWhatAFinishedRunWaitsFor: a person's own run takes over the
+// checks a finished run for everyone still waits for, and cancelling it leaves
+// them to that run.
+func TestCancelKeepsWhatAFinishedRunWaitsFor(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	rest := queue.RestRule{After: 1, First: time.Hour, Longest: time.Hour}
+	f.q.Rest = rest
+	_, shared := f.work("Alice's too", "releasing", f.alice, f.bob)
+	_, others := f.work("Bob's", "releasing", f.bob)
+	f.check = func(_ context.Context, t *queue.Task, _ uuid.UUID) (int, error) {
+		t.Answer(queue.NoAnswer)
+		return 0, errBroken
+	}
+	all := f.everyone(KindFull)
+	f.exec(`UPDATE tasks SET run_after = now()`)
+	stop := f.start()
+	f.eventually("the end", func() bool { return f.run(all.ID).State == StateFinished })
+	if c := CountsOf(f.run(all.ID)); c.Waiting != 2 {
+		t.Fatalf("%+v", c)
+	}
+	if err := f.q.SetPaused(chapters.KindUpdateSeries, true); err != nil {
+		t.Fatal(err)
+	}
+	own := f.own(f.alice, KindFull)
+	f.cancel(f.alice, own.ID)
+	f.settle()
+	wantItem(t, "the shared line", f.item(all.ID, shared)[:7], "waiting")
+	if st, run := f.task(shared); st != queue.StateQueued || run.UUID != all.ID {
+		t.Errorf("the check: %s of %v", st, run)
+	}
+	if p := one[int](f, `SELECT priority FROM tasks WHERE dedupe_key = 'update:' || $1::uuid`, shared); p != everyonePriority {
+		t.Errorf("it goes on at priority %d", p)
+	}
+
+	// A look at lines that stand still writes nothing: not even a row lock.
+	const rows = `SELECT string_agg(xmin::text || ' ' || xmax::text, ',' ORDER BY series_id) FROM update_run_items`
+	before := one[string](f, rows)
+	f.settle()
+	if after := one[string](f, rows); after != before {
+		t.Errorf("rows were written: %s, were %s", after, before)
+	}
+
+	// A restart forgets the rest. The finished run still waits.
+	stop()
+	f.newServer()
+	f.settle()
+	for _, series := range []uuid.UUID{shared, others} {
+		wantItem(t, "after a restart", f.item(all.ID, series)[:7], "waiting")
+	}
+	if c := CountsOf(f.run(all.ID)); c.Waiting != 2 || c.Queued != 0 || c.Cancelled != 0 {
+		t.Errorf("after a restart %+v", c)
+	}
+	f.mu.Lock()
+	f.check = nil
+	f.mu.Unlock()
+	f.start()
+	f.eventually("the checks", func() bool { return f.run(all.ID).Done == 2 })
+}
+
+// TestCancelLeavesWhatIsChecked: a run that has its result for a series
+// doesn't count on the check any more.
+func TestCancelLeavesWhatIsChecked(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.q.Backoff = func(int32) time.Duration { return time.Hour }
+	_, both := f.work("Both", "releasing", f.alice, f.bob)
+	f.work("Alice's", "releasing", f.alice)
+	f.work("Bob's", "releasing", f.bob)
+	f.check = func(ctx context.Context, t *queue.Task, series uuid.UUID) (int, error) {
+		if series == both {
+			// It stores what it found, and fails afterwards.
+			if err := f.st.RecordUpdateResult(ctx, db.RecordUpdateResultParams{TaskID: uuid.NullUUID{UUID: t.ID, Valid: true}}); err != nil {
+				return 0, err
+			}
+		}
+		return 0, errBroken
+	}
+	a, b := f.own(f.alice, KindFull), f.own(f.bob, KindFull)
+	f.start()
+	f.eventually("the first tries", func() bool {
+		return one[int](f, `SELECT count(*) FROM tasks WHERE state = 'queued' AND attempts = 1`) == 3
+	})
+	f.cancel(f.alice, a.ID)
+	if st, run := f.task(both); st != queue.StateCancelled {
+		t.Errorf("the check: %s of %v", st, run)
+	}
+	wantItem(t, "bob's line", f.item(b.ID, both), "done 0 ")
+}
+
+// TestAskedAfterACutOff: somebody asks for a series whose check a restart cut
+// off after the cancel. It has its tries again.
+func TestAskedAfterACutOff(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, s := f.work("A", "releasing", f.alice)
+	g := f.gate()
+	r := f.own(f.alice, KindFull)
+	stop := f.start()
+	g.entered(t)
+	f.cancel(f.alice, r.ID)
+	stop()
+	f.newServer()
+	f.ask(s, 20, false)
+	f.mu.Lock()
+	f.check = func(context.Context, *queue.Task, uuid.UUID) (int, error) { return 0, errBroken }
+	f.mu.Unlock()
+	f.start()
+	f.eventually("the failure", func() bool { st, _ := f.task(s); return st == queue.StateFailed })
+	// The one that was cut off, and all of its tries.
+	if n := f.checks(s); n != 1+chapters.UpdateAttempts {
+		t.Errorf("%d checks", n)
+	}
+}
+
+// TestStartAfterADeadlock: something else holds one of the checks a new run
+// counts on and then wants another. The run is made at the next try.
+func TestStartAfterADeadlock(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, name := range []string{"A", "B"} {
+		_, s := f.work(name, "releasing", f.alice)
+		f.ask(s, 20, false)
+	}
+	ids := one[[]uuid.UUID](f, `SELECT array_agg(id ORDER BY id) FROM tasks`)
+	ctx := context.Background()
+	tx, err := f.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const lock = `SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE`
+	if _, err := tx.Exec(ctx, lock, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan error, 1)
+	go func() {
+		_, err := f.s.Start(ctx, Start{Kind: KindFull})
+		started <- err
+	}()
+	// It holds the first check and waits for the second.
+	f.eventually("the start to wait", func() bool {
+		return one[int](f, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0
+	})
+	// Postgres ends the one that has waited longer: the start.
+	if _, err := tx.Exec(ctx, lock, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestWhoMaySeeARun, and so cancel it.

@@ -168,8 +168,9 @@ RETURNING *;
 -- request above that counts as asking now (updated_at), which lets a task
 -- through at a source that rests. The payload is laid over the task's own
 -- ('{}' keeps it). With a payload somebody asks for this work itself (Again),
--- so cancelling a run no longer cancels it.
-UPDATE tasks SET run_id = CASE WHEN @payload::jsonb = '{}' THEN run_id END, payload = payload || @payload::jsonb, run_after = least(run_after, @run_after),
+-- so cancelling a run no longer cancels it. Whoever asks, a check of a
+-- cancelled run that was cut off gets its tries back ('no_retry').
+UPDATE tasks SET run_id = CASE WHEN @payload::jsonb = '{}' THEN run_id END, payload = (payload - 'no_retry') || @payload::jsonb, run_after = least(run_after, @run_after),
     priority = CASE WHEN @priority::integer = 0 THEN priority ELSE greatest(priority, @priority::integer) END,
     updated_at = CASE WHEN @priority::integer > 0 THEN now() ELSE updated_at END
 WHERE dedupe_key = @dedupe_key AND state = 'queued'

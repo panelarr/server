@@ -34,19 +34,19 @@ Each line is in one state:
 |---|---|
 | `queued` | Waits for its turn. With an error, the last try failed and another follows |
 | `checking` | Runs now |
-| `waiting` | The source [keeps failing](configuration.md#when-a-source-keeps-failing); the series is checked once it answers again |
+| `waiting` | The source [keeps failing](configuration.md#when-a-source-keeps-failing); the series is checked once it answers again. In a finished run, also any other check that has yet to run |
 | `done` | Checked, with the number of new chapters |
 | `failed` | Failed for good |
 | `skipped` | There was nothing to ask, such as a source that is turned off |
 | `cancelled` | Dropped, or left to whoever else asked for it |
 
-A run is `finished` once nothing is queued or being checked. What waits for a failing source doesn't hold it open. Such a line is still brought up to date when the check runs later, and so is a failed one that somebody retries.
+A run is `finished` once nothing is queued or being checked. What waits for a failing source doesn't hold it open. Such a line is still brought up to date when the check runs later, and so is a failed one that somebody retries. Its check still queued, it shows as `waiting`, also after a restart, when the server no longer knows that the source rests.
 
 A series is never checked twice at the same time. When its check is queued or running already, the run counts that one and brings it forward if it is queued. That includes a check that began a moment before the run; asking for one work, in contrast, checks a series that is being checked once more.
 
 If chapter checks are paused, a run stays open and says so.
 
-Runs are kept for 30 days, their lines for 7 days after the end. The counts stay.
+Runs are kept for 30 days, their lines for 7 days after the end. The counts stay. A work that is deleted takes its lines with it, but the counts of a run that has ended aren't taken again, so they can be higher than the number of lines.
 
 ## Order in the queue
 
@@ -71,10 +71,12 @@ People cancel their own runs, admins those for everyone.
 1. Queued checks of the run are dropped.
 2. Checks that are running finish and keep their result. One that fails isn't tried again.
 3. A check that a person asked for by itself stays: one work's check, a failed check that somebody retried. So does the first check of a newly attached series.
-4. A check that another run counts on passes to that run.
+4. A check that another run counts on passes to that run. That includes a run that has finished with the line still waiting.
 
 ## After a restart
 
 Nothing of a run is only in memory. Its checks are tasks in the database and go on. What a check found is written down in the run together with the chapters themselves, so a stop in between neither loses nor repeats it. A run is created with all its checks or not at all.
 
 Going back to an older version of the server drops the records. The checks that are queued stay and run.
+
+Checks that an older version queued belong to no run. An update counts them, but cancelling it doesn't drop them.

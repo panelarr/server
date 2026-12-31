@@ -14,6 +14,8 @@ import (
 type Querier interface {
 	// Queued and running tasks of a kind whose payload has field = value.
 	ActiveTasksOf(ctx context.Context, arg ActiveTasksOfParams) ([]Task, error)
+	// The run going on for a user, or for everyone (null).
+	ActiveUpdateRun(ctx context.Context, userID uuid.NullUUID) (UpdateRun, error)
 	AddBookmarks(ctx context.Context, arg AddBookmarksParams) error
 	AddChapterAliases(ctx context.Context, arg AddChapterAliasesParams) error
 	AddCopyAliases(ctx context.Context, arg AddCopyAliasesParams) error
@@ -103,6 +105,11 @@ type Querier interface {
 	CountJoins(ctx context.Context) (CountJoinsRow, error)
 	CountLibraryViews(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountSourcesByPlugin(ctx context.Context) ([]CountSourcesByPluginRow, error)
+	// Counts the items of these runs again and ends the runs with nothing left to
+	// do. What waits for a source that keeps failing doesn't hold a run open.
+	// Going runs without an open item are included: those items may have gone with
+	// their work.
+	CountUpdateRuns(ctx context.Context, ids []uuid.UUID) ([]UpdateRun, error)
 	CountUserIdentitiesAtIssuer(ctx context.Context, arg CountUserIdentitiesAtIssuerParams) (int64, error)
 	CountUsers(ctx context.Context) (int64, error)
 	// Failed works at the sources whose match task waits or runs already.
@@ -292,6 +299,7 @@ type Querier interface {
 	GetSourceSeriesByKey(ctx context.Context, arg GetSourceSeriesByKeyParams) (SourceSeries, error)
 	GetStorage(ctx context.Context, id string) (Storage, error)
 	GetTask(ctx context.Context, id uuid.UUID) (Task, error)
+	GetUpdateRun(ctx context.Context, id uuid.UUID) (UpdateRun, error)
 	GetUser(ctx context.Context, id uuid.UUID) (User, error)
 	// The user a provider login is linked to, by issuer and subject only.
 	GetUserByIdentity(ctx context.Context, arg GetUserByIdentityParams) (GetUserByIdentityRow, error)
@@ -406,6 +414,9 @@ type Querier interface {
 	// The chapters of a work a join marked as no "new" ones for a user.
 	KnownChapters(ctx context.Context, arg KnownChaptersParams) ([]uuid.UUID, error)
 	LastJobRuns(ctx context.Context) ([]JobRun, error)
+	// The latest run for everyone of each kind, also one that was skipped or
+	// cancelled: the schedule counts from it.
+	LastUpdateRuns(ctx context.Context) ([]UpdateRun, error)
 	// An attempt that joined nothing and isn't tried again.
 	LeaveJoin(ctx context.Context, arg LeaveJoinParams) error
 	// The chapters of some works, with when their chosen copy was uploaded
@@ -459,6 +470,10 @@ type Querier interface {
 	ListStorages(ctx context.Context) ([]Storage, error)
 	ListSuggestions(ctx context.Context, workID uuid.UUID) ([]WorkEntrySuggestion, error)
 	ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, error)
+	// A run's items by title; with only_works, those of these works.
+	ListUpdateRunItems(ctx context.Context, arg ListUpdateRunItemsParams) ([]ListUpdateRunItemsRow, error)
+	// A user's own runs and, with everyone, those for everyone; newest first.
+	ListUpdateRuns(ctx context.Context, arg ListUpdateRunsParams) ([]ListUpdateRunsRow, error)
 	ListUserIdentities(ctx context.Context, userID uuid.UUID) ([]UserIdentity, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
 	ListWorkSourceMatches(ctx context.Context, workID uuid.UUID) ([]WorkSourceMatch, error)
@@ -502,6 +517,9 @@ type Querier interface {
 	// Whoever adds a series of a source as a work of its own holds this, so that
 	// two people adding it at once share one work.
 	LockSeriesAdd(ctx context.Context, arg LockSeriesAddParams) error
+	// Whoever starts, cancels or settles runs holds this to the end of the
+	// transaction, so none of them sees another's half.
+	LockUpdateRuns(ctx context.Context) error
 	// Every transaction that writes a work's source_series (attach, demote,
 	// candidates) or its chapters takes this first, so that they queue on the
 	// work instead of deadlocking on each other's rows. Single-statement
@@ -552,6 +570,9 @@ type Querier interface {
 	PromoteSpareFile(ctx context.Context, chapterID uuid.UUID) (int64, error)
 	PruneFinishedTasks(ctx context.Context, before *time.Time) (int64, error)
 	PruneJobRuns(ctx context.Context, arg PruneJobRunsParams) (int64, error)
+	// The counts of their runs stay as they were last.
+	PruneUpdateRunItems(ctx context.Context, before time.Time) (int64, error)
+	PruneUpdateRuns(ctx context.Context, before time.Time) (int64, error)
 	PutEntryMatch(ctx context.Context, arg PutEntryMatchParams) error
 	PutEntryRequest(ctx context.Context, arg PutEntryRequestParams) error
 	PutImageRetrySetting(ctx context.Context, arg PutImageRetrySettingParams) (ImageRetrySetting, error)
@@ -571,6 +592,8 @@ type Querier interface {
 	// kept one that they are combined with.
 	RecordJoinUsers(ctx context.Context, arg RecordJoinUsersParams) error
 	RecordJoinWork(ctx context.Context, arg RecordJoinWorkParams) error
+	// What a check found, in the transaction that stores it.
+	RecordUpdateResult(ctx context.Context, arg RecordUpdateResultParams) error
 	// Two works that are kept apart were found to be one again: only which of them
 	// would stay may have changed.
 	RefreshApart(ctx context.Context, arg RefreshApartParams) (WorkJoin, error)
@@ -674,6 +697,14 @@ type Querier interface {
 	SettleJoin(ctx context.Context, id uuid.UUID) error
 	// How matching stands on each source after that.
 	SettleMatchesSince(ctx context.Context, arg SettleMatchesSinceParams) error
+	// Brings the items in line with their checks, and returns the runs of those
+	// that changed. rest_keys and rest_asked are the sources whose checks rest
+	// (as in ClaimCandidates). An item of a cancelled run is over once its check
+	// isn't running, whoever else still waits for that check; only one that was
+	// cut off while it ran ('no_retry') goes on. A failed item is looked at too:
+	// its task may be queued again. Items that a check is writing to at this
+	// moment are left for the next time.
+	SettleUpdateItems(ctx context.Context, arg SettleUpdateItemsParams) ([]uuid.UUID, error)
 	// Keeps a work and its list of chapters as they are until the transaction
 	// ends: rebuilding the chapters (LockWork) and deleting the work wait.
 	// Taken before the import's item, as deleting a work locks them in that

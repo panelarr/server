@@ -28,6 +28,9 @@ import (
 // KindUpdateSeries checks one attached series for chapters.
 const KindUpdateSeries = "update.series"
 
+// UpdateAttempts is how often a chapter check is tried before it fails.
+const UpdateAttempts = 4
+
 // Errors callers map to responses.
 var (
 	ErrNotFound       = errors.New("chapters: not found")
@@ -77,7 +80,7 @@ func NewService(st *store.Store, host *plugins.Host, q *queue.Queue, lim *limits
 		lim = limits.NewRegistry()
 	}
 	s := &Service{st: st, host: host, queue: q, limits: lim, hub: hub, log: log}
-	q.Register(KindUpdateSeries, queue.Kind{Handler: s.handleUpdateSeries, Concurrency: 8, MaxAttempts: 4, LogAttrs: updateLogAttrs})
+	q.Register(KindUpdateSeries, queue.Kind{Handler: s.handleUpdateSeries, Concurrency: 8, MaxAttempts: UpdateAttempts, LogAttrs: updateLogAttrs})
 	return s
 }
 
@@ -226,7 +229,8 @@ func (s *Service) checkSeries(ctx context.Context, workID, by uuid.UUID) (int, e
 }
 
 // ScheduleAll queues chapter checks of every attached series of works
-// someone follows, spread over spread so sources aren't hit at once.
+// someone follows, spread over spread so sources aren't hit at once. No run
+// follows them: the server's own updates are the updates package's.
 func (s *Service) ScheduleAll(ctx context.Context, spread time.Duration) (int, error) {
 	series, err := s.st.AttachedSeriesOfFollowedWorks(ctx)
 	if err != nil {
@@ -318,7 +322,11 @@ func (s *Service) handleUpdateSeries(ctx context.Context, t *queue.Task) (any, e
 	if err != nil {
 		return nil, err
 	}
-	added, err := s.Unify(ctx, se.WorkID)
+	added, err := s.unify(ctx, se.WorkID, false, func(q *db.Queries, added int) error {
+		return q.RecordUpdateResult(ctx, db.RecordUpdateResultParams{
+			TaskID: uuid.NullUUID{UUID: t.ID, Valid: true}, NewChapters: int32(added), //nolint:gosec // small
+		})
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -358,17 +366,19 @@ func variantOf(r db.WorkVariantsRow) Variant {
 // Unify rebuilds a work's canonical chapters from its attached series and
 // returns how many chapters are new.
 func (s *Service) Unify(ctx context.Context, workID uuid.UUID) (int, error) {
-	return s.unify(ctx, workID, false)
+	return s.unify(ctx, workID, false, nil)
 }
 
 // Rebuild is Unify after two works were joined: no chapter is news, as each
 // was there on one of them, so nothing is announced or downloaded.
 func (s *Service) Rebuild(ctx context.Context, workID uuid.UUID) error {
-	_, err := s.unify(ctx, workID, true)
+	_, err := s.unify(ctx, workID, true, nil)
 	return err
 }
 
-func (s *Service) unify(ctx context.Context, workID uuid.UUID, quiet bool) (int, error) {
+// unify calls record, when there is one, with how many chapters are new, in the
+// transaction that stores them.
+func (s *Service) unify(ctx context.Context, workID uuid.UUID, quiet bool, record func(q *db.Queries, added int) error) (int, error) {
 	langs := s.languages(ctx)
 	var added []uuid.UUID
 	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
@@ -528,6 +538,9 @@ func (s *Service) unify(ctx context.Context, workID uuid.UUID, quiet bool) (int,
 			if err := q.UpdateChapter(ctx, db.UpdateChapterParams{ID: c.ID, Volume: c.Volume, Title: c.Title, Available: false}); err != nil {
 				return err
 			}
+		}
+		if record != nil {
+			return record(q, len(added))
 		}
 		return nil
 	})

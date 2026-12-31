@@ -415,6 +415,39 @@ type Task struct {
 	StartedAt   *time.Time
 	FinishedAt  *time.Time
 	UpdatedAt   time.Time
+	RunID       uuid.NullUUID
+}
+
+type UpdateRun struct {
+	ID          uuid.UUID
+	Kind        string
+	UserID      uuid.NullUUID
+	Trigger     string
+	StartedBy   uuid.NullUUID
+	Conditions  []byte
+	State       string
+	StartedAt   time.Time
+	FinishedAt  *time.Time
+	Queued      int32
+	Checking    int32
+	Waiting     int32
+	Done        int32
+	Failed      int32
+	Skipped     int32
+	Cancelled   int32
+	NewChapters int32
+}
+
+type UpdateRunItem struct {
+	RunID       uuid.UUID
+	SeriesID    uuid.UUID
+	TaskID      uuid.NullUUID
+	State       string
+	Checked     bool
+	NewChapters int32
+	Error       string
+	StartedAt   *time.Time
+	FinishedAt  *time.Time
 }
 
 type User struct {

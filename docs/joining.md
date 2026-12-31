@@ -23,6 +23,7 @@ refreshed first takes the entry and stays. A work without an entry is always the
 | `history_hidden` | work | Kept; the later moment when both have one |
 | `join_known_chapters` | chapter | Marks of an earlier join: which chapters are no news to a user. Worked out again |
 | `import_items` | work, entry | Pointed at the staying work, with all reading that waits |
+| `update_run_items` | series | Nothing to do: the work of a line is its series'. The line of a series that becomes one with another goes with it |
 | `source_chapters` | series, chapter | Moved; the same copy on both becomes one |
 | `chapter_files` | chapter, copy | Moved; a second file of one chapter is kept as a spare |
 | `reader_settings` | `work:<id>`, no foreign key | Moved; the one changed last when both have one |

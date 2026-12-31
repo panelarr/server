@@ -519,7 +519,7 @@ func TestInterruptedPlacingDatesOnce(t *testing.T) {
 		$$ BEGIN IF nextval('attempts') = 1 THEN RAISE 'interrupted'; END IF; RETURN NEW; END $$`)
 	f.exec(`CREATE TRIGGER fail_once BEFORE UPDATE ON import_items FOR EACH ROW EXECUTE FUNCTION fail_once()`)
 	place := func() error {
-		_, _, err := f.n.imp.placePending(ctx, id, 0)
+		_, _, err := f.n.imp.placePending(ctx, id, 0, false)
 		return err
 	}
 	f.chapters(work, 1, 2)
@@ -747,7 +747,7 @@ func TestReadingWhenTheWorkGoes(t *testing.T) {
 	if n, err := ItemNote(p.Items[0]); err != nil || n != whyWorkGone {
 		t.Fatalf("note %q (%v)", n, err)
 	}
-	if left, _, err := f.n.imp.placePending(ctx, id, 1); err != nil || left != 0 {
+	if left, _, err := f.n.imp.placePending(ctx, id, 1, false); err != nil || left != 0 {
 		t.Fatalf("placing on nothing: %d %v", left, err)
 	}
 	want.WorksGone = 1
@@ -862,7 +862,7 @@ func TestPlacingBesideTheUser(t *testing.T) {
 		return err
 	})
 	for _, id := range []uuid.UUID{a, b} {
-		run(func(int) error { _, _, err := f.n.imp.placePending(ctx, id, 0); return err })
+		run(func(int) error { _, _, err := f.n.imp.placePending(ctx, id, 0, false); return err })
 	}
 	run(func(int) error { // a rebuild of the chapters
 		return f.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error { return q.LockWork(ctx, work) })
@@ -982,7 +982,7 @@ func TestManyWaitingWorks(t *testing.T) {
 	// The time says little on a busy machine; what the database read says
 	// whether the check found its items by the index.
 	if err := f.st.InTx(ctx, func(q *db.Queries, tx pgx.Tx) error {
-		if _, err := q.PlaceableImportItems(ctx, db.PlaceableImportItemsParams{WorkID: ids[0], RestedNote: whyRestedNote}); err != nil {
+		if _, err := q.PlaceableImportItems(ctx, db.PlaceableImportItemsParams{WorkID: ids[0], RestedNote: whyRestedNote, UnlistedNote: whyUnlistedNote}); err != nil {
 			return err
 		}
 		var scans int

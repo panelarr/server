@@ -1714,10 +1714,10 @@ func (q *Queries) PendingImportItemsOfImport(ctx context.Context, importID uuid.
 }
 
 const placeableImportItems = `-- name: PlaceableImportItems :many
-SELECT i.import_id, i.idx FROM import_items i
+SELECT i.import_id, i.idx, false AS stale FROM import_items i
 WHERE i.work_id = $1::uuid AND i.pending > 0 AND i.list IS NULL
 UNION ALL
-SELECT i.import_id, i.idx FROM import_items i
+SELECT i.import_id, i.idx, false FROM import_items i
 WHERE i.work_id = $1::uuid AND i.list IS NOT NULL AND i.result IN ('applied', 'already_imported')
   AND ((i.read_numbers IS NULL AND EXISTS (SELECT 1 FROM chapters c WHERE c.work_id = i.work_id AND c.number IS NOT NULL))
     OR (i.pending > 0 AND EXISTS (
@@ -1727,30 +1727,38 @@ WHERE i.work_id = $1::uuid AND i.list IS NOT NULL AND i.result IN ('applied', 'a
         SELECT c.number FROM chapters c WHERE c.work_id = i.work_id AND c.number <= (i.list ->> 'read_through')::float8
         EXCEPT SELECT unnest(i.read_numbers)))
 UNION ALL
-SELECT i.import_id, i.idx FROM import_items i
-WHERE i.work_id = $1::uuid AND i.pending = 0 AND i.pending_until IS NOT NULL AND i.list IS NULL
-    AND (EXISTS (
+SELECT g.import_id, g.idx, g.stale FROM (
+    SELECT i.import_id, i.idx,
+        ((position($2::text IN i.message) > 0 AND NOT EXISTS (
+                SELECT 1 FROM source_series ss
+                WHERE ss.work_id = $1::uuid AND ss.state = 'attached' AND (ss.listed_at IS NULL OR ss.check_error <> '')))
+            OR (position($3::text IN i.message) > 0 AND EXISTS (
+                SELECT 1 FROM chapters c WHERE c.work_id = $1::uuid)))::boolean AS stale,
+        EXISTS (
             SELECT 1 FROM jsonb_array_elements(i.pending_chapters) p
             WHERE (p ->> 'number')::float8 IN (
                     SELECT c.number FROM chapters c WHERE c.work_id = $1::uuid AND c.number IS NOT NULL)
                 OR (i.source_id, i.series_key, p ->> 'key') IN (
                     SELECT ss.source_id, ss.key, sc.key FROM source_series ss
                     JOIN source_chapters sc ON sc.source_series_id = ss.id
-                    WHERE ss.work_id = $1::uuid AND ss.state = 'attached' AND sc.chapter_id IS NOT NULL))
-        OR (position($2::text IN i.message) > 0 AND NOT EXISTS (
-            SELECT 1 FROM source_series ss
-            WHERE ss.work_id = $1::uuid AND ss.state = 'attached' AND (ss.listed_at IS NULL OR ss.check_error <> ''))))
+                    WHERE ss.work_id = $1::uuid AND ss.state = 'attached' AND sc.chapter_id IS NOT NULL)) AS found
+    FROM import_items i
+    WHERE i.work_id = $1::uuid AND i.pending = 0 AND i.pending_until IS NOT NULL AND i.list IS NULL
+) g
+WHERE g.found OR g.stale
 ORDER BY import_id, idx
 `
 
 type PlaceableImportItemsParams struct {
-	WorkID     uuid.UUID
-	RestedNote string
+	WorkID       uuid.UUID
+	RestedNote   string
+	UnlistedNote string
 }
 
 type PlaceableImportItemsRow struct {
 	ImportID uuid.UUID
 	Idx      int32
+	Stale    bool
 }
 
 // The applied items with reading for this work's chapters. Runs after every
@@ -1758,13 +1766,14 @@ type PlaceableImportItemsRow struct {
 // only when there is a chapter to place something on: one they list, or one
 // up to read_through they haven't marked yet (or, applied before
 // read_numbers existed, any).
-// Given up at a source that rested (their deadline is kept, with nothing
-// pending), and the work has one of those chapters after all: by number, or
-// by the key of the series' own source (as ChaptersBySourceKey). Or every
-// attached series was listed without an error while the message still blames
-// the source (rested_note): then they wait again, to be reported as usual.
+// Given up (their deadline is kept, with nothing pending; the chapters stay
+// for good), and either the work has one of those chapters after all, by
+// number or by the key of the series' own source (as ChaptersBySourceKey),
+// or its message is out of date (stale): it blames a resting source
+// (rested_note) though every attached series was listed without an error, or
+// says that nothing is listed (unlisted_note) though the work has chapters.
 func (q *Queries) PlaceableImportItems(ctx context.Context, arg PlaceableImportItemsParams) ([]PlaceableImportItemsRow, error) {
-	rows, err := q.db.Query(ctx, placeableImportItems, arg.WorkID, arg.RestedNote)
+	rows, err := q.db.Query(ctx, placeableImportItems, arg.WorkID, arg.RestedNote, arg.UnlistedNote)
 	if err != nil {
 		return nil, err
 	}
@@ -1772,7 +1781,7 @@ func (q *Queries) PlaceableImportItems(ctx context.Context, arg PlaceableImportI
 	items := []PlaceableImportItemsRow{}
 	for rows.Next() {
 		var i PlaceableImportItemsRow
-		if err := rows.Scan(&i.ImportID, &i.Idx); err != nil {
+		if err := rows.Scan(&i.ImportID, &i.Idx, &i.Stale); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2286,4 +2295,15 @@ func (q *Queries) UpsertImportListItem(ctx context.Context, arg UpsertImportList
 		arg.List,
 	)
 	return err
+}
+
+const workHasChapters = `-- name: WorkHasChapters :one
+SELECT EXISTS (SELECT 1 FROM chapters WHERE work_id = $1)
+`
+
+func (q *Queries) WorkHasChapters(ctx context.Context, workID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, workHasChapters, workID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

@@ -141,9 +141,7 @@ func TestImportReadingBackKeepsNewerReading(t *testing.T) {
 }
 
 // Chapters the repaired source doesn't have stop being reported as waiting
-// for it: they wait again like after any check, and are then given up for
-// good. Those the person's chapters couldn't be placed before are counted
-// once.
+// for it, and what couldn't be placed is counted once.
 func TestImportReadingBackWithoutTheChapter(t *testing.T) {
 	t.Parallel()
 	for name, found := range map[string]bool{"none is there": false, "some are there": true} {
@@ -162,15 +160,16 @@ func TestImportReadingBackWithoutTheChapter(t *testing.T) {
 				t.Fatalf("given up: %q", m)
 			}
 			r.repair(nil)
-			want := int32(0)
+			want := 0
 			if found {
+				// The one still missing waits again, like after any check.
 				want = 1
+				if it := r.item(); it.Pending != 1 || it.Unplaced != 1 || strings.Contains(r.message(), "keeps failing") {
+					t.Fatalf("back: %+v %q", it, r.message())
+				}
+				r.giveUp()
 			}
-			if it := r.item(); int32(it.Placed) != want || it.Pending != 1 || it.Unplaced != 1 || strings.Contains(r.message(), "keeps failing") {
-				t.Fatalf("back: %+v %q", it, r.message())
-			}
-			r.giveUp()
-			if it, m := r.item(), r.message(); it.Unplaced != 2 || m != "2 chapters couldn't be placed: Panelarr has no such chapters" {
+			if it, m := r.item(), r.message(); it.Placed != want || it.Pending != 0 || it.Unplaced != 2 || m != "2 chapters couldn't be placed: Panelarr has no such chapters" {
 				t.Fatalf("no such chapter: %+v %q", it, m)
 			}
 			// It isn't taken up again.

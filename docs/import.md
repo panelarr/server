@@ -396,7 +396,8 @@ An import's works are matched and first checked behind downloads, which can take
 while the work's matching or the first check of one of its series is queued or running. 24 hours
 (`importer.PendingFor`) after that is over (chapters listed, no source found, the check failed for good or was
 cancelled; noticed at the next retry, at most 3 hours later), what is left counts as `unplaced` and the series'
-message says so. A later, scheduled check of a series that was never listed doesn't stop the clock again. A chapter
+message says so. That only ends the waiting: the chapters are kept as long as the import is, and are placed when a later
+chapter check brings them. A later, scheduled check of a series that was never listed doesn't stop the clock again. A chapter
 without a number that has no key to go by is unplaced right away. Each chapter is placed once and never again, so a
 chapter the user marks unread later stays unread.
 
@@ -405,13 +406,16 @@ chapter the user marks unread later stays unread.
 retry notices it, and the series' message says why it waits. If the source answers before they are over, the
 deadline and the note go again, and what is still missing once the first check is done gets 24 hours of its own,
 however late the rest ended. Else the chapters count as `unplaced` and the message says that the source keeps
-failing. They are kept: when a later chapter check brings any of them (one that a person asks for is tried at once,
-also during a rest), they wait and are placed like before. As the first time, the chapter key of the series' own
-source says which chapter is meant, and the number only where the work has no chapter by that key; reading done in
-Panelarr since is never overwritten by older reading of the backup. Once every attached series of the work has been
-listed without an error and none of them is there, they wait like after any first check, so that the message says
-that Panelarr has no such chapters, and are then given up for good. Rests are forgotten at a restart, so a restart
-can start the 24 hours anew. What a list has waits without a deadline, here too.
+failing.
+
+**Chapters given up** are no longer waiting, for whatever reason they were given up. When a later chapter check brings
+any of them (one that a person asks for is tried at once, also during a rest), they wait and are placed like before.
+As the first time, the chapter key of the series' own source says which chapter is meant, and the number only where the
+work has no chapter by that key; reading done in Panelarr since is never overwritten by older reading of the backup.
+The message says that Panelarr has no such chapters, or, where the work has none at all, that no chapters of the work
+are listed; one that blames a source changes so once every attached series of the work has been listed without an
+error. Rests are forgotten at a restart, so a restart can start the 24 hours anew. What a list has waits without a
+deadline, here too.
 
 **Resolving by hand.** `POST …/items/{idx}/resolve` sets a series' catalogue entry, or skips it.
 

@@ -142,7 +142,7 @@ The task that tries is any one that hasn't failed yet, or any of the others when
 
 Admins see what rests, since when, why, how many tasks wait and when the next try is due in `GET /queue` (`resting`), and the log says when a rest begins and ends. In `GET /me/updates/status`, `waiting` counts the checks that wait like this and `checking` leaves them out. A series' last check and a work's status at a source stay what was last found out. A restart, turning the source off or on, or changing its extension (installing, updating or reloading it, or changing its languages or the source's settings) forgets a rest; ten failures are needed again then.
 
-A source that stays down keeps its tasks waiting for as long as it does. To clear them, turn the source off: they then end without asking it (chapter checks are skipped, and match searches end saying that the source is gone or turned off). Imported reading that waits for such a source is [given up after a day](import.md#applying-importapply), and placed if its chapters appear later. Turning the source off before that day is over gives the reading up like any other: it isn't kept, so wait until the import reports it before you turn the source off.
+A source that stays down keeps its tasks waiting for as long as it does. To clear them, turn the source off: they then end without asking it (chapter checks are skipped, and match searches end saying that the source is gone or turned off). Imported reading that waits for such a source is [given up after a day](import.md#applying-importapply), and placed if its chapters appear later.
 
 Live changes reach clients over `GET /api/v1/events` (server-sent events), filtered per user.
 

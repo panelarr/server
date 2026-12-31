@@ -549,11 +549,12 @@ type Querier interface {
 	// only when there is a chapter to place something on: one they list, or one
 	// up to read_through they haven't marked yet (or, applied before
 	// read_numbers existed, any).
-	// Given up at a source that rested (their deadline is kept, with nothing
-	// pending), and the work has one of those chapters after all: by number, or
-	// by the key of the series' own source (as ChaptersBySourceKey). Or every
-	// attached series was listed without an error while the message still blames
-	// the source (rested_note): then they wait again, to be reported as usual.
+	// Given up (their deadline is kept, with nothing pending; the chapters stay
+	// for good), and either the work has one of those chapters after all, by
+	// number or by the key of the series' own source (as ChaptersBySourceKey),
+	// or its message is out of date (stale): it blames a resting source
+	// (rested_note) though every attached series was listed without an error, or
+	// says that nothing is listed (unlisted_note) though the work has chapters.
 	PlaceableImportItems(ctx context.Context, arg PlaceableImportItemsParams) ([]PlaceableImportItemsRow, error)
 	// After a chapter's file was deleted: a file kept from a joined work (see
 	// docs/joining.md) takes over.
@@ -776,6 +777,7 @@ type Querier interface {
 	// failed, or one that failed for good shortly before. It waits as background
 	// work, unless it was asked for again while it ran.
 	WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error)
+	WorkHasChapters(ctx context.Context, workID uuid.UUID) (bool, error)
 	WorkOfEntry(ctx context.Context, metaEntryID string) (Work, error)
 	WorkProgress(ctx context.Context, arg WorkProgressParams) ([]Progress, error)
 	// A work's matching and first checks that are queued or running (the same

@@ -1487,7 +1487,7 @@ func (q *Queries) LockJoinSeries(ctx context.Context, ids []uuid.UUID) ([]Source
 }
 
 const lockJoinTasks = `-- name: LockJoinTasks :many
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
 WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
     SELECT 'match:' || w.id FROM works w WHERE w.id = ANY($1::uuid[])
     UNION ALL
@@ -1532,6 +1532,7 @@ func (q *Queries) LockJoinTasks(ctx context.Context, ids []uuid.UUID) ([]Task, e
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.UpdatedAt,
+			&i.RunID,
 		); err != nil {
 			return nil, err
 		}

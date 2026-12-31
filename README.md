@@ -63,6 +63,7 @@ Startup settings come from `PANELARR_*` environment variables or flags; everythi
 - [Configuration](docs/configuration.md): settings, logs, health, migrations
 - [AI assistants (MCP)](docs/mcp.md): turning on `/mcp` and connecting Claude
 - [Works and matching](docs/matching.md): one work per actual work, matched to the sources
+- [Updating the library](docs/updates.md): which works are checked for new chapters and when, and following or cancelling an update
 - [Joining works](docs/joining.md): what happens when two works turn out to be one
 - [Reader API](docs/reader.md): pages, progress, settings
 - [Downloads and storage](docs/downloads.md): CBZ files in a shared library, local or S3

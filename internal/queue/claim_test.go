@@ -192,3 +192,80 @@ func TestBusySourceDoesNotHoldUpOthers(t *testing.T) {
 		t.Fatalf("running: %d of the busy source, %d of the other; want 2 and 2 (%v)", busy, other, ids)
 	}
 }
+
+// A kind never takes the workers its limit leaves to others, also when its
+// tasks end while the next ones are being claimed.
+func TestKindLimitHoldsWhenTasksEndDuringAClaim(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	f.q.Workers = 4
+	release, hold := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	f.q.Register("many", queue.Kind{Concurrency: 3, Handler: func(_ context.Context, t *queue.Task) (any, error) {
+		if string(t.Payload) == `{"n": 1}` {
+			<-release
+		} else {
+			<-hold
+		}
+		return nil, nil
+	}})
+	f.q.Register("other", queue.Kind{Handler: func(context.Context, *queue.Task) (any, error) { return nil, nil }})
+	f.start(t)
+	t.Cleanup(func() { free(); close(hold) }) // before the queue stops
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := f.st.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(sql string) (n int) {
+		t.Helper()
+		if err := f.st.Pool.QueryRow(ctx, sql).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	until := func(sql string, want int) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); count(sql) != want; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("waited too long for %d from %s", want, sql)
+			}
+		}
+	}
+	exec(`INSERT INTO tasks (kind, payload) SELECT 'many', '{"n": 1}' FROM generate_series(1, 2)`)
+	until(`SELECT count(*) FROM tasks WHERE state = 'running'`, 2)
+
+	// The claim that takes the next ones stops at its first task.
+	exec(`CREATE FUNCTION gate() RETURNS trigger LANGUAGE plpgsql AS
+		'BEGIN PERFORM pg_advisory_xact_lock(42); RETURN NEW; END'`)
+	exec(`CREATE TRIGGER gate BEFORE UPDATE ON tasks FOR EACH ROW
+		WHEN (NEW.state = 'running' AND NEW.payload @> '{"gate": true}') EXECUTE FUNCTION gate()`)
+	conn, err := f.st.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock_all()`)
+		conn.Release()
+	})
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(42)`); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO tasks (kind, payload, priority) SELECT 'many', '{"gate": true}'::jsonb, 5 FROM generate_series(1, 3)
+		UNION ALL SELECT 'other', '{}'::jsonb, 0`)
+	until(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory'`, 1)
+	free()
+	until(`SELECT count(*) FROM tasks WHERE state = 'succeeded'`, 2)
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock(42)`); err != nil {
+		t.Fatal(err)
+	}
+	until(`SELECT count(*) FROM tasks WHERE kind = 'other' AND state = 'succeeded'`, 1)
+	// The claim that was held took it, too: a task's start is the time of its
+	// claim's transaction.
+	if n := count(`SELECT count(*) FROM tasks WHERE kind = 'other'
+		AND started_at = (SELECT min(started_at) FROM tasks WHERE payload @> '{"gate": true}')`); n != 1 {
+		t.Error("the kind took the worker it was meant to leave free")
+	}
+}

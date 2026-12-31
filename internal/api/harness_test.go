@@ -41,6 +41,7 @@ import (
 	"github.com/panelarr/server/internal/storage"
 	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/storetest"
+	"github.com/panelarr/server/internal/updates"
 	"github.com/panelarr/server/internal/users"
 )
 
@@ -57,6 +58,7 @@ type harness struct {
 	queue   *queue.Queue
 	chs     *chapters.Service
 	jobs    *jobs.Manager
+	updates *updates.Service
 	hub     *events.Hub
 	srv     *httptest.Server
 	dataDir string
@@ -180,7 +182,12 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	}
 	qDone := make(chan struct{})
 	go func() { defer close(qDone); _ = q.Run(runCtx) }()
-	t.Cleanup(func() { stop(); <-qDone; jm.Wait() })
+	up := updates.NewService(st, q, hub, nil)
+	// Runs are followed, but nothing is scheduled.
+	up.Every, up.Delay = 20*time.Millisecond, -1
+	upDone := make(chan struct{})
+	go func() { defer close(upDone); up.Run(runCtx) }()
+	t.Cleanup(func() { stop(); <-qDone; <-upDone; jm.Wait() })
 	deps := Deps{
 		Log:       slog.New(slog.DiscardHandler),
 		Auth:      a,
@@ -201,6 +208,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 		Network:   netSvc,
 		Importer:  imp,
 		Joins:     jn,
+		Updates:   up,
 		Checks: []Check{
 			{Name: "database", Required: true, Run: st.Pool.Ping},
 			{Name: "meta", Run: m.ReadyCheck},
@@ -219,7 +227,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &harness{t: t, st: st, auth: a, users: u, meta: m, metrics: deps.Metrics, queue: q, chs: chs, jobs: jm, hub: hub, srv: srv, release: release, dataDir: dataDir, gate: gate, limits: lim}
+	return &harness{t: t, st: st, auth: a, users: u, meta: m, metrics: deps.Metrics, queue: q, chs: chs, jobs: jm, updates: up, hub: hub, srv: srv, release: release, dataDir: dataDir, gate: gate, limits: lim}
 }
 
 // client is an API client that keeps cookies, sends the CSRF token it was

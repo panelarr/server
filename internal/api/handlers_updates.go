@@ -4,17 +4,12 @@ package api
 
 import (
 	"context"
-	"errors"
 
 	"github.com/panelarr/server/internal/api/apigen"
 	"github.com/panelarr/server/internal/chapters"
-	"github.com/panelarr/server/internal/jobs"
 )
 
 // The updates feed: new chapters across the caller's library.
-
-// updatesJob is the scheduled check of everyone's library.
-const updatesJob = "updates.check"
 
 func downloadState(u chapters.Update) apigen.UpdateItemDownloadState {
 	switch {
@@ -83,40 +78,4 @@ func (s *Server) GetMyUpdates(ctx context.Context, req apigen.GetMyUpdatesReques
 		out.Items = append(out.Items, toUpdateItem(u))
 	}
 	return out, nil
-}
-
-// GetMyUpdatesStatus says how the chapter checks of the caller's library
-// stand.
-func (s *Server) GetMyUpdatesStatus(ctx context.Context, _ apigen.GetMyUpdatesStatusRequestObject) (apigen.GetMyUpdatesStatusResponseObject, error) {
-	works, err := s.deps.Library.VisibleWorks(ctx, s.libraryViewer(ctx))
-	if err != nil {
-		return nil, err
-	}
-	st, err := s.deps.Chapters.ChecksOf(ctx, works)
-	if err != nil {
-		return nil, err
-	}
-	out := apigen.GetMyUpdatesStatus200JSONResponse{LastCheckedAt: st.LastCheckedAt, Checking: st.Checking, Waiting: st.Waiting, Failing: st.Failing}
-	job, err := s.deps.Jobs.Get(ctx, updatesJob)
-	switch {
-	case err == nil:
-		out.NextCheckAt = job.NextRunAt
-	case !errors.Is(err, jobs.ErrNotFound):
-		return nil, err
-	}
-	return out, nil
-}
-
-// RefreshMyUpdates queues chapter checks of the caller's library.
-func (s *Server) RefreshMyUpdates(ctx context.Context, _ apigen.RefreshMyUpdatesRequestObject) (apigen.RefreshMyUpdatesResponseObject, error) {
-	v := s.libraryViewer(ctx)
-	works, err := s.deps.Library.VisibleWorks(ctx, v)
-	if err != nil {
-		return nil, err
-	}
-	n, err := s.deps.Chapters.RefreshWorks(ctx, works, v.UserID)
-	if err != nil {
-		return nil, err
-	}
-	return apigen.RefreshMyUpdates202JSONResponse{Queued: n}, nil
 }

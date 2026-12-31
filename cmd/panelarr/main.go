@@ -42,6 +42,7 @@ import (
 	"github.com/panelarr/server/internal/sso"
 	"github.com/panelarr/server/internal/storage"
 	"github.com/panelarr/server/internal/store"
+	"github.com/panelarr/server/internal/updates"
 	"github.com/panelarr/server/internal/users"
 	"github.com/panelarr/server/internal/webui"
 )
@@ -228,7 +229,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 		log.Warn("finish interrupted joins", "component", "joins", "err", err)
 	}
 	jm := jobs.NewManager(st, hub, m, logging.Component(log, "jobs"))
-	registerJobs(jm, st, authSvc, host, lib, chs, netSvc, metaSvc, jn)
+	up := updates.NewService(st, q, hub, logging.Component(log, "updates"))
+	registerJobs(jm, st, authSvc, host, lib, chs, netSvc, metaSvc, jn, up)
 	if err := jm.Start(ctx); err != nil {
 		return err
 	}
@@ -239,9 +241,12 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 			log.Error("task queue", "component", "queue", "err", err)
 		}
 	}()
+	updatesDone := make(chan struct{})
+	go func() { defer close(updatesDone); up.Run(ctx) }()
 	defer func() {
 		cancel()
 		<-queueDone
+		<-updatesDone
 		jm.Wait()
 	}()
 
@@ -302,6 +307,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 		Storages:       storages,
 		Network:        netSvc,
 		Joins:          jn,
+		Updates:        up,
 		Importer:       imp,
 		SSO:            ssoProvider,
 		MCP:            cfg.MCPEnabled,

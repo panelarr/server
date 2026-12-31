@@ -14,7 +14,7 @@ import (
 )
 
 const activeTasksOf = `-- name: ActiveTasksOf :many
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
 WHERE kind = $1 AND state IN ('queued', 'running') AND payload ->> $2::text = $3::text
 ORDER BY created_at
 `
@@ -55,6 +55,7 @@ func (q *Queries) ActiveTasksOf(ctx context.Context, arg ActiveTasksOfParams) ([
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.UpdatedAt,
+			&i.RunID,
 		); err != nil {
 			return nil, err
 		}
@@ -67,7 +68,7 @@ func (q *Queries) ActiveTasksOf(ctx context.Context, arg ActiveTasksOfParams) ([
 }
 
 const anyTryCandidate = `-- name: AnyTryCandidate :one
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
 WHERE state = 'queued' AND run_after <= now() AND kind = $1 AND limit_key = $2
     AND (priority <= 0 OR updated_at <= $3)
 LIMIT 1
@@ -105,6 +106,7 @@ func (q *Queries) AnyTryCandidate(ctx context.Context, arg AnyTryCandidateParams
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
@@ -112,7 +114,7 @@ func (q *Queries) AnyTryCandidate(ctx context.Context, arg AnyTryCandidateParams
 const cancelQueuedTask = `-- name: CancelQueuedTask :one
 UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
 WHERE id = $1 AND state = 'queued'
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 func (q *Queries) CancelQueuedTask(ctx context.Context, id uuid.UUID) (Task, error) {
@@ -138,12 +140,13 @@ func (q *Queries) CancelQueuedTask(ctx context.Context, id uuid.UUID) (Task, err
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const claimCandidates = `-- name: ClaimCandidates :many
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
 WHERE state = 'queued' AND run_after <= now() AND kind = ANY($1::text[])
     AND limit_key <> ALL(coalesce($2::text[], '{}'))
     AND NOT EXISTS (
@@ -207,6 +210,7 @@ func (q *Queries) ClaimCandidates(ctx context.Context, arg ClaimCandidatesParams
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.UpdatedAt,
+			&i.RunID,
 		); err != nil {
 			return nil, err
 		}
@@ -263,7 +267,7 @@ UPDATE tasks SET
     progress = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN NULL ELSE progress END,
     payload = payload - 'again', last_error = $3, lease_until = NULL, updated_at = now()
 WHERE id = $4
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 type FinishTaskParams struct {
@@ -304,12 +308,13 @@ func (q *Queries) FinishTask(ctx context.Context, arg FinishTaskParams) (Task, e
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const getLiveTaskByDedupeKey = `-- name: GetLiveTaskByDedupeKey :one
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks WHERE dedupe_key = $1 AND state IN ('queued', 'running')
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks WHERE dedupe_key = $1 AND state IN ('queued', 'running')
 `
 
 func (q *Queries) GetLiveTaskByDedupeKey(ctx context.Context, dedupeKey string) (Task, error) {
@@ -335,12 +340,13 @@ func (q *Queries) GetLiveTaskByDedupeKey(ctx context.Context, dedupeKey string) 
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const getTask = `-- name: GetTask :one
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks WHERE id = $1
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks WHERE id = $1
 `
 
 func (q *Queries) GetTask(ctx context.Context, id uuid.UUID) (Task, error) {
@@ -366,16 +372,17 @@ func (q *Queries) GetTask(ctx context.Context, id uuid.UUID) (Task, error) {
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const hurryTask = `-- name: HurryTask :one
-UPDATE tasks SET payload = payload || $1::jsonb, run_after = least(run_after, $2),
+UPDATE tasks SET run_id = CASE WHEN $1::jsonb = '{}' THEN run_id END, payload = (payload - 'no_retry') || $1::jsonb, run_after = least(run_after, $2),
     priority = CASE WHEN $3::integer = 0 THEN priority ELSE greatest(priority, $3::integer) END,
     updated_at = CASE WHEN $3::integer > 0 THEN now() ELSE updated_at END
 WHERE dedupe_key = $4 AND state = 'queued'
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 type HurryTaskParams struct {
@@ -390,7 +397,9 @@ type HurryTaskParams struct {
 // the schedule does, leaves a background task's negative priority. Only a
 // request above that counts as asking now (updated_at), which lets a task
 // through at a source that rests. The payload is laid over the task's own
-// ('{}' keeps it).
+// ('{}' keeps it). With a payload somebody asks for this work itself (Again),
+// so cancelling a run no longer cancels it. Whoever asks, a check of a
+// cancelled run that was cut off gets its tries back ('no_retry').
 func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, hurryTask,
 		arg.Payload,
@@ -419,6 +428,7 @@ func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, err
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
@@ -468,7 +478,7 @@ const insertTask = `-- name: InsertTask :one
 INSERT INTO tasks (kind, payload, dedupe_key, limit_key, priority, max_attempts, run_after, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (dedupe_key) WHERE dedupe_key <> '' AND state IN ('queued', 'running') DO NOTHING
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 type InsertTaskParams struct {
@@ -515,12 +525,13 @@ func (q *Queries) InsertTask(ctx context.Context, arg InsertTaskParams) (Task, e
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const listTasks = `-- name: ListTasks :many
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
 WHERE ($1::text IS NULL OR kind = $1)
   AND ($2::text IS NULL OR state = $2)
   AND ($3::timestamptz IS NULL
@@ -572,6 +583,7 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.UpdatedAt,
+			&i.RunID,
 		); err != nil {
 			return nil, err
 		}
@@ -602,7 +614,7 @@ UPDATE tasks SET state = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE '
     lease_until = NULL, progress = NULL, updated_at = now()
 WHERE state = 'running' AND (lease_until IS NULL OR lease_until < now())
     AND id <> ALL(coalesce($3::uuid[], '{}'))
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 type RequeueExpiredTasksParams struct {
@@ -644,6 +656,7 @@ func (q *Queries) RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTas
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.UpdatedAt,
+			&i.RunID,
 		); err != nil {
 			return nil, err
 		}
@@ -656,14 +669,14 @@ func (q *Queries) RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTas
 }
 
 const requeueTask = `-- name: RequeueTask :one
-UPDATE tasks SET state = 'queued', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
+UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = $1 AND state IN ('failed', 'cancelled')
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 // Retry by hand: a failed or cancelled task runs again with fresh attempts,
-// as something a person asked for.
+// as something a person asked for, and not as a check of a run.
 func (q *Queries) RequeueTask(ctx context.Context, id uuid.UUID) (Task, error) {
 	row := q.db.QueryRow(ctx, requeueTask, id)
 	var i Task
@@ -687,17 +700,19 @@ func (q *Queries) RequeueTask(ctx context.Context, id uuid.UUID) (Task, error) {
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const retryTaskLater = `-- name: RetryTaskLater :one
-UPDATE tasks SET state = 'queued', last_error = $1, lease_until = NULL, progress = NULL, updated_at = now(),
+UPDATE tasks SET state = CASE WHEN payload ? 'no_retry' THEN 'failed' ELSE 'queued' END,
+    finished_at = CASE WHEN payload ? 'no_retry' THEN now() END, last_error = $1, lease_until = NULL, progress = NULL, updated_at = now(),
     -- Asked for again while it ran: don't sit out the back-off.
     run_after = CASE WHEN payload ? 'again' THEN now() ELSE $2::timestamptz END,
     payload = payload - 'again'
 WHERE id = $3
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 type RetryTaskLaterParams struct {
@@ -706,6 +721,7 @@ type RetryTaskLaterParams struct {
 	ID        uuid.UUID
 }
 
+// Except a check whose run was cancelled while it ran ('no_retry'): it fails.
 func (q *Queries) RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error) {
 	row := q.db.QueryRow(ctx, retryTaskLater, arg.LastError, arg.RunAfter, arg.ID)
 	var i Task
@@ -729,16 +745,17 @@ func (q *Queries) RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) 
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const runTaskAgain = `-- name: RunTaskAgain :one
-UPDATE tasks SET payload = payload || $1::jsonb || '{"again": true}',
+UPDATE tasks SET run_id = NULL, payload = (payload - 'no_retry') || $1::jsonb || '{"again": true}',
     priority = CASE WHEN $2::integer = 0 THEN priority ELSE greatest(priority, $2::integer) END,
     updated_at = now()
 WHERE dedupe_key = $3 AND state = 'running'
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 type RunTaskAgainParams struct {
@@ -750,7 +767,7 @@ type RunTaskAgainParams struct {
 // Asked for while it runs, and it may be past reading what changed: it
 // runs once more when it ends (FinishTask, RetryTaskLater), however often
 // this is asked, with this payload laid over its own. The priority rises
-// as in HurryTask.
+// as in HurryTask, and it no longer belongs to a run.
 func (q *Queries) RunTaskAgain(ctx context.Context, arg RunTaskAgainParams) (Task, error) {
 	row := q.db.QueryRow(ctx, runTaskAgain, arg.Payload, arg.Priority, arg.DedupeKey)
 	var i Task
@@ -774,6 +791,7 @@ func (q *Queries) RunTaskAgain(ctx context.Context, arg RunTaskAgainParams) (Tas
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
@@ -798,7 +816,7 @@ UPDATE tasks SET state = 'running', attempts = attempts + 1,
     -- This run starts after whatever asked for one more (RunTaskAgain).
     payload = payload - 'again'
 WHERE id = $2
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 type StartTaskParams struct {
@@ -831,6 +849,7 @@ func (q *Queries) StartTask(ctx context.Context, arg StartTaskParams) (Task, err
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
@@ -866,7 +885,7 @@ func (q *Queries) TaskStats(ctx context.Context) ([]TaskStatsRow, error) {
 }
 
 const tryCandidate = `-- name: TryCandidate :one
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
 WHERE state = 'queued' AND run_after <= now() AND kind = $1 AND limit_key = $2
     AND (priority <= 0 OR updated_at <= $3)
 ORDER BY last_error <> '', random()
@@ -908,6 +927,7 @@ func (q *Queries) TryCandidate(ctx context.Context, arg TryCandidateParams) (Tas
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
@@ -916,7 +936,7 @@ const unclaimTask = `-- name: UnclaimTask :one
 UPDATE tasks SET state = 'queued', attempts = greatest(attempts - 1, 0), run_after = now(),
     lease_until = NULL, progress = NULL, last_error = 'interrupted', updated_at = now()
 WHERE id = $1
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 // Back to the queue without counting the attempt (the server stopped).
@@ -943,17 +963,18 @@ func (q *Queries) UnclaimTask(ctx context.Context, id uuid.UUID) (Task, error) {
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const waitTask = `-- name: WaitTask :one
-UPDATE tasks SET state = 'queued', attempts = greatest(attempts - 1, 0), run_after = now(),
+UPDATE tasks SET state = CASE WHEN payload ? 'no_retry' THEN 'failed' ELSE 'queued' END, attempts = greatest(attempts - 1, 0), run_after = now(),
     priority = CASE WHEN payload ? 'again' THEN priority ELSE least(priority, 0) END, payload = payload - 'again',
     last_error = coalesce($1::text, last_error),
-    lease_until = NULL, progress = NULL, result = NULL, finished_at = NULL, updated_at = now()
-WHERE id = $2 AND state IN ('running', 'failed')
-RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at
+    lease_until = NULL, progress = NULL, result = NULL, finished_at = CASE WHEN payload ? 'no_retry' THEN now() END, updated_at = now()
+WHERE id = $2 AND (state = 'running' OR (state = 'failed' AND NOT payload ? 'no_retry'))
+RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 type WaitTaskParams struct {
@@ -964,7 +985,8 @@ type WaitTaskParams struct {
 // Back to the queue to wait until the source answers again, behind what waits
 // there already and without counting the attempt: a task whose attempt just
 // failed, or one that failed for good shortly before. It waits as background
-// work, unless it was asked for again while it ran.
+// work, unless it was asked for again while it ran. With 'no_retry' it fails
+// (as in RetryTaskLater), or stays failed.
 func (q *Queries) WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, waitTask, arg.LastError, arg.ID)
 	var i Task
@@ -988,12 +1010,13 @@ func (q *Queries) WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.UpdatedAt,
+		&i.RunID,
 	)
 	return i, err
 }
 
 const workStartTasks = `-- name: WorkStartTasks :many
-SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at FROM tasks
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
 WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
         SELECT 'match:' || $1::uuid
         UNION ALL
@@ -1035,6 +1058,7 @@ func (q *Queries) WorkStartTasks(ctx context.Context, workID uuid.UUID) ([]Task,
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.UpdatedAt,
+			&i.RunID,
 		); err != nil {
 			return nil, err
 		}

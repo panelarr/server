@@ -14,6 +14,8 @@ import (
 type Querier interface {
 	// Queued and running tasks of a kind whose payload has field = value.
 	ActiveTasksOf(ctx context.Context, arg ActiveTasksOfParams) ([]Task, error)
+	// The run going on for a user, or for everyone (null).
+	ActiveUpdateRun(ctx context.Context, userID uuid.NullUUID) (UpdateRun, error)
 	AddBookmarks(ctx context.Context, arg AddBookmarksParams) error
 	AddChapterAliases(ctx context.Context, arg AddChapterAliasesParams) error
 	AddCopyAliases(ctx context.Context, arg AddCopyAliasesParams) error
@@ -106,6 +108,11 @@ type Querier interface {
 	CountJoins(ctx context.Context) (CountJoinsRow, error)
 	CountLibraryViews(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountSourcesByPlugin(ctx context.Context) ([]CountSourcesByPluginRow, error)
+	// Counts the items of these runs again and ends the runs with nothing left to
+	// do. What waits for a source that keeps failing doesn't hold a run open.
+	// Going runs without an open item are included: those items may have gone with
+	// their work.
+	CountUpdateRuns(ctx context.Context, ids []uuid.UUID) ([]UpdateRun, error)
 	CountUserIdentitiesAtIssuer(ctx context.Context, arg CountUserIdentitiesAtIssuerParams) (int64, error)
 	CountUsers(ctx context.Context) (int64, error)
 	// Failed works at the sources whose match task waits or runs already.
@@ -213,8 +220,16 @@ type Querier interface {
 	DropResolvedJoin(ctx context.Context, joinedWorkID uuid.UUID) error
 	// The same pair found the other way round.
 	DropReversedJoin(ctx context.Context, arg DropReversedJoinParams) error
+	// The checks of a cancelled run: those another run counts on pass to that run,
+	// queued ones are cancelled, and a running one isn't tried again when it
+	// fails (RetryTaskLater, WaitTask). A run that has finished counts on a check
+	// too while its line is open: it waits for a source that keeps failing. A
+	// run that is going on takes it first. Passing a check on isn't asking for it
+	// (updated_at), which would let it through at a source that rests.
+	DropRunChecks(ctx context.Context, runID uuid.UUID) (int64, error)
 	// Those that weren't found again. What a person rejected stays.
 	DropSuggestions(ctx context.Context, arg DropSuggestionsParams) error
+	EndCancelledUpdateRun(ctx context.Context, id uuid.UUID) (UpdateRun, error)
 	// What a work goes back to when its match is taken back. Works without an
 	// entry have it already, except after some ways back to an older version.
 	EnsureSourceDetails(ctx context.Context, workID uuid.UUID) error
@@ -295,6 +310,7 @@ type Querier interface {
 	GetSourceSeriesByKey(ctx context.Context, arg GetSourceSeriesByKeyParams) (SourceSeries, error)
 	GetStorage(ctx context.Context, id string) (Storage, error)
 	GetTask(ctx context.Context, id uuid.UUID) (Task, error)
+	GetUpdateRun(ctx context.Context, id uuid.UUID) (UpdateRun, error)
 	GetUser(ctx context.Context, id uuid.UUID) (User, error)
 	// The user a provider login is linked to, by issuer and subject only.
 	GetUserByIdentity(ctx context.Context, arg GetUserByIdentityParams) (GetUserByIdentityRow, error)
@@ -315,7 +331,9 @@ type Querier interface {
 	// the schedule does, leaves a background task's negative priority. Only a
 	// request above that counts as asking now (updated_at), which lets a task
 	// through at a source that rests. The payload is laid over the task's own
-	// ('{}' keeps it).
+	// ('{}' keeps it). With a payload somebody asks for this work itself (Again),
+	// so cancelling a run no longer cancels it. Whoever asks, a check of a
+	// cancelled run that was cut off gets its tries back ('no_retry').
 	HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error)
 	// A person asked for this work: raises what still has to happen before it
 	// has chapters (matching it, and the first check of a series) to the
@@ -386,6 +404,8 @@ type Querier interface {
 	InsertTask(ctx context.Context, arg InsertTaskParams) (Task, error)
 	// A work without an entry, and so without a content rating.
 	InsertUnmatchedWork(ctx context.Context, arg InsertUnmatchedWorkParams) (Work, error)
+	// No row while another run for the same library is going on.
+	InsertUpdateRun(ctx context.Context, arg InsertUpdateRunParams) (UpdateRun, error)
 	InsertWorkSourceDetails(ctx context.Context, arg InsertWorkSourceDetailsParams) error
 	// What else must not run meanwhile: moving files while one of the works has
 	// some, and an import with one of the works or their entries.
@@ -409,6 +429,9 @@ type Querier interface {
 	// The chapters of a work a join marked as no "new" ones for a user.
 	KnownChapters(ctx context.Context, arg KnownChaptersParams) ([]uuid.UUID, error)
 	LastJobRuns(ctx context.Context) ([]JobRun, error)
+	// The latest run for everyone of each kind, also one that was skipped or
+	// cancelled: the schedule counts from it.
+	LastUpdateRuns(ctx context.Context) ([]UpdateRun, error)
 	// An attempt that joined nothing and isn't tried again.
 	LeaveJoin(ctx context.Context, arg LeaveJoinParams) error
 	// The chapters of some works, with when their chosen copy was uploaded
@@ -426,6 +449,11 @@ type Querier interface {
 	LibraryWorks(ctx context.Context, userID uuid.UUID) ([]Work, error)
 	// Which of these catalogue entries are in a user's library, as which work.
 	LibraryWorksByEntries(ctx context.Context, arg LibraryWorksByEntriesParams) ([]LibraryWorksByEntriesRow, error)
+	// Gives a run's items the live checks of their series. A check that was there
+	// already is brought forward as in HurryTask. It becomes this run's only if it
+	// belonged to a run that is over: one a person asked for, and the first check
+	// of a series, belong to none and stay so; another active run keeps its own.
+	LinkUpdateItems(ctx context.Context, arg LinkUpdateItemsParams) (int64, error)
 	ListAPIKeysByUser(ctx context.Context, userID uuid.UUID) ([]ApiKey, error)
 	ListAssignments(ctx context.Context) ([]NetworkAssignment, error)
 	ListBookmarks(ctx context.Context, arg ListBookmarksParams) ([]uuid.UUID, error)
@@ -462,6 +490,10 @@ type Querier interface {
 	ListStorages(ctx context.Context) ([]Storage, error)
 	ListSuggestions(ctx context.Context, workID uuid.UUID) ([]WorkEntrySuggestion, error)
 	ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, error)
+	// A run's items by title; with only_works, those of these works.
+	ListUpdateRunItems(ctx context.Context, arg ListUpdateRunItemsParams) ([]ListUpdateRunItemsRow, error)
+	// A user's own runs and, with everyone, those for everyone; newest first.
+	ListUpdateRuns(ctx context.Context, arg ListUpdateRunsParams) ([]ListUpdateRunsRow, error)
 	ListUserIdentities(ctx context.Context, userID uuid.UUID) ([]UserIdentity, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
 	ListWorkSourceMatches(ctx context.Context, workID uuid.UUID) ([]WorkSourceMatch, error)
@@ -505,6 +537,9 @@ type Querier interface {
 	// Whoever adds a series of a source as a work of its own holds this, so that
 	// two people adding it at once share one work.
 	LockSeriesAdd(ctx context.Context, arg LockSeriesAddParams) error
+	// Whoever starts, cancels or settles runs holds this to the end of the
+	// transaction, so none of them sees another's half.
+	LockUpdateRuns(ctx context.Context) error
 	// Every transaction that writes a work's source_series (attach, demote,
 	// candidates) or its chapters takes this first, so that they queue on the
 	// work instead of deadlocking on each other's rows. Single-statement
@@ -561,6 +596,9 @@ type Querier interface {
 	PromoteSpareFile(ctx context.Context, chapterID uuid.UUID) (int64, error)
 	PruneFinishedTasks(ctx context.Context, before *time.Time) (int64, error)
 	PruneJobRuns(ctx context.Context, arg PruneJobRunsParams) (int64, error)
+	// The counts of their runs stay as they were last.
+	PruneUpdateRunItems(ctx context.Context, before time.Time) (int64, error)
+	PruneUpdateRuns(ctx context.Context, before time.Time) (int64, error)
 	PutEntryMatch(ctx context.Context, arg PutEntryMatchParams) error
 	PutEntryRequest(ctx context.Context, arg PutEntryRequestParams) error
 	PutImageRetrySetting(ctx context.Context, arg PutImageRetrySettingParams) (ImageRetrySetting, error)
@@ -571,6 +609,9 @@ type Querier interface {
 	// A rejected entry stays rejected.
 	PutSuggestion(ctx context.Context, arg PutSuggestionParams) error
 	QueueImportAttach(ctx context.Context, importID uuid.UUID) (int64, error)
+	// Queues the checks of a run's items that have none yet, due over the next
+	// spread seconds. A series with a queued or running check gets no second one.
+	QueueUpdateItems(ctx context.Context, arg QueueUpdateItemsParams) error
 	// A work's chapters in reading order, as the chapter list has them.
 	ReadingOrder(ctx context.Context, workID uuid.UUID) ([]ReadingOrderRow, error)
 	// Rows everyone shares. Of chapters and copies that only move, the ID is
@@ -580,6 +621,9 @@ type Querier interface {
 	// kept one that they are combined with.
 	RecordJoinUsers(ctx context.Context, arg RecordJoinUsersParams) error
 	RecordJoinWork(ctx context.Context, arg RecordJoinWorkParams) error
+	RecordSkippedUpdateRun(ctx context.Context, kind string) error
+	// What a check found, in the transaction that stores it.
+	RecordUpdateResult(ctx context.Context, arg RecordUpdateResultParams) error
 	// Two works that are kept apart were found to be one again: only which of them
 	// would stay may have changed.
 	RefreshApart(ctx context.Context, arg RefreshApartParams) (WorkJoin, error)
@@ -609,7 +653,7 @@ type Querier interface {
 	// however late its lease renewals are.
 	RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error)
 	// Retry by hand: a failed or cancelled task runs again with fresh attempts,
-	// as something a person asked for.
+	// as something a person asked for, and not as a check of a run.
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
 	// Items to match again: only those nothing was decided for. With
 	// unanswered, needs_choice takes those with one of these messages only.
@@ -628,13 +672,18 @@ type Querier interface {
 	RetriedTasks(ctx context.Context, retry string) ([]RetriedTasksRow, error)
 	// How a work stands on a source, for a task that asks it again.
 	RetryState(ctx context.Context, arg RetryStateParams) (RetryStateRow, error)
+	// Except a check whose run was cancelled while it ran ('no_retry'): it fails.
 	RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error)
 	// Asked for while it runs, and it may be past reading what changed: it
 	// runs once more when it ends (FinishTask, RetryTaskLater), however often
 	// this is asked, with this payload laid over its own. The priority rises
-	// as in HurryTask.
+	// as in HurryTask, and it no longer belongs to a run.
 	RunTaskAgain(ctx context.Context, arg RunTaskAgainParams) (Task, error)
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
+	// The attached series of the works a run covers. The conditions are looked at
+	// for each person who has a work; one is enough. Without a user that is
+	// everyone, else the user, and only these works of theirs (those they may see).
+	SelectUpdateItems(ctx context.Context, arg SelectUpdateItemsParams) (int64, error)
 	SetAsked(ctx context.Context, arg SetAskedParams) error
 	SetAutoDownload(ctx context.Context, arg SetAutoDownloadParams) (int64, error)
 	// An unnumbered chapter now stands for another copy.
@@ -683,6 +732,19 @@ type Querier interface {
 	SettleJoin(ctx context.Context, id uuid.UUID) error
 	// How matching stands on each source after that.
 	SettleMatchesSince(ctx context.Context, arg SettleMatchesSinceParams) error
+	// Brings the items in line with their checks, and returns the runs of those
+	// that changed. rest_keys and rest_asked are the sources whose checks rest
+	// (as in ClaimCandidates). An item of a cancelled run is over once its check
+	// isn't running, whoever else still waits for that check; only one that was
+	// cut off while it ran ('no_retry') goes on. A failed item is looked at too:
+	// its task may be queued again. A run for everyone doesn't show that a person
+	// counts on the same check: a line that waits stays so when they ask for it,
+	// and none started before the run. In a finished run a queued check waits: the
+	// run would have stayed open for any other, but a restart forgets the rests.
+	// Only the items that change are locked, so that a look at runs that stand
+	// still writes nothing. Items that a check is writing to at this moment are
+	// left for the next time.
+	SettleUpdateItems(ctx context.Context, arg SettleUpdateItemsParams) ([]uuid.UUID, error)
 	// Keeps a work and its list of chapters as they are until the transaction
 	// ends: rebuilding the chapters (LockWork) and deleting the work wait.
 	// Taken before the import's item, as deleting a work locks them in that
@@ -775,7 +837,8 @@ type Querier interface {
 	// Back to the queue to wait until the source answers again, behind what waits
 	// there already and without counting the attempt: a task whose attempt just
 	// failed, or one that failed for good shortly before. It waits as background
-	// work, unless it was asked for again while it ran.
+	// work, unless it was asked for again while it ran. With 'no_retry' it fails
+	// (as in RetryTaskLater), or stays failed.
 	WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error)
 	WorkHasChapters(ctx context.Context, workID uuid.UUID) (bool, error)
 	WorkOfEntry(ctx context.Context, metaEntryID string) (Work, error)

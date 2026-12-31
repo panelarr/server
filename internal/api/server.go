@@ -35,6 +35,7 @@ import (
 	"github.com/panelarr/server/internal/sso"
 	"github.com/panelarr/server/internal/storage"
 	"github.com/panelarr/server/internal/store"
+	"github.com/panelarr/server/internal/updates"
 	"github.com/panelarr/server/internal/users"
 )
 
@@ -71,6 +72,7 @@ type Deps struct {
 	Network   *network.Service
 	Importer  *importer.Service
 	Joins     *joins.Service
+	Updates   *updates.Service
 	// SSO signs users in with an OpenID Connect provider; nil when single
 	// sign-on isn't configured (the default): its endpoints then answer
 	// 404.

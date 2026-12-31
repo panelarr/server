@@ -85,7 +85,9 @@ WHERE id = @id
 RETURNING *;
 
 -- name: RetryTaskLater :one
-UPDATE tasks SET state = 'queued', last_error = @last_error, lease_until = NULL, progress = NULL, updated_at = now(),
+-- Except a check whose run was cancelled while it ran ('no_retry'): it fails.
+UPDATE tasks SET state = CASE WHEN payload ? 'no_retry' THEN 'failed' ELSE 'queued' END,
+    finished_at = CASE WHEN payload ? 'no_retry' THEN now() END, last_error = @last_error, lease_until = NULL, progress = NULL, updated_at = now(),
     -- Asked for again while it ran: don't sit out the back-off.
     run_after = CASE WHEN payload ? 'again' THEN now() ELSE @run_after::timestamptz END,
     payload = payload - 'again'
@@ -96,12 +98,13 @@ RETURNING *;
 -- Back to the queue to wait until the source answers again, behind what waits
 -- there already and without counting the attempt: a task whose attempt just
 -- failed, or one that failed for good shortly before. It waits as background
--- work, unless it was asked for again while it ran.
-UPDATE tasks SET state = 'queued', attempts = greatest(attempts - 1, 0), run_after = now(),
+-- work, unless it was asked for again while it ran. With 'no_retry' it fails
+-- (as in RetryTaskLater), or stays failed.
+UPDATE tasks SET state = CASE WHEN payload ? 'no_retry' THEN 'failed' ELSE 'queued' END, attempts = greatest(attempts - 1, 0), run_after = now(),
     priority = CASE WHEN payload ? 'again' THEN priority ELSE least(priority, 0) END, payload = payload - 'again',
     last_error = coalesce(sqlc.narg(last_error)::text, last_error),
-    lease_until = NULL, progress = NULL, result = NULL, finished_at = NULL, updated_at = now()
-WHERE id = @id AND state IN ('running', 'failed')
+    lease_until = NULL, progress = NULL, result = NULL, finished_at = CASE WHEN payload ? 'no_retry' THEN now() END, updated_at = now()
+WHERE id = @id AND (state = 'running' OR (state = 'failed' AND NOT payload ? 'no_retry'))
 RETURNING *;
 
 -- name: CountAtRest :one
@@ -125,8 +128,8 @@ RETURNING *;
 
 -- name: RequeueTask :one
 -- Retry by hand: a failed or cancelled task runs again with fresh attempts,
--- as something a person asked for.
-UPDATE tasks SET state = 'queued', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
+-- as something a person asked for, and not as a check of a run.
+UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = @id AND state IN ('failed', 'cancelled')
 RETURNING *;
@@ -164,8 +167,10 @@ RETURNING *;
 -- the schedule does, leaves a background task's negative priority. Only a
 -- request above that counts as asking now (updated_at), which lets a task
 -- through at a source that rests. The payload is laid over the task's own
--- ('{}' keeps it).
-UPDATE tasks SET payload = payload || @payload::jsonb, run_after = least(run_after, @run_after),
+-- ('{}' keeps it). With a payload somebody asks for this work itself (Again),
+-- so cancelling a run no longer cancels it. Whoever asks, a check of a
+-- cancelled run that was cut off gets its tries back ('no_retry').
+UPDATE tasks SET run_id = CASE WHEN @payload::jsonb = '{}' THEN run_id END, payload = (payload - 'no_retry') || @payload::jsonb, run_after = least(run_after, @run_after),
     priority = CASE WHEN @priority::integer = 0 THEN priority ELSE greatest(priority, @priority::integer) END,
     updated_at = CASE WHEN @priority::integer > 0 THEN now() ELSE updated_at END
 WHERE dedupe_key = @dedupe_key AND state = 'queued'
@@ -175,8 +180,8 @@ RETURNING *;
 -- Asked for while it runs, and it may be past reading what changed: it
 -- runs once more when it ends (FinishTask, RetryTaskLater), however often
 -- this is asked, with this payload laid over its own. The priority rises
--- as in HurryTask.
-UPDATE tasks SET payload = payload || @payload::jsonb || '{"again": true}',
+-- as in HurryTask, and it no longer belongs to a run.
+UPDATE tasks SET run_id = NULL, payload = (payload - 'no_retry') || @payload::jsonb || '{"again": true}',
     priority = CASE WHEN @priority::integer = 0 THEN priority ELSE greatest(priority, @priority::integer) END,
     updated_at = now()
 WHERE dedupe_key = @dedupe_key AND state = 'running'

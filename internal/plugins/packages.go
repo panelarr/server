@@ -140,17 +140,35 @@ func (h *Host) SetPackageLanguages(ctx context.Context, id, pkg string, langs []
 		return nil, err
 	}
 	h.log.InfoContext(ctx, "package languages changed", "component", "audit", "plugin", id, "package", pkg, "langs", langs)
-	h.packageChanged(ctx, id)
+	h.packageChanged(ctx, id, pkg)
 	return res.GetPackage(), nil
 }
 
 // packageChanged syncs a plugin now and a little later, after one of its
-// packages changed.
-func (h *Host) packageChanged(ctx context.Context, id string) {
+// packages changed, and lets the work that rests at the package's sources go
+// on: changing the package is how an admin repairs one.
+func (h *Host) packageChanged(ctx context.Context, id, pkg string) {
 	if _, err := h.Sync(ctx, id); err != nil {
 		h.log.WarnContext(ctx, "sync after a package change", "plugin", id, "err", err)
 	}
 	h.scheduleFollowUp(id)
+	rows, err := h.st.ListSources(ctx)
+	if err != nil {
+		h.log.WarnContext(ctx, "sources of a changed package", "plugin", id, "package", pkg, "err", err)
+		return
+	}
+	for _, r := range rows {
+		if r.Source.PluginID == id && r.Source.PackageID == pkg {
+			h.endRests(r.Source.ID)
+		}
+	}
+}
+
+// endRests lets the work that rests at a source be tried afresh.
+func (h *Host) endRests(sourceID string) {
+	if h.queue != nil {
+		h.queue.EndRests("source:" + sourceID)
+	}
 }
 
 // RegisterPackageTasks lets q run package tasks, one at a time.
@@ -250,7 +268,7 @@ func (h *Host) handlePackage(ctx context.Context, t *queue.Task) (any, error) {
 	}
 	h.log.InfoContext(ctx, "package changed", "component", "audit", "action", p.Action, "plugin", p.PluginID, "package", p.PackageID,
 		"version", pkg.GetInstalledVersion())
-	h.packageChanged(ctx, p.PluginID)
+	h.packageChanged(ctx, p.PluginID, p.PackageID)
 	out := map[string]string{"plugin_id": p.PluginID, "package_id": p.PackageID, "action": p.Action}
 	if v := pkg.GetInstalledVersion(); v != "" {
 		out["version"] = v
@@ -375,7 +393,7 @@ func (h *Host) ReloadPackage(ctx context.Context, id, pkg string) (*sourcev1.Pac
 		return nil, err
 	}
 	h.log.InfoContext(ctx, "package reloaded", "component", "audit", "plugin", id, "package", pkg)
-	h.packageChanged(ctx, id)
+	h.packageChanged(ctx, id, pkg)
 	return res.GetPackage(), nil
 }
 

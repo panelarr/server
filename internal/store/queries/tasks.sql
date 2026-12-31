@@ -43,6 +43,15 @@ ORDER BY last_error <> '', random()
 LIMIT 1
 FOR UPDATE SKIP LOCKED;
 
+-- name: AnyTryCandidate :one
+-- TryCandidate for a source with no slot free: nothing can start, so the
+-- first one found stands in line for a slot and the rest aren't read.
+SELECT * FROM tasks
+WHERE state = 'queued' AND run_after <= now() AND kind = @kind AND limit_key = @limit_key
+    AND (priority <= 0 OR updated_at <= @asked)
+LIMIT 1
+FOR UPDATE SKIP LOCKED;
+
 -- name: StartTask :one
 -- Leases are written and compared by the database's clock, so that of the
 -- machine running the task doesn't matter.
@@ -203,17 +212,15 @@ WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(A
     AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
 RETURNING kind;
 
--- name: WorkStartLive :one
--- Whether a work's matching or a first check of it is queued or running
--- (the same tasks as HurryWorkStart): until then it may have no chapters
--- only because its turn hasn't come.
-SELECT EXISTS (
-    SELECT 1 FROM tasks
-    WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
-            SELECT 'match:' || sqlc.arg(work_id)::uuid
-            UNION ALL
-            SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = sqlc.arg(work_id)::uuid
-            UNION ALL
-            SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = sqlc.arg(work_id)::uuid))
-        AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
-);
+-- name: WorkStartTasks :many
+-- A work's matching and first checks that are queued or running (the same
+-- tasks as HurryWorkStart): until they end it may have no chapters only
+-- because its turn hasn't come.
+SELECT * FROM tasks
+WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+        SELECT 'match:' || sqlc.arg(work_id)::uuid
+        UNION ALL
+        SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = sqlc.arg(work_id)::uuid
+        UNION ALL
+        SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = sqlc.arg(work_id)::uuid))
+    AND (kind <> 'update.series' OR payload ->> 'first' = 'true');

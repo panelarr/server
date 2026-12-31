@@ -67,6 +67,50 @@ func (q *Queries) ActiveTasksOf(ctx context.Context, arg ActiveTasksOfParams) ([
 	return items, nil
 }
 
+const anyTryCandidate = `-- name: AnyTryCandidate :one
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
+WHERE state = 'queued' AND run_after <= now() AND kind = $1 AND limit_key = $2
+    AND (priority <= 0 OR updated_at <= $3)
+LIMIT 1
+FOR UPDATE SKIP LOCKED
+`
+
+type AnyTryCandidateParams struct {
+	Kind     string
+	LimitKey string
+	Asked    time.Time
+}
+
+// TryCandidate for a source with no slot free: nothing can start, so the
+// first one found stands in line for a slot and the rest aren't read.
+func (q *Queries) AnyTryCandidate(ctx context.Context, arg AnyTryCandidateParams) (Task, error) {
+	row := q.db.QueryRow(ctx, anyTryCandidate, arg.Kind, arg.LimitKey, arg.Asked)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Payload,
+		&i.DedupeKey,
+		&i.LimitKey,
+		&i.Priority,
+		&i.State,
+		&i.Attempts,
+		&i.MaxAttempts,
+		&i.RunAfter,
+		&i.LeaseUntil,
+		&i.LastError,
+		&i.Progress,
+		&i.Result,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.UpdatedAt,
+		&i.RunID,
+	)
+	return i, err
+}
+
 const cancelQueuedTask = `-- name: CancelQueuedTask :one
 UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
 WHERE id = $1 AND state = 'queued'
@@ -970,25 +1014,57 @@ func (q *Queries) WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error
 	return i, err
 }
 
-const workStartLive = `-- name: WorkStartLive :one
-SELECT EXISTS (
-    SELECT 1 FROM tasks
-    WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
-            SELECT 'match:' || $1::uuid
-            UNION ALL
-            SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = $1::uuid
-            UNION ALL
-            SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = $1::uuid))
-        AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
-)
+const workStartTasks = `-- name: WorkStartTasks :many
+SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
+WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
+        SELECT 'match:' || $1::uuid
+        UNION ALL
+        SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = $1::uuid
+        UNION ALL
+        SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = $1::uuid))
+    AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
 `
 
-// Whether a work's matching or a first check of it is queued or running
-// (the same tasks as HurryWorkStart): until then it may have no chapters
-// only because its turn hasn't come.
-func (q *Queries) WorkStartLive(ctx context.Context, workID uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, workStartLive, workID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+// A work's matching and first checks that are queued or running (the same
+// tasks as HurryWorkStart): until they end it may have no chapters only
+// because its turn hasn't come.
+func (q *Queries) WorkStartTasks(ctx context.Context, workID uuid.UUID) ([]Task, error) {
+	rows, err := q.db.Query(ctx, workStartTasks, workID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Task{}
+	for rows.Next() {
+		var i Task
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Payload,
+			&i.DedupeKey,
+			&i.LimitKey,
+			&i.Priority,
+			&i.State,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAfter,
+			&i.LeaseUntil,
+			&i.LastError,
+			&i.Progress,
+			&i.Result,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.UpdatedAt,
+			&i.RunID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

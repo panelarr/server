@@ -645,7 +645,18 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 		if !slices.Contains(kinds, work.kind) || fullKeys[work.key] || !fits(work.kind) {
 			continue
 		}
-		t, err := dbq.TryCandidate(ctx, db.TryCandidateParams{Kind: work.kind, LimitKey: work.key, Asked: asked})
+		pick := db.TryCandidateParams{Kind: work.kind, LimitKey: work.key, Asked: asked}
+		// Picking the try reads every waiting task of the source: only once it
+		// has a slot free. Until then any of them stands in line for one.
+		var (
+			t   db.Task
+			err error
+		)
+		if q.limits.For(work.key).Free() {
+			t, err = dbq.TryCandidate(ctx, pick)
+		} else {
+			t, err = dbq.AnyTryCandidate(ctx, db.AnyTryCandidateParams(pick))
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // none waits
 		}

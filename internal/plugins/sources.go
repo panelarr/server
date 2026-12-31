@@ -567,5 +567,6 @@ func (h *Host) SetSettings(ctx context.Context, id string, values map[string]any
 	}
 	slices.Sort(keys)
 	h.log.InfoContext(ctx, "source settings changed", "component", "audit", "source", id, "keys", keys)
+	h.endRests(id)
 	return SourceSettings{Schema: schema, Values: shown(schema, res.GetValues().AsMap())}, nil
 }

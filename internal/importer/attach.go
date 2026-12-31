@@ -201,7 +201,7 @@ func (s *Service) attachQueuedItem(ctx context.Context, m *matcher, it db.Import
 	}
 	if set.Attach == "" && set.Pending > 0 {
 		// The chapters may be known already; else as after apply.
-		if _, _, err := s.placePending(ctx, it.ImportID, it.Idx); err != nil {
+		if _, _, err := s.placePending(ctx, it.ImportID, it.Idx, false); err != nil {
 			s.log.WarnContext(ctx, "place imported chapters after attaching", "import", it.ImportID, "idx", it.Idx, "err", err)
 		}
 	}
@@ -310,9 +310,9 @@ func reviveChapters(set *db.SetImportItemAttachParams, cur db.ImportItem) error 
 			return err
 		}
 	}
-	back := 0
+	back, givenUp := 0, len(waiting)
 	if cur.Pending == 0 {
-		back = len(waiting) // given up
+		back = givenUp
 	}
 	for _, c := range all {
 		if c.Number < 0 {
@@ -327,8 +327,12 @@ func reviveChapters(set *db.SetImportItemAttachParams, cur db.ImportItem) error 
 	if err != nil {
 		return err
 	}
-	set.Message = dropNote(set.Message, fmt.Sprintf(whyNotPlacedFmt, cur.Unplaced))
-	set.Unplaced = max(cur.Unplaced-int32(back), 0) //nolint:gosec // a series' chapters
+	set.Message = dropNote(set.Message, whyResting)
+	if cur.Pending != 0 {
+		givenUp = 0
+	}
+	set.Message = dropGivenUp(set.Message, cur.Unplaced, int32(givenUp)) //nolint:gosec // a series' chapters
+	set.Unplaced = max(cur.Unplaced-int32(back), 0)                      //nolint:gosec // a series' chapters
 	if set.Unplaced > 0 {
 		set.Message = joinMessage(set.Message, fmt.Sprintf(whyNotPlacedFmt, set.Unplaced))
 	}

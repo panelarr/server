@@ -159,6 +159,15 @@ func (q *Queue) EndRests(key string) {
 	q.poke()
 }
 
+// Waits says whether a task's work rests and the task waits for that to end:
+// no person asked for it since the latest failure.
+func (q *Queue) Waits(t *db.Task) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	r := q.rests[restKey{t.Kind, t.LimitKey}]
+	return r != nil && r.resting() && !askedSince(t, r.asked)
+}
+
 // restView is what a claim has to know about the rests.
 type restView struct {
 	// The work whose waiting tasks are left out, in the form of the query.

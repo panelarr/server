@@ -275,6 +275,13 @@ func (k *Key) TryAcquire() bool {
 	return true
 }
 
+// Free says whether TryAcquire would get a slot now.
+func (k *Key) Free() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.kept || k.used < k.size
+}
+
 // ReleaseQueued frees a slot taken with TryAcquire.
 func (k *Key) ReleaseQueued() { k.release(false) }
 

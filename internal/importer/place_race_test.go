@@ -72,7 +72,7 @@ func (f raceFixture) item(t *testing.T) db.ImportItem {
 func (f raceFixture) placedOnce(t *testing.T) {
 	t.Helper()
 	waitFor(t, "chapter 1 to be placed", func() bool { return f.item(t).Pending == 0 })
-	if _, _, err := f.n.imp.placePending(context.Background(), f.imp.ID, 0); err != nil {
+	if _, _, err := f.n.imp.placePending(context.Background(), f.imp.ID, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	if it := f.item(t); it.Placed != 1 || it.Unplaced != 0 || it.Result != ResultApplied {
@@ -206,8 +206,8 @@ func TestApplySurvivesAFailedSecondLook(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the work's match to end", func() bool {
-		live, err := f.st.WorkStartLive(ctx, f.item(t).WorkID.UUID)
-		return err == nil && !live
+		tasks, err := f.st.WorkStartTasks(ctx, f.item(t).WorkID.UUID)
+		return err == nil && len(tasks) == 0
 	})
 	f.exec(t, `UPDATE tasks SET run_after = now() WHERE id = $1`, retry.ID)
 	f.placedOnce(t)

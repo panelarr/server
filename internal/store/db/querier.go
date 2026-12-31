@@ -543,7 +543,9 @@ type Querier interface {
 	// Every transaction that writes a work's source_series (attach, demote,
 	// candidates) or its chapters takes this first, so that they queue on the
 	// work instead of deadlocking on each other's rows. Single-statement
-	// writes outside a transaction need not.
+	// writes outside a transaction need not, unless they can insert a row that
+	// refers to the work: the foreign key locks the work after the row is in,
+	// so such a statement locks it first (UpsertWorkSourceMatch).
 	LockWork(ctx context.Context, id uuid.UUID) error
 	// Matching a work without a metadata entry later (docs/matching.md). Whoever
 	// changes a work's entry, or what is open for it, holds the work's lock.
@@ -830,6 +832,11 @@ type Querier interface {
 	// its state when matching finds it again.
 	UpsertSourceSeries(ctx context.Context, arg UpsertSourceSeriesParams) (SourceSeries, error)
 	UpsertWork(ctx context.Context, arg UpsertWorkParams) (UpsertWorkRow, error)
+	// The subquery locks the work before the row is written. The foreign key
+	// would lock it only afterwards, and a writer outside a transaction would
+	// then hold the row while waiting for whoever has the work (LockWork) and is
+	// about to write the same row: a deadlock. Of a work that is gone the
+	// subquery returns null, which the column refuses.
 	UpsertWorkSourceMatch(ctx context.Context, arg UpsertWorkSourceMatchParams) error
 	UsersByID(ctx context.Context, ids []uuid.UUID) ([]User, error)
 	// Which of the given users have a linked login.

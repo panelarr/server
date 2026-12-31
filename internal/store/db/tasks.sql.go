@@ -334,7 +334,7 @@ func (q *Queries) GetTask(ctx context.Context, id uuid.UUID) (Task, error) {
 }
 
 const hurryTask = `-- name: HurryTask :one
-UPDATE tasks SET payload = payload || $1::jsonb, run_after = least(run_after, $2),
+UPDATE tasks SET run_id = CASE WHEN $1::jsonb = '{}' THEN run_id END, payload = payload || $1::jsonb, run_after = least(run_after, $2),
     priority = CASE WHEN $3::integer = 0 THEN priority ELSE greatest(priority, $3::integer) END,
     updated_at = CASE WHEN $3::integer > 0 THEN now() ELSE updated_at END
 WHERE dedupe_key = $4 AND state = 'queued'
@@ -353,7 +353,8 @@ type HurryTaskParams struct {
 // the schedule does, leaves a background task's negative priority. Only a
 // request above that counts as asking now (updated_at), which lets a task
 // through at a source that rests. The payload is laid over the task's own
-// ('{}' keeps it).
+// ('{}' keeps it). With a payload somebody asks for this work itself (Again),
+// so cancelling a run no longer cancels it.
 func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, hurryTask,
 		arg.Payload,
@@ -623,14 +624,14 @@ func (q *Queries) RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTas
 }
 
 const requeueTask = `-- name: RequeueTask :one
-UPDATE tasks SET state = 'queued', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
+UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = $1 AND state IN ('failed', 'cancelled')
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 // Retry by hand: a failed or cancelled task runs again with fresh attempts,
-// as something a person asked for.
+// as something a person asked for, and not as a check of a run.
 func (q *Queries) RequeueTask(ctx context.Context, id uuid.UUID) (Task, error) {
 	row := q.db.QueryRow(ctx, requeueTask, id)
 	var i Task
@@ -660,7 +661,8 @@ func (q *Queries) RequeueTask(ctx context.Context, id uuid.UUID) (Task, error) {
 }
 
 const retryTaskLater = `-- name: RetryTaskLater :one
-UPDATE tasks SET state = 'queued', last_error = $1, lease_until = NULL, progress = NULL, updated_at = now(),
+UPDATE tasks SET state = CASE WHEN payload ? 'no_retry' THEN 'failed' ELSE 'queued' END,
+    finished_at = CASE WHEN payload ? 'no_retry' THEN now() END, last_error = $1, lease_until = NULL, progress = NULL, updated_at = now(),
     -- Asked for again while it ran: don't sit out the back-off.
     run_after = CASE WHEN payload ? 'again' THEN now() ELSE $2::timestamptz END,
     payload = payload - 'again'
@@ -674,6 +676,7 @@ type RetryTaskLaterParams struct {
 	ID        uuid.UUID
 }
 
+// Except a check whose run was cancelled while it ran ('no_retry'): it fails.
 func (q *Queries) RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error) {
 	row := q.db.QueryRow(ctx, retryTaskLater, arg.LastError, arg.RunAfter, arg.ID)
 	var i Task
@@ -703,7 +706,7 @@ func (q *Queries) RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) 
 }
 
 const runTaskAgain = `-- name: RunTaskAgain :one
-UPDATE tasks SET payload = payload || $1::jsonb || '{"again": true}',
+UPDATE tasks SET run_id = NULL, payload = (payload - 'no_retry') || $1::jsonb || '{"again": true}',
     priority = CASE WHEN $2::integer = 0 THEN priority ELSE greatest(priority, $2::integer) END,
     updated_at = now()
 WHERE dedupe_key = $3 AND state = 'running'
@@ -719,7 +722,7 @@ type RunTaskAgainParams struct {
 // Asked for while it runs, and it may be past reading what changed: it
 // runs once more when it ends (FinishTask, RetryTaskLater), however often
 // this is asked, with this payload laid over its own. The priority rises
-// as in HurryTask.
+// as in HurryTask, and it no longer belongs to a run.
 func (q *Queries) RunTaskAgain(ctx context.Context, arg RunTaskAgainParams) (Task, error) {
 	row := q.db.QueryRow(ctx, runTaskAgain, arg.Payload, arg.Priority, arg.DedupeKey)
 	var i Task
@@ -921,11 +924,11 @@ func (q *Queries) UnclaimTask(ctx context.Context, id uuid.UUID) (Task, error) {
 }
 
 const waitTask = `-- name: WaitTask :one
-UPDATE tasks SET state = 'queued', attempts = greatest(attempts - 1, 0), run_after = now(),
+UPDATE tasks SET state = CASE WHEN payload ? 'no_retry' THEN 'failed' ELSE 'queued' END, attempts = greatest(attempts - 1, 0), run_after = now(),
     priority = CASE WHEN payload ? 'again' THEN priority ELSE least(priority, 0) END, payload = payload - 'again',
     last_error = coalesce($1::text, last_error),
-    lease_until = NULL, progress = NULL, result = NULL, finished_at = NULL, updated_at = now()
-WHERE id = $2 AND state IN ('running', 'failed')
+    lease_until = NULL, progress = NULL, result = NULL, finished_at = CASE WHEN payload ? 'no_retry' THEN now() END, updated_at = now()
+WHERE id = $2 AND (state = 'running' OR (state = 'failed' AND NOT payload ? 'no_retry'))
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
@@ -937,7 +940,8 @@ type WaitTaskParams struct {
 // Back to the queue to wait until the source answers again, behind what waits
 // there already and without counting the attempt: a task whose attempt just
 // failed, or one that failed for good shortly before. It waits as background
-// work, unless it was asked for again while it ran.
+// work, unless it was asked for again while it ran. With 'no_retry' it fails
+// (as in RetryTaskLater), or stays failed.
 func (q *Queries) WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, waitTask, arg.LastError, arg.ID)
 	var i Task

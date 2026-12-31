@@ -217,8 +217,13 @@ type Querier interface {
 	DropResolvedJoin(ctx context.Context, joinedWorkID uuid.UUID) error
 	// The same pair found the other way round.
 	DropReversedJoin(ctx context.Context, arg DropReversedJoinParams) error
+	// The checks of a cancelled run: those another active run counts on pass to
+	// that run, queued ones are cancelled, and a running one isn't tried again
+	// when it fails (RetryTaskLater, WaitTask).
+	DropRunChecks(ctx context.Context, runID uuid.UUID) (int64, error)
 	// Those that weren't found again. What a person rejected stays.
 	DropSuggestions(ctx context.Context, arg DropSuggestionsParams) error
+	EndCancelledUpdateRun(ctx context.Context, id uuid.UUID) (UpdateRun, error)
 	// What a work goes back to when its match is taken back. Works without an
 	// entry have it already, except after some ways back to an older version.
 	EnsureSourceDetails(ctx context.Context, workID uuid.UUID) error
@@ -320,7 +325,8 @@ type Querier interface {
 	// the schedule does, leaves a background task's negative priority. Only a
 	// request above that counts as asking now (updated_at), which lets a task
 	// through at a source that rests. The payload is laid over the task's own
-	// ('{}' keeps it).
+	// ('{}' keeps it). With a payload somebody asks for this work itself (Again),
+	// so cancelling a run no longer cancels it.
 	HurryTask(ctx context.Context, arg HurryTaskParams) (Task, error)
 	// A person asked for this work: raises what still has to happen before it
 	// has chapters (matching it, and the first check of a series) to the
@@ -634,7 +640,7 @@ type Querier interface {
 	// however late its lease renewals are.
 	RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error)
 	// Retry by hand: a failed or cancelled task runs again with fresh attempts,
-	// as something a person asked for.
+	// as something a person asked for, and not as a check of a run.
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
 	// Items to match again: only those nothing was decided for. With
 	// unanswered, needs_choice takes those with one of these messages only.
@@ -653,11 +659,12 @@ type Querier interface {
 	RetriedTasks(ctx context.Context, retry string) ([]RetriedTasksRow, error)
 	// How a work stands on a source, for a task that asks it again.
 	RetryState(ctx context.Context, arg RetryStateParams) (RetryStateRow, error)
+	// Except a check whose run was cancelled while it ran ('no_retry'): it fails.
 	RetryTaskLater(ctx context.Context, arg RetryTaskLaterParams) (Task, error)
 	// Asked for while it runs, and it may be past reading what changed: it
 	// runs once more when it ends (FinishTask, RetryTaskLater), however often
 	// this is asked, with this payload laid over its own. The priority rises
-	// as in HurryTask.
+	// as in HurryTask, and it no longer belongs to a run.
 	RunTaskAgain(ctx context.Context, arg RunTaskAgainParams) (Task, error)
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
 	// The attached series of the works a run covers. The conditions are looked at
@@ -812,7 +819,8 @@ type Querier interface {
 	// Back to the queue to wait until the source answers again, behind what waits
 	// there already and without counting the attempt: a task whose attempt just
 	// failed, or one that failed for good shortly before. It waits as background
-	// work, unless it was asked for again while it ran.
+	// work, unless it was asked for again while it ran. With 'no_retry' it fails
+	// (as in RetryTaskLater), or stays failed.
 	WaitTask(ctx context.Context, arg WaitTaskParams) (Task, error)
 	WorkOfEntry(ctx context.Context, metaEntryID string) (Work, error)
 	WorkProgress(ctx context.Context, arg WorkProgressParams) ([]Progress, error)

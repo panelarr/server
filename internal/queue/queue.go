@@ -875,6 +875,9 @@ func (q *Queue) finish(t db.Task, result any, err error, answer Answer, cancelle
 		q.log.Error("record task outcome", "task", t.ID, "err", ferr)
 		return outcome
 	}
+	if out.State == StateFailed {
+		outcome = StateFailed // also one that was to be tried again, but may not
+	}
 	if outcome == StateFailed {
 		args := []any{"task", t.ID, "kind", t.Kind, "attempts", t.Attempts, "err", err}
 		if k, ok := q.kinds[t.Kind]; ok && k.LogAttrs != nil {

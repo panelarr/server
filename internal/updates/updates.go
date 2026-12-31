@@ -4,7 +4,7 @@
 // for new chapters, for everyone (on a schedule, or started by an admin) or
 // for one user's library. A run is a record with one line per series. The
 // checks themselves are the chapters package's tasks: a run queues them, and
-// its lines follow them.
+// its lines follow them. The rules are in docs/updates.md.
 package updates
 
 import (
@@ -57,7 +57,7 @@ var (
 	ErrNotRunning = errors.New("updates: the run has ended")
 )
 
-// Service follows runs.
+// Service starts, follows and cancels runs.
 type Service struct {
 	st    *store.Store
 	queue *queue.Queue
@@ -68,6 +68,9 @@ type Service struct {
 	// Every is the shortest time between two looks at the runs, and so between
 	// two events of a run. Idle is the longest, without a sign of a change.
 	Every, Idle time.Duration
+	// Delay is how long after the start the schedule begins: the sources'
+	// plugins connect first. Negative: there is no schedule.
+	Delay time.Duration
 
 	wake chan struct{}
 	mu   sync.Mutex
@@ -81,7 +84,7 @@ func NewService(st *store.Store, q *queue.Queue, hub *events.Hub, log *slog.Logg
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
-		st: st, queue: q, hub: hub, log: log, now: time.Now, Every: time.Second, Idle: 10 * time.Second,
+		st: st, queue: q, hub: hub, log: log, now: time.Now, Every: time.Second, Idle: 10 * time.Second, Delay: time.Minute,
 		wake: make(chan struct{}, 1), changed: map[uuid.UUID]db.UpdateRun{},
 	}
 }
@@ -93,15 +96,21 @@ func (s *Service) poke() {
 	}
 }
 
-// Run follows the runs until ctx ends. Nothing
+// Run follows the runs and starts the scheduled ones, until ctx ends. Nothing
 // of a run is only in memory, so it goes on after a restart where it stopped.
 func (s *Service) Run(ctx context.Context) {
 	if s.hub != nil {
 		go s.listen(ctx)
 	}
+	begin := time.Now()
 	for {
 		if err := s.settle(ctx); err != nil && ctx.Err() == nil {
 			s.log.WarnContext(ctx, "follow library updates", "err", err)
+		}
+		if s.Delay >= 0 && time.Since(begin) >= s.Delay {
+			if err := s.schedule(ctx); err != nil && ctx.Err() == nil {
+				s.log.WarnContext(ctx, "start scheduled library updates", "err", err)
+			}
 		}
 		s.publish()
 		select {

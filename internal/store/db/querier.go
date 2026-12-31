@@ -391,6 +391,8 @@ type Querier interface {
 	InsertTask(ctx context.Context, arg InsertTaskParams) (Task, error)
 	// A work without an entry, and so without a content rating.
 	InsertUnmatchedWork(ctx context.Context, arg InsertUnmatchedWorkParams) (Work, error)
+	// No row while another run for the same library is going on.
+	InsertUpdateRun(ctx context.Context, arg InsertUpdateRunParams) (UpdateRun, error)
 	InsertWorkSourceDetails(ctx context.Context, arg InsertWorkSourceDetailsParams) error
 	// What else must not run meanwhile: moving files while one of the works has
 	// some, and an import with one of the works or their entries.
@@ -434,6 +436,11 @@ type Querier interface {
 	LibraryWorks(ctx context.Context, userID uuid.UUID) ([]Work, error)
 	// Which of these catalogue entries are in a user's library, as which work.
 	LibraryWorksByEntries(ctx context.Context, arg LibraryWorksByEntriesParams) ([]LibraryWorksByEntriesRow, error)
+	// Gives a run's items the live checks of their series. A check that was there
+	// already is brought forward as in HurryTask. It becomes this run's only if it
+	// belonged to a run that is over: one a person asked for, and the first check
+	// of a series, belong to none and stay so; another active run keeps its own.
+	LinkUpdateItems(ctx context.Context, arg LinkUpdateItemsParams) (int64, error)
 	ListAPIKeysByUser(ctx context.Context, userID uuid.UUID) ([]ApiKey, error)
 	ListAssignments(ctx context.Context) ([]NetworkAssignment, error)
 	ListBookmarks(ctx context.Context, arg ListBookmarksParams) ([]uuid.UUID, error)
@@ -583,6 +590,9 @@ type Querier interface {
 	// A rejected entry stays rejected.
 	PutSuggestion(ctx context.Context, arg PutSuggestionParams) error
 	QueueImportAttach(ctx context.Context, importID uuid.UUID) (int64, error)
+	// Queues the checks of a run's items that have none yet, due over the next
+	// spread seconds. A series with a queued or running check gets no second one.
+	QueueUpdateItems(ctx context.Context, arg QueueUpdateItemsParams) error
 	// A work's chapters in reading order, as the chapter list has them.
 	ReadingOrder(ctx context.Context, workID uuid.UUID) ([]ReadingOrderRow, error)
 	// Rows everyone shares. Of chapters and copies that only move, the ID is
@@ -592,6 +602,7 @@ type Querier interface {
 	// kept one that they are combined with.
 	RecordJoinUsers(ctx context.Context, arg RecordJoinUsersParams) error
 	RecordJoinWork(ctx context.Context, arg RecordJoinWorkParams) error
+	RecordSkippedUpdateRun(ctx context.Context, kind string) error
 	// What a check found, in the transaction that stores it.
 	RecordUpdateResult(ctx context.Context, arg RecordUpdateResultParams) error
 	// Two works that are kept apart were found to be one again: only which of them
@@ -649,6 +660,10 @@ type Querier interface {
 	// as in HurryTask.
 	RunTaskAgain(ctx context.Context, arg RunTaskAgainParams) (Task, error)
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
+	// The attached series of the works a run covers. The conditions are looked at
+	// for each person who has a work; one is enough. Without a user that is
+	// everyone, else the user, and only these works of theirs (those they may see).
+	SelectUpdateItems(ctx context.Context, arg SelectUpdateItemsParams) (int64, error)
 	SetAsked(ctx context.Context, arg SetAskedParams) error
 	SetAutoDownload(ctx context.Context, arg SetAutoDownloadParams) (int64, error)
 	// An unnumbered chapter now stands for another copy.

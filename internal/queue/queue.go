@@ -263,6 +263,10 @@ func (q *Queue) poke() {
 	}
 }
 
+// Wake makes the queue look for due tasks now, after some were added in
+// another way than Enqueue.
+func (q *Queue) Wake() { q.poke() }
+
 // Enqueue adds a task, or returns the live task with the same dedupe key
 // (created is then false).
 func (q *Queue) Enqueue(ctx context.Context, n NewTask) (db.Task, bool, error) {

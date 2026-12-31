@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -17,21 +18,29 @@ import (
 	"github.com/panelarr/server/internal/network"
 	"github.com/panelarr/server/internal/plugins"
 	"github.com/panelarr/server/internal/store"
+	"github.com/panelarr/server/internal/updates"
 )
 
 // taskRetention is how long finished tasks stay listed.
 const taskRetention = 7 * 24 * time.Hour
 
 // registerJobs adds the server's named background jobs.
-func registerJobs(m *jobs.Manager, st *store.Store, a *auth.Service, host *plugins.Host, lib *library.Service, chs *chapters.Service, nw *network.Service, ms *meta.Service, jn *joins.Service) {
+func registerJobs(m *jobs.Manager, st *store.Store, a *auth.Service, host *plugins.Host, lib *library.Service, chs *chapters.Service, nw *network.Service, ms *meta.Service, jn *joins.Service, up *updates.Service) {
 	m.Register(jobs.Definition{
 		ID: "updates.check", Name: "Check for new chapters", Group: "Library",
-		Description: "Queues a chapter check of every attached series of works someone follows, spread over half an hour so sources aren't hit at once.",
-		Interval:    6 * time.Hour, ScheduleSource: "built in",
+		Description:    "Starts a full update for everyone: a chapter check of every attached series of works someone follows, spread so sources aren't hit at once. It ends once the checks are queued; the update's own page shows how they go. The scheduled updates have their own settings.",
+		ScheduleSource: "the update settings",
 		Run: func(ctx context.Context, r *jobs.Run) error {
-			n, err := chs.ScheduleAll(ctx, 30*time.Minute)
-			r.Count("queued", int64(n))
-			return err
+			run, err := up.Start(ctx, updates.Start{Kind: updates.KindFull})
+			var active *updates.ActiveError
+			if errors.As(err, &active) {
+				return errors.New("an update for everyone is going on already")
+			}
+			if err != nil {
+				return err
+			}
+			r.Count("queued", int64(updates.CountsOf(run).Total))
+			return nil
 		},
 	})
 	m.Register(jobs.Definition{
@@ -123,11 +132,17 @@ func registerJobs(m *jobs.Manager, st *store.Store, a *auth.Service, host *plugi
 	})
 	m.Register(jobs.Definition{
 		ID: "tasks.prune", Name: "Prune finished tasks", Group: "Maintenance",
-		Description: "Deletes tasks that succeeded or were cancelled more than a week ago. Failed tasks stay until retried or removed.",
+		Description: "Deletes tasks that succeeded or were cancelled more than a week ago, the lists of library updates that ended as long ago, and the records of updates after 30 days. Failed tasks stay until retried or removed.",
 		Interval:    6 * time.Hour, ScheduleSource: "built in",
 		Run: func(ctx context.Context, r *jobs.Run) error {
 			n, err := st.PruneFinishedTasks(ctx, ptr(time.Now().Add(-taskRetention)))
 			r.Count("removed", n)
+			if err != nil {
+				return err
+			}
+			runs, items, err := up.Prune(ctx)
+			r.Count("update_runs", runs)
+			r.Count("update_items", items)
 			return err
 		},
 	})

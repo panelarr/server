@@ -31,6 +31,10 @@ const KindUpdateSeries = "update.series"
 // UpdateAttempts is how often a chapter check is tried before it fails.
 const UpdateAttempts = 4
 
+// updateConcurrency leaves some of the queue's 8 workers to downloads and the
+// rest while a large library is checked.
+const updateConcurrency = 6
+
 // Errors callers map to responses.
 var (
 	ErrNotFound       = errors.New("chapters: not found")
@@ -80,7 +84,7 @@ func NewService(st *store.Store, host *plugins.Host, q *queue.Queue, lim *limits
 		lim = limits.NewRegistry()
 	}
 	s := &Service{st: st, host: host, queue: q, limits: lim, hub: hub, log: log}
-	q.Register(KindUpdateSeries, queue.Kind{Handler: s.handleUpdateSeries, Concurrency: 8, MaxAttempts: UpdateAttempts, LogAttrs: updateLogAttrs})
+	q.Register(KindUpdateSeries, queue.Kind{Handler: s.handleUpdateSeries, Concurrency: updateConcurrency, MaxAttempts: UpdateAttempts, LogAttrs: updateLogAttrs})
 	return s
 }
 

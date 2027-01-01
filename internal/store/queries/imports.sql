@@ -274,22 +274,17 @@ WHERE import_id = @import_id AND idx = @idx AND result = '' AND entry_id = @chos
 
 -- name: SkipStoppedChoices :execrows
 -- Skips the series whose choice was recorded and not applied (see chosen_at;
--- its index holds just these). Not one a server is applying: it holds the
--- series' lock (HoldImportChoice), and gives it up by stopping. Nor one of an
--- import that applies, whose run takes it. A row that another transaction
--- changes meanwhile is looked at again, and is left if no longer matching.
+-- its index holds just these). Another server may be applying one just now: the
+-- series then asks for a choice only until that one is applied. Not one of an
+-- import that applies, whose run takes it. A row that another transaction holds
+-- is passed over, so that a start never waits, and keeps its mark until a later
+-- start.
 UPDATE import_items SET result = 'skipped', message = @message, chosen_at = NULL
-WHERE chosen_at IS NOT NULL AND result = ''
-  AND NOT EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state = 'applying')
-  AND pg_try_advisory_xact_lock(hashtextextended('panelarr.import_choice:' || import_id::text || ':' || idx::text, 0));
-
--- name: HoldImportChoice :exec
-SELECT pg_advisory_lock_shared(hashtextextended(
-    'panelarr.import_choice:' || CAST(sqlc.arg(import_id)::uuid AS text) || ':' || CAST(sqlc.arg(idx)::int AS text), 0));
-
--- name: ReleaseImportChoice :exec
-SELECT pg_advisory_unlock_shared(hashtextextended(
-    'panelarr.import_choice:' || CAST(sqlc.arg(import_id)::uuid AS text) || ':' || CAST(sqlc.arg(idx)::int AS text), 0));
+WHERE (import_id, idx) IN (
+    SELECT i.import_id, i.idx FROM import_items i
+    WHERE i.chosen_at IS NOT NULL AND i.result = ''
+      AND NOT EXISTS (SELECT 1 FROM imports WHERE imports.id = i.import_id AND imports.state = 'applying')
+    FOR UPDATE OF i SKIP LOCKED);
 
 -- name: PlaceableImportItems :many
 -- The applied items with reading for this work's chapters. Runs after every

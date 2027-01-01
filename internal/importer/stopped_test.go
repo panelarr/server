@@ -97,9 +97,10 @@ func TestInterruptedChoiceIsAskedAgain(t *testing.T) {
 	}
 }
 
-// TestStartLeavesAChoiceBeingApplied: a server that starts while another one
-// applies a choice leaves the series alone, before anything locks its row.
-func TestStartLeavesAChoiceBeingApplied(t *testing.T) {
+// TestStartDuringAChoice: a server that starts while another one applies a
+// choice, before anything locks the series' row, asks for it again only until
+// the choice is applied.
+func TestStartDuringAChoice(t *testing.T) {
 	t.Parallel()
 	f, work := chosenFixture(t)
 	// Applying adds the work to the library again, and waits there.
@@ -108,23 +109,47 @@ func TestStartLeavesAChoiceBeingApplied(t *testing.T) {
 	f.exec(t, `CREATE TRIGGER hold BEFORE INSERT ON library_entries FOR EACH ROW EXECUTE FUNCTION hold()`)
 	done := f.resolving()
 	f.waitLocked(t, "the choice to be applied", 1)
-	if it := f.stored(t, 5); it.Result != "" || it.ChosenAt == nil {
-		t.Fatalf("series %+v", it)
-	}
-	if n := f.start(t); n != 0 {
+	if n := f.start(t); n != 1 {
 		t.Fatalf("%d series skipped", n)
+	}
+	if it := f.stored(t, 5); it.Result != ResultSkipped || it.Message != whyStopped || it.ChosenAt != nil {
+		t.Fatalf("meanwhile %+v", it)
 	}
 	release()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if it := f.stored(t, 5); it.Result != ResultApplied || it.Placed != 2 {
+	if it := f.stored(t, 5); it.Result != ResultApplied || it.Placed != 2 || it.Message == whyStopped || it.ChosenAt != nil {
 		t.Fatalf("series %+v", it)
 	}
-	// Let go of again.
-	if n := f.count(t, `SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
-		WHERE d.datname = current_database() AND l.locktype = 'advisory' AND l.mode = 'ShareLock'`); n != 0 {
-		t.Fatalf("%d locks held", n)
+}
+
+// TestStartPassesOverAHeldSeries: a start doesn't wait for a series that another
+// transaction holds, and a later start takes it.
+func TestStartPassesOverAHeldSeries(t *testing.T) {
+	t.Parallel()
+	f, work := chosenFixture(t)
+	f.choose(t, work)
+	// Only guards against a hang: nothing lets go of the row before the start
+	// has returned.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	tx, err := f.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM import_items WHERE import_id = $1 AND idx = 5 FOR UPDATE`, f.imp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.n.imp.SkipStoppedChoices(ctx); err != nil || n != 0 {
+		t.Fatalf("%d series skipped (%v)", n, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.start(t); n != 1 {
+		t.Fatalf("%d series skipped later", n)
 	}
 }
 
@@ -162,8 +187,8 @@ func TestNothingWaitsForAChoiceBeingApplied(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	if n := f.start(t); n != 0 {
-		t.Fatalf("%d series skipped", n)
+	if n, err := f.n.imp.SkipStoppedChoices(ctx); err != nil || n != 0 {
+		t.Fatalf("%d series skipped (%v)", n, err)
 	}
 	release()
 	if err := <-done; err != nil {

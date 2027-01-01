@@ -31,8 +31,6 @@ var migrationsFS embed.FS
 type Store struct {
 	Pool *pgxpool.Pool
 	*db.Queries
-
-	held holder
 }
 
 // Open connects to the database at dsn (a PostgreSQL URL or key=value
@@ -54,11 +52,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	return &Store{Pool: pool, Queries: db.New(pool)}, nil
 }
 
-// Close closes the pool and the connection of Hold.
-func (s *Store) Close() {
-	s.held.close()
-	s.Pool.Close()
-}
+// Close closes the pool.
+func (s *Store) Close() { s.Pool.Close() }
 
 // InTx runs f in a transaction and commits it if f returns nil.
 func (s *Store) InTx(ctx context.Context, f func(q *db.Queries, tx pgx.Tx) error) error {

@@ -452,10 +452,8 @@ with the message "the server stopped before this choice was applied: choose agai
 start applies nothing itself: what was read, marked unread or taken out of the library since stays as it is. Adding the
 work to the library or attaching its series may already have happened before the stop, and stays too.
 
-A server that is applying a choice holds a lock on that series in the database for as long as it does, on one
-connection of its own besides the pool, and another server that starts meanwhile leaves the series alone. The lock goes
-with the connection: a database that hasn't noticed yet that a server is gone leaves its series marked until a later
-start.
+Another server that starts while a choice is being applied may show that message for a moment; the choice is applied
+all the same.
 
 Only marked series are skipped at a start. Versions before the mark could leave a choice recorded that looks the same,
 after a stop or an error, possibly long ago; those are never touched. Such a version can run on the newer database: it

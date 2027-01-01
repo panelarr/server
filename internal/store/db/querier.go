@@ -330,7 +330,6 @@ type Querier interface {
 	// the same time the furthest) with per_series; narrowed to a series or by
 	// its title. Reading without a date ('epoch', from a list) isn't listed.
 	History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error)
-	HoldImportChoice(ctx context.Context, arg HoldImportChoiceParams) error
 	// Asking again for queued work brings it forward (e.g. a refresh while a
 	// retry waits out its back-off). Asking at the normal priority (0), as
 	// the schedule does, leaves a background task's negative priority. Only a
@@ -677,7 +676,6 @@ type Querier interface {
 	RejectEntry(ctx context.Context, arg RejectEntryParams) error
 	// The work as its source described it.
 	ReleaseEntry(ctx context.Context, arg ReleaseEntryParams) error
-	ReleaseImportChoice(ctx context.Context, arg ReleaseImportChoiceParams) error
 	// Frees a task's dedupe key for the next request, before the task has ended.
 	ReleaseTaskKey(ctx context.Context, id uuid.UUID) error
 	RemoveLibraryEntry(ctx context.Context, arg RemoveLibraryEntryParams) (int64, error)
@@ -815,10 +813,11 @@ type Querier interface {
 	// Closes the gap a deleted view left in the order.
 	ShiftLibraryViewsUp(ctx context.Context, arg ShiftLibraryViewsUpParams) error
 	// Skips the series whose choice was recorded and not applied (see chosen_at;
-	// its index holds just these). Not one a server is applying: it holds the
-	// series' lock (HoldImportChoice), and gives it up by stopping. Nor one of an
-	// import that applies, whose run takes it. A row that another transaction
-	// changes meanwhile is looked at again, and is left if no longer matching.
+	// its index holds just these). Another server may be applying one just now: the
+	// series then asks for a choice only until that one is applied. Not one of an
+	// import that applies, whose run takes it. A row that another transaction holds
+	// is passed over, so that a start never waits, and keeps its mark until a later
+	// start.
 	SkipStoppedChoices(ctx context.Context, message string) (int64, error)
 	// From preview, or again after a cancel or a failure (it resumes): once
 	// every series was matched.

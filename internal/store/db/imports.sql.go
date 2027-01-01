@@ -623,21 +623,6 @@ func (q *Queries) GetImportItem(ctx context.Context, arg GetImportItemParams) (I
 	return i, err
 }
 
-const holdImportChoice = `-- name: HoldImportChoice :exec
-SELECT pg_advisory_lock_shared(hashtextextended(
-    'panelarr.import_choice:' || CAST($1::uuid AS text) || ':' || CAST($2::int AS text), 0))
-`
-
-type HoldImportChoiceParams struct {
-	ImportID uuid.UUID
-	Idx      int32
-}
-
-func (q *Queries) HoldImportChoice(ctx context.Context, arg HoldImportChoiceParams) error {
-	_, err := q.db.Exec(ctx, holdImportChoice, arg.ImportID, arg.Idx)
-	return err
-}
-
 const importApplyProgress = `-- name: ImportApplyProgress :one
 SELECT count(*) FILTER (WHERE applied_at IS NOT NULL AND attach <> 'queued')::int AS done,
     count(*) FILTER (WHERE applied_at IS NOT NULL OR (result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))::int AS total
@@ -1899,21 +1884,6 @@ func (q *Queries) ReadingOrder(ctx context.Context, workID uuid.UUID) ([]Reading
 	return items, nil
 }
 
-const releaseImportChoice = `-- name: ReleaseImportChoice :exec
-SELECT pg_advisory_unlock_shared(hashtextextended(
-    'panelarr.import_choice:' || CAST($1::uuid AS text) || ':' || CAST($2::int AS text), 0))
-`
-
-type ReleaseImportChoiceParams struct {
-	ImportID uuid.UUID
-	Idx      int32
-}
-
-func (q *Queries) ReleaseImportChoice(ctx context.Context, arg ReleaseImportChoiceParams) error {
-	_, err := q.db.Exec(ctx, releaseImportChoice, arg.ImportID, arg.Idx)
-	return err
-}
-
 const resetImportItems = `-- name: ResetImportItems :execrows
 UPDATE import_items SET outcome = 'pending', message = '', candidates = '[]'
 WHERE import_id = $1 AND result = '' AND outcome = ANY($2::text[])
@@ -2274,16 +2244,19 @@ func (q *Queries) ShareWork(ctx context.Context, id uuid.UUID) (uuid.UUID, error
 
 const skipStoppedChoices = `-- name: SkipStoppedChoices :execrows
 UPDATE import_items SET result = 'skipped', message = $1, chosen_at = NULL
-WHERE chosen_at IS NOT NULL AND result = ''
-  AND NOT EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state = 'applying')
-  AND pg_try_advisory_xact_lock(hashtextextended('panelarr.import_choice:' || import_id::text || ':' || idx::text, 0))
+WHERE (import_id, idx) IN (
+    SELECT i.import_id, i.idx FROM import_items i
+    WHERE i.chosen_at IS NOT NULL AND i.result = ''
+      AND NOT EXISTS (SELECT 1 FROM imports WHERE imports.id = i.import_id AND imports.state = 'applying')
+    FOR UPDATE OF i SKIP LOCKED)
 `
 
 // Skips the series whose choice was recorded and not applied (see chosen_at;
-// its index holds just these). Not one a server is applying: it holds the
-// series' lock (HoldImportChoice), and gives it up by stopping. Nor one of an
-// import that applies, whose run takes it. A row that another transaction
-// changes meanwhile is looked at again, and is left if no longer matching.
+// its index holds just these). Another server may be applying one just now: the
+// series then asks for a choice only until that one is applied. Not one of an
+// import that applies, whose run takes it. A row that another transaction holds
+// is passed over, so that a start never waits, and keeps its mark until a later
+// start.
 func (q *Queries) SkipStoppedChoices(ctx context.Context, message string) (int64, error) {
 	result, err := q.db.Exec(ctx, skipStoppedChoices, message)
 	if err != nil {

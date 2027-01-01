@@ -74,6 +74,8 @@ A line's `error` is text for reading: an admin gets what the plugin said, cleane
 | `not_attached` | The series was taken off the work meanwhile | Nothing |
 | `other` | None of these | |
 
+`gone` can also mean that the source was uninstalled on the plugin's side, until the next sync.
+
 More codes may be added; treat one you don't know as `other`. The code comes from the status and reason that the plugin gave, never from the words of its message.
 
 ## Order in the queue

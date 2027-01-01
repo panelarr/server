@@ -86,7 +86,7 @@ There is no division and no remainder (they fail on zero), no ranges, variables,
 
 ## In the conditions of an update
 
-The conditions of the frequent update can use every value above, reading numbers too. Only admins set them. In an update for everyone they are looked at for each person who has the work, with that person's own reading and only the works that person may see. The run's list shows the works that were picked, never whose reading picked them, so an admin who tries conditions can learn how far somebody has read a work, and roughly when, although no name is shown. Works a person may not see stay hidden from the conditions. Whoever runs the server can see the same in the database anyway.
+The conditions of the frequent update can use every value above, reading numbers too. Only admins set them. In an update for everyone they are looked at for each person who has the work, with that person's own reading. The run's list shows the works that were picked, never whose reading picked them, so an admin who tries conditions can learn how far somebody has read a work, and roughly when, although no name is shown. With an expression, works a person may not see don't count for them. Without one, they still do in an update for everyone. Whoever runs the server can see the same in the database anyway.
 
 ## For clients
 

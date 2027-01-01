@@ -192,7 +192,8 @@ func (q *Queries) GetProgress(ctx context.Context, arg GetProgressParams) (Progr
 }
 
 const hideHistory = `-- name: HideHistory :exec
-INSERT INTO history_hidden (user_id, work_id, before) VALUES ($1, $2, now())
+INSERT INTO history_hidden (user_id, work_id, before)
+VALUES ($1, (SELECT id FROM works WHERE id = $2 FOR KEY SHARE), now())
 ON CONFLICT (user_id, work_id) DO UPDATE SET before = now()
 `
 
@@ -201,6 +202,8 @@ type HideHistoryParams struct {
 	WorkID uuid.UUID
 }
 
+// The subquery locks the work before the row is written (see
+// UpsertWorkSourceMatch): joining holds the work and then writes rows here.
 func (q *Queries) HideHistory(ctx context.Context, arg HideHistoryParams) error {
 	_, err := q.db.Exec(ctx, hideHistory, arg.UserID, arg.WorkID)
 	return err

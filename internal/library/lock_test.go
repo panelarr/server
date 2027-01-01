@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
 
 	"github.com/panelarr/server/internal/library"
+	"github.com/panelarr/server/internal/store/db"
 )
 
 // TestImportAttachAndMatchingQueue: an import attaches a series, which holds
@@ -157,5 +159,68 @@ func TestMatchingAndAttachByHandQueue(t *testing.T) {
 	got := sourceOf(t, waitMatched(t, f, w.ID), k.SourceID)
 	if got.Attached == nil || got.Attached.Key != k.Key || got.Attached.Origin != library.OriginManual {
 		t.Fatalf("after both: %+v", got)
+	}
+}
+
+// TestSingleStatementsLockTheWorkFirst: a statement of its own that inserts a
+// row referring to a work meets a transaction which holds the work and then
+// writes the same row, as matching to an entry and joining do. Had the
+// statement written its row before locking the work, each would wait for the
+// other: a deadlock (SQLSTATE 40P01).
+func TestSingleStatementsLockTheWorkFirst(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name  string // of the query
+		write func(q *db.Queries, work uuid.UUID) error
+	}{
+		// A work's details row is missing only after some ways back to an
+		// older version; InsertUnmatchedWork alone makes such a work.
+		{"EnsureSourceDetails", func(q *db.Queries, work uuid.UUID) error {
+			return q.EnsureSourceDetails(ctx, work)
+		}},
+		{"HideHistory", func(q *db.Queries, work uuid.UUID) error {
+			return q.HideHistory(ctx, db.HideHistoryParams{UserID: f.user.UserID, WorkID: work})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, err := f.st.InsertUnmatchedWork(ctx, db.InsertUnmatchedWorkParams{Title: tc.name, SortTitle: tc.name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			holder, err := f.st.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(ctx) })
+			q := db.New(holder)
+			if _, err := q.LockWorkRow(ctx, w.ID); err != nil {
+				t.Fatal(err)
+			}
+			alone := make(chan error, 1)
+			go func() { alone <- tc.write(f.st.Queries, w.ID) }()
+			eventually(t, tc.name+" to wait", func() bool {
+				var ok bool
+				if err := f.st.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+					WHERE datname = current_database() AND wait_event_type = 'Lock'
+					AND query LIKE '-- name: ' || $1 || ' %')`, tc.name).Scan(&ok); err != nil {
+					t.Fatal(err)
+				}
+				return ok
+			})
+
+			// Either of the two may be the one PostgreSQL ends.
+			if err := tc.write(q, w.ID); err != nil {
+				t.Errorf("holding the work: %v", err)
+				_ = holder.Rollback(ctx)
+			} else if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-alone; err != nil {
+				t.Errorf("on its own: %v", err)
+			}
+		})
 	}
 }

@@ -62,7 +62,10 @@ ORDER BY progress.updated_at DESC, progress.chapter_id DESC
 LIMIT @lim;
 
 -- name: HideHistory :exec
-INSERT INTO history_hidden (user_id, work_id, before) VALUES (@user_id, @work_id, now())
+-- The subquery locks the work before the row is written (see
+-- UpsertWorkSourceMatch): joining holds the work and then writes rows here.
+INSERT INTO history_hidden (user_id, work_id, before)
+VALUES (@user_id, (SELECT id FROM works WHERE id = @work_id FOR KEY SHARE), now())
 ON CONFLICT (user_id, work_id) DO UPDATE SET before = now();
 
 -- name: ClearHistory :exec

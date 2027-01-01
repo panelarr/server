@@ -73,8 +73,21 @@ func TestFoldedRanges(t *testing.T) {
 		"(?i)[\\w\\-\\.]+-[\\w-\\.]":  0,
 		"(?i)[а-яё]":                  31,
 		"(?i)[一-龥]":                   0x9fa5 - 0x4e00,
-		"(?i)[\\x{41}-\\x{5a}]":       maxLetter,
-		"(?s)a(?m-i:[B-\U0001E921])":  0x1E921 - 'B',
+		"(?i)[\\x{41}-\\x{5a}]":       25,
+		"(?i)[\\x{410}-\\x{44F}]":     63,
+		"(?i)[\\x{00000041}-Z]":       25,
+		"(?i)[A-\\x{5A}]":             25,
+		"(?i)[\\x{5a}-\\x{41}]":       0,
+		"(?i)[B-\\x{1E921}]":          0x1E921 - 'B',
+		"(?i)[\\x{42}-\U0001E921]":    0x1E921 - 'B',
+		"(?i)[\\x{0}-\\x{10FFFF}]":    maxLetter,
+		"(?i)[a-\\x{110000}]":         maxLetter,
+		"(?i)[a-\\x{100000000000}]":   maxLetter,
+		"(?i)[a-\\x{41":               maxLetter,
+		"(?i)[}-\\x{1E921}]":          0x1E921,
+		// Not a number: a backslash, then x{1E000}.
+		"(?i)[\\\\x{1E000}-\\x{1E921}]": 0x1E921,
+		"(?s)a(?m-i:[B-\U0001E921])":    0x1E921 - 'B',
 	} {
 		if got := foldedRanges(p); got < want || got > want+100 {
 			t.Errorf("%s: %d, want %d", p, got, want)

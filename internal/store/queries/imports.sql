@@ -196,6 +196,19 @@ RETURNING *;
 SELECT EXISTS (SELECT 1 FROM import_items WHERE import_id = $1 AND (attach = 'queued'
     OR (applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing'))));
 
+-- name: ImportsWithUnappliedChoice :many
+-- Applied imports with a series still to apply: one chosen after the apply
+-- whose applying didn't happen.
+SELECT id FROM imports WHERE state = 'done' AND EXISTS (SELECT 1 FROM import_items WHERE import_id = imports.id
+    AND applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing'))
+ORDER BY created_at, id;
+
+-- name: StartImportChoices :one
+-- Another run over such an import.
+UPDATE imports SET state = 'applying', message = '', finished_at = NULL, summary = summary - 'source_streaks'
+WHERE id = @id AND state = 'done'
+RETURNING *;
+
 -- name: CancelImport :one
 UPDATE imports SET state = 'cancelled', message = 'cancelled', finished_at = now()
 WHERE id = @id AND user_id = @user_id AND state IN ('previewing', 'applying')
@@ -254,7 +267,9 @@ UPDATE import_items SET added = true WHERE import_id = @import_id AND idx = @idx
 -- preview and a whole apply went by (or the other way round), so that nothing
 -- would apply the entry chosen. Skipping needs no apply.
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
-    source_state = @source_state, message = @message
+    source_state = @source_state, message = @message,
+    -- Chosen anew, it is still to apply, also when apply had refused it.
+    applied_at = CASE WHEN @result = '' THEN NULL ELSE applied_at END
 WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'already_imported')
   AND import_items.outcome = @was_outcome AND import_items.result = @was_result AND import_items.entry_id = @was_entry_id
   -- Locked, so that a choice and the start of an apply go one after the

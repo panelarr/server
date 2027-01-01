@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/panelarr/server/internal/config"
+	"github.com/panelarr/server/internal/importer"
+	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/storetest"
 )
 
@@ -174,6 +176,56 @@ func TestServeLogsSetupCode(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), config.EnvSetupCode) ||
 		!strings.Contains(err.Error(), "at least 16 characters") || strings.Contains(err.Error(), "Too-Short") {
 		t.Fatalf("short code: %v", err)
+	}
+}
+
+// TestServeResumesImports: a start picks up what imports were left with when
+// the server stopped: series that wait without a look, and choices that were
+// recorded and not applied.
+func TestServeResumesImports(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	vars := map[string]string{
+		config.EnvDatabaseURL: storetest.URL(t),
+		config.EnvConfigDir:   dir + "/config",
+		config.EnvDataDir:     dir + "/data",
+	}
+	if err := run(ctx, []string{"migrate", "up"}, io.Discard, io.Discard, env(vars)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, vars[config.EnvDatabaseURL])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db := st.Pool
+	var waiting, chosen string
+	err = db.QueryRow(ctx, `WITH u AS (
+			INSERT INTO users (username, password_hash, role) VALUES ('alice', 'x', 'user') RETURNING id
+		), w AS (
+			INSERT INTO works (meta_entry_id, title, sort_title) VALUES ('e0', 'A Work', 'a work') RETURNING id
+		), i AS (
+			INSERT INTO imports (user_id, format, file_sha256, state)
+			SELECT u.id, 'mihon_backup', sha, 'done' FROM u, unnest(ARRAY['waiting', 'chosen']) sha RETURNING id, file_sha256
+		), items AS (
+			INSERT INTO import_items (import_id, idx, title, source_compat_id, series_key, chapters, outcome, result, work_id, pending, pending_chapters)
+			SELECT i.id, 0, 'A Work', 'mihon:1', '/a', '[]', 'ready', CASE i.file_sha256 WHEN 'waiting' THEN 'applied' ELSE '' END, w.id,
+				CASE i.file_sha256 WHEN 'waiting' THEN 1 ELSE 0 END, CASE i.file_sha256 WHEN 'waiting' THEN '[{"number":1}]'::jsonb END
+			FROM i, w
+		)
+		SELECT (SELECT id::text FROM i WHERE file_sha256 = 'waiting'), (SELECT id::text FROM i WHERE file_sha256 = 'chosen')`).Scan(&waiting, &chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	startOnce(t, vars)
+
+	for kind, id := range map[string]string{importer.KindPending: waiting, importer.KindApply: chosen} {
+		var n int
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1 AND payload ->> 'import_id' = $2`, kind, id).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%d %s tasks (%v)", n, kind, err)
+		}
 	}
 }
 

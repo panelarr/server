@@ -3766,7 +3766,7 @@ paths:
         | `updates.run` | the user whose library the run updates; admins, when it is for everyone | `UpdateRunEvent` (at most once a second for each run) |
         | `library.changed` | the user | `WorkEvent` |
         | `work.joined` | admins, the followers of either work, and who asked for it | `WorkJoinedEvent` (`work_id` is now `into`) |
-        | `progress.synced` | the user (all devices) | `WorkEvent` (`chapter_id`, `page`, `completed` when one chapter changed) |
+        | `progress.synced` | the user (all devices) | `WorkEvent` (`chapter_id`, `page`, `completed` when a place was saved; only `work_id` after chapters were marked read or unread, also a single one, and after an import placed reading that waited: fetch the work's progress again) |
         | `bookmarks.changed` | the user (all devices) | `WorkEvent` |
         | `library_views.changed` | the user (all devices) | `LibraryViewsEvent` |
         | `import.progress` | the user | `ImportProgressEvent` |

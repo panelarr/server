@@ -375,9 +375,9 @@ func adoptList(ctx context.Context, q *db.Queries, it db.ImportItem, workID uuid
 }
 
 // placeWaitingList places what a list's applied item has for the chapters
-// its work has now, and returns how many listed chapters still wait. It has
+// its work has now, and returns how many listed chapters still wait and how many it placed. It has
 // no deadline.
-func (s *Service) placeWaitingList(ctx context.Context, q *db.Queries, userID uuid.UUID, it db.ImportItem, created time.Time) (int32, error) {
+func (s *Service) placeWaitingList(ctx context.Context, q *db.Queries, userID uuid.UUID, it db.ImportItem, created time.Time) (left, placed int32, err error) {
 	upd := db.SetImportItemPendingParams{ImportID: it.ImportID, Idx: it.Idx, Placed: it.Placed, Unplaced: it.Unplaced, Message: it.Message}
 	var waiting []Chapter
 	done, marked := it.ReadNumbers, it.ReadMarked
@@ -385,16 +385,15 @@ func (s *Service) placeWaitingList(ctx context.Context, q *db.Queries, userID uu
 		// Applied before read_numbers existed: what it placed then was
 		// its first placement.
 		marked = it.Placed > 0
-		var err error
 		if waiting, done, err = adoptList(ctx, q, it, it.WorkID.UUID); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if it.Unplaced > 0 {
 			upd.Unplaced, upd.Message = 0, "" // it only said what was given up
 		}
 	} else if len(it.PendingChapters) > 0 {
 		if err := json.Unmarshal(it.PendingChapters, &waiting); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 	}
 	latest := s.now()
@@ -405,17 +404,17 @@ func (s *Service) placeWaitingList(ctx context.Context, q *db.Queries, userID uu
 	}
 	res, err := s.placeList(ctx, q, userID, it, it.WorkID.UUID, waiting, done, marked, created, latest)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	upd.Placed += res.placed
 	upd.ReadNumbers, upd.ReadMarked = res.readNumbers, marked || res.marked
 	if err := res.count(ctx, q, it.ImportID); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if err := res.setPending(&upd.Pending, &upd.PendingChapters, &upd.PendingUntil, nil); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return upd.Pending, q.SetImportItemPending(ctx, upd)
+	return upd.Pending, res.placed, q.SetImportItemPending(ctx, upd)
 }
 
 // ItemNote says, for the report, what the reading of an import's series

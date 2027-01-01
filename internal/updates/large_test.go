@@ -34,10 +34,9 @@ func largeLibrary(f *fixture, works int) {
 }
 
 // TestLargeRun makes a run of 3,000 series while single tasks are asked for,
-// and a user's own run beside it: every series gets into the run, the other
-// tasks get done both while it is made and while it runs, and both runs can be
-// cancelled. It logs how long everything takes (go test -v) and sets no
-// time limit, which a busy machine would break: TestLargeRunStatements is
+// and a user's own run beside it: every series gets into the run, and both runs
+// can be cancelled. It logs how long everything takes, the single tasks too
+// (go test -v), and sets no time limit, which a busy machine would break: TestLargeRunStatements is
 // what catches a statement that stops scaling.
 func TestLargeRun(t *testing.T) {
 	if testing.Short() {

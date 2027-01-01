@@ -23,7 +23,9 @@ SELECT * FROM source_chapters WHERE source_series_id = $1 ORDER BY position, id;
 -- Every transaction that writes a work's source_series (attach, demote,
 -- candidates) or its chapters takes this first, so that they queue on the
 -- work instead of deadlocking on each other's rows. Single-statement
--- writes outside a transaction need not.
+-- writes outside a transaction need not, unless they can insert a row that
+-- refers to the work: the foreign key locks the work after the row is in,
+-- so such a statement locks it first (UpsertWorkSourceMatch).
 SELECT 1 FROM works WHERE id = $1 FOR UPDATE;
 
 -- name: WorkVariants :many

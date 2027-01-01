@@ -1051,7 +1051,7 @@ func (q *Queries) UpsertWork(ctx context.Context, arg UpsertWorkParams) (UpsertW
 
 const upsertWorkSourceMatch = `-- name: UpsertWorkSourceMatch :exec
 INSERT INTO work_source_matches (work_id, source_id, status, message, queries, checked_at)
-VALUES ($1, $2, $3, $4, $5, now())
+VALUES ((SELECT id FROM works WHERE id = $1 FOR KEY SHARE), $2, $3, $4, $5, now())
 ON CONFLICT (work_id, source_id) DO UPDATE SET
     status = EXCLUDED.status, message = EXCLUDED.message, queries = EXCLUDED.queries, checked_at = now()
 `
@@ -1064,6 +1064,11 @@ type UpsertWorkSourceMatchParams struct {
 	Queries  []string
 }
 
+// The subquery locks the work before the row is written. The foreign key
+// would lock it only afterwards, and a writer outside a transaction would
+// then hold the row while waiting for whoever has the work (LockWork) and is
+// about to write the same row: a deadlock. Of a work that is gone the
+// subquery returns null, which the column refuses.
 func (q *Queries) UpsertWorkSourceMatch(ctx context.Context, arg UpsertWorkSourceMatchParams) error {
 	_, err := q.db.Exec(ctx, upsertWorkSourceMatch,
 		arg.WorkID,

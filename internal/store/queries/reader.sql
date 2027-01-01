@@ -28,7 +28,7 @@ SELECT * FROM progress WHERE user_id = @user_id AND chapter_id = @chapter_id;
 -- name: WorkProgress :many
 SELECT * FROM progress WHERE user_id = @user_id AND work_id = @work_id;
 
--- name: DeleteProgress :exec
+-- name: DeleteProgress :execrows
 DELETE FROM progress WHERE user_id = @user_id AND chapter_id = ANY(@chapter_ids::uuid[]);
 
 -- name: History :many

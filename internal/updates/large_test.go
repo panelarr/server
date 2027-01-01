@@ -14,15 +14,10 @@ import (
 	"github.com/panelarr/server/internal/queue"
 )
 
-// TestLargeRun makes a run of 10,000 series while downloads and single
-// requests go on, and logs how long everything takes (go test -v). The limits
-// are far above that: they are for a statement that stops scaling.
-func TestLargeRun(t *testing.T) {
-	if testing.Short() {
-		t.Skip("large")
-	}
-	f := newFixture(t)
-	ctx := context.Background()
+// largeLibrary gives both users 5,000 works with two series each, on 40
+// sources.
+func largeLibrary(f *fixture) {
+	f.t.Helper()
 	f.exec(`INSERT INTO sources (id, plugin_id, source_id, name) SELECT 'p:' || i, 'p', i::text, 'S' || i FROM generate_series(3, 40) i`)
 	f.exec(`WITH w AS (
 			INSERT INTO works (title, sort_title, status) SELECT 'W' || i, 'w' || i, 'releasing' FROM generate_series(1, 5000) i RETURNING id
@@ -36,6 +31,19 @@ func TestLargeRun(t *testing.T) {
 		INSERT INTO source_series (work_id, source_id, key, title, state, origin)
 		SELECT id, 'p:' || (1 + (row_number() OVER ()) % 20 + 20 * n), gen_random_uuid()::text, 'S', 'attached', 'manual' FROM w, generate_series(0, 1) n`, f.alice, f.bob)
 	f.exec(`ANALYZE`)
+}
+
+// TestLargeRun makes a run of 10,000 series while downloads and single
+// requests go on, and logs how long everything takes (go test -v). It sets no
+// time limit, which a busy machine would break: TestLargeRunStatements is
+// what catches a statement that stops scaling.
+func TestLargeRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large")
+	}
+	f := newFixture(t)
+	ctx := context.Background()
+	largeLibrary(f)
 	f.check = func(context.Context, *queue.Task, uuid.UUID) (int, error) {
 		time.Sleep(5 * time.Millisecond)
 		return 0, nil
@@ -112,9 +120,4 @@ func TestLargeRun(t *testing.T) {
 	t.Logf("run of 10,000 series: made in %v; a user's own beside it, with the same checks, in %v", took, ownTook)
 	t.Logf("a look at both runs: %v (%d checks done meanwhile); cancel %v and %v", slices.Max(settles), checked, passed, cancelTook)
 	t.Logf("other tasks, asked for until done: at most %v while it was made (%d), %v while it ran (%d)", slices.Max(during), len(during), slices.Max(after), len(after))
-	for what, d := range map[string]time.Duration{"making it": took, "a user's own": ownTook, "a look": slices.Max(settles), "the cancel": cancelTook, "another task": max(slices.Max(during), slices.Max(after))} {
-		if d > 30*time.Second {
-			t.Errorf("%s took %v", what, d)
-		}
-	}
 }

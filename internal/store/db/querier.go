@@ -226,6 +226,8 @@ type Querier interface {
 	// too while its line is open: it waits for a source that keeps failing. A
 	// run that is going on takes it first. Passing a check on isn't asking for it
 	// (updated_at), which would let it through at a source that rests.
+	// The check is looked at again in case it changed meanwhile, in words no
+	// index serves: both sides would be read by run, and joined line by line.
 	DropRunChecks(ctx context.Context, runID uuid.UUID) (int64, error)
 	// Those that weren't found again. What a person rejected stays.
 	DropSuggestions(ctx context.Context, arg DropSuggestionsParams) error
@@ -453,6 +455,11 @@ type Querier interface {
 	// already is brought forward as in HurryTask. It becomes this run's only if it
 	// belonged to a run that is over: one a person asked for, and the first check
 	// of a series, belong to none and stay so; another active run keeps its own.
+	//
+	// Every lookup is by a full unique key: PostgreSQL has no statistics about a
+	// run that is just being made, expects one item, and would otherwise read
+	// every live check for each. For the same reason the state is ruled out, not
+	// picked, which keeps the index of live keys out of the second lookup.
 	LinkUpdateItems(ctx context.Context, arg LinkUpdateItemsParams) (int64, error)
 	ListAPIKeysByUser(ctx context.Context, userID uuid.UUID) ([]ApiKey, error)
 	ListAssignments(ctx context.Context) ([]NetworkAssignment, error)

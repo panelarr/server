@@ -179,8 +179,9 @@ func TestServeLogsSetupCode(t *testing.T) {
 	}
 }
 
-// TestServeResumesImports: a start picks up the series that imports left
-// waiting for chapters when the server stopped, without a look.
+// TestServeResumesImports: a start picks up what imports were left with when
+// the server stopped: series that wait for chapters without a look, and
+// choices that were recorded and not applied.
 func TestServeResumesImports(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -211,6 +212,9 @@ func TestServeResumesImports(t *testing.T) {
 			INSERT INTO import_items (import_id, idx, title, source_compat_id, series_key, chapters, outcome, result, work_id, pending, pending_chapters)
 			SELECT i.id, 0, 'A Work', 'mihon:1', '/a', '[]', 'ready', 'applied', w.id, 1, '[{"number":1}]'::jsonb
 			FROM i, w
+		), chosen AS (
+			INSERT INTO import_items (import_id, idx, title, source_compat_id, series_key, chapters, outcome, work_id, chosen_at)
+			SELECT i.id, 1, 'A Work', 'mihon:1', '/b', '[]', 'ready', w.id, now() FROM i, w
 		)
 		SELECT id::text FROM i`).Scan(&waiting)
 	if err != nil {
@@ -219,9 +223,11 @@ func TestServeResumesImports(t *testing.T) {
 
 	startOnce(t, vars)
 
-	var n int
-	if err := db.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1 AND payload ->> 'import_id' = $2`, importer.KindPending, waiting).Scan(&n); err != nil || n != 1 {
-		t.Errorf("%d %s tasks (%v)", n, importer.KindPending, err)
+	for _, kind := range []string{importer.KindPending, importer.KindChoices} {
+		var n int
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1 AND payload ->> 'import_id' = $2`, kind, waiting).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%d %s tasks (%v)", n, kind, err)
+		}
 	}
 }
 

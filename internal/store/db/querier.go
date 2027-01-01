@@ -201,6 +201,7 @@ type Querier interface {
 	// chapters somebody may have read or pinned, or a priority set by hand, and
 	// stays.
 	DropFoundSince(ctx context.Context, arg DropFoundSinceParams) error
+	DropImportItemChoiceMark(ctx context.Context, arg DropImportItemChoiceMarkParams) error
 	DropJoin(ctx context.Context, id uuid.UUID) error
 	DropJoinKnownChapters(ctx context.Context, workID uuid.UUID) error
 	DropJoinedContinuePoints(ctx context.Context, joined uuid.UUID) error
@@ -353,6 +354,7 @@ type Querier interface {
 	ImportApplyProgress(ctx context.Context, importID uuid.UUID) (ImportApplyProgressRow, error)
 	// Bookmarks an import adds; existing ones (and their times) stay.
 	ImportBookmarks(ctx context.Context, arg ImportBookmarksParams) (int64, error)
+	ImportChoicesToApply(ctx context.Context, importID uuid.UUID) ([]ImportItem, error)
 	// Whether an apply has anything left to go through (see ImportItemsToApply).
 	ImportHasItemsToApply(ctx context.Context, importID uuid.UUID) (bool, error)
 	// Whether a preview still has items to match.
@@ -400,6 +402,9 @@ type Querier interface {
 	ImportWaiting(ctx context.Context, importID uuid.UUID) (ImportWaitingRow, error)
 	// Series applied without their source because it didn't answer.
 	ImportWithoutSource(ctx context.Context, importID uuid.UUID) (int32, error)
+	// The imports with a series that was chosen for and not applied (see
+	// chosen_at; its index holds just these).
+	ImportsWithChoiceToApply(ctx context.Context) ([]ImportsWithChoiceToApplyRow, error)
 	// The imports with such a series and no live import.pending.
 	ImportsWithoutLook(ctx context.Context) ([]ImportsWithoutLookRow, error)
 	InsertChapter(ctx context.Context, arg InsertChapterParams) (Chapter, error)
@@ -561,7 +566,7 @@ type Querier interface {
 	// foreign key, and the caller looks the chapter up again.
 	LockJoinChapters(ctx context.Context, ids []uuid.UUID) ([]Chapter, error)
 	LockJoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEntry, error)
-	// Hiding a series again waits, then fails on the foreign key and is retried.
+	// Hiding a series again waits, then fails and is retried.
 	LockJoinHidden(ctx context.Context, ids []uuid.UUID) ([]HistoryHidden, error)
 	LockJoinItems(ctx context.Context, ids []uuid.UUID) ([]LockJoinItemsRow, error)
 	LockJoinProgress(ctx context.Context, ids []uuid.UUID) ([]Progress, error)
@@ -660,6 +665,9 @@ type Querier interface {
 	QueueUpdateItems(ctx context.Context, arg QueueUpdateItemsParams) error
 	// A work's chapters in reading order, as the chapter list has them.
 	ReadingOrder(ctx context.Context, workID uuid.UUID) ([]ReadingOrderRow, error)
+	// Whether the user read or bookmarked something of a work, named by its ID or
+	// entry, after a moment.
+	ReadingSince(ctx context.Context, arg ReadingSinceParams) (bool, error)
 	// Rows everyone shares. Of chapters and copies that only move, the ID is
 	// enough: they don't change.
 	RecordJoinShared(ctx context.Context, arg RecordJoinSharedParams) error
@@ -750,7 +758,8 @@ type Querier interface {
 	// while its import runs. Nor when things aren't as they were when the choice
 	// was checked: the series was chosen for otherwise, or the import was in
 	// preview and a whole apply went by (or the other way round), so that nothing
-	// would apply the entry chosen. Skipping needs no apply.
+	// would apply the entry chosen. Skipping needs no apply. An entry chosen
+	// after the apply is marked until it is applied or refused (chosen_at).
 	SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error)
 	SetImportItemMatch(ctx context.Context, arg SetImportItemMatchParams) error
 	SetImportItemPending(ctx context.Context, arg SetImportItemPendingParams) error

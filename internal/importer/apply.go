@@ -546,8 +546,11 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		if err != nil {
 			return err
 		}
-		if r := row.ImportItem.Result; r == ResultApplied || r == ResultAlreadyImported {
-			return nil // applied meanwhile (a resolve)
+		if row.ImportItem.Result != "" {
+			return nil // applied or skipped meanwhile
+		}
+		if m.resuming && row.ImportItem.ChosenAt == nil {
+			return nil // overtaken meanwhile
 		}
 		fin := db.FinishImportItemParams{
 			ImportID: it.ImportID, Idx: it.Idx, Outcome: p.outcome, WorkID: p.workID, EntryID: p.entryID,

@@ -52,7 +52,7 @@ func TestImportReadingMigrationKeepsRows(t *testing.T) {
 		var out string
 		if err := s.Pool.QueryRow(ctx, `SELECT
 			(SELECT string_agg(to_jsonb(p)::text, E'\n' ORDER BY p.chapter_id) FROM progress p) || E'\n' ||
-			(SELECT string_agg((to_jsonb(x) - 'added' - 'read_numbers' - 'read_marked' - 'attach')::text, E'\n' ORDER BY x.import_id, x.idx) FROM import_items x)`).Scan(&out); err != nil {
+			(SELECT string_agg((to_jsonb(x) - 'added' - 'read_numbers' - 'read_marked' - 'attach' - 'chosen_at')::text, E'\n' ORDER BY x.import_id, x.idx) FROM import_items x)`).Scan(&out); err != nil {
 			t.Fatal(err)
 		}
 		return out

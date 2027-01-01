@@ -233,7 +233,7 @@ FOR UPDATE OF import_items;
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
     message = @message, placed = @placed, unplaced = @unplaced, pending = @pending,
     pending_chapters = @pending_chapters, pending_until = @pending_until, added = @added,
-    read_numbers = @read_numbers, read_marked = @read_marked, attach = @attach, applied_at = now()
+    read_numbers = @read_numbers, read_marked = @read_marked, attach = @attach, applied_at = now(), chosen_at = NULL
 WHERE import_id = @import_id AND idx = @idx;
 
 -- name: SetImportItemPending :exec
@@ -252,9 +252,11 @@ UPDATE import_items SET added = true WHERE import_id = @import_id AND idx = @idx
 -- while its import runs. Nor when things aren't as they were when the choice
 -- was checked: the series was chosen for otherwise, or the import was in
 -- preview and a whole apply went by (or the other way round), so that nothing
--- would apply the entry chosen. Skipping needs no apply.
+-- would apply the entry chosen. Skipping needs no apply. An entry chosen
+-- after the apply is marked until it is applied or refused (chosen_at).
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
-    source_state = @source_state, message = @message
+    source_state = @source_state, message = @message,
+    chosen_at = CASE WHEN @result = '' AND NOT @was_preview::boolean THEN now() END
 WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'already_imported')
   AND import_items.outcome = @was_outcome AND import_items.result = @was_result AND import_items.entry_id = @was_entry_id
   -- Locked, so that a choice and the start of an apply go one after the
@@ -266,9 +268,30 @@ WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'alrea
 -- Takes back a choice that couldn't be applied: the series is as before,
 -- unless it was applied or chosen otherwise meanwhile, or an apply has it.
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
-    source_state = @source_state, message = @message, added = @added, applied_at = @applied_at
+    source_state = @source_state, message = @message, added = @added, applied_at = @applied_at, chosen_at = NULL
 WHERE import_id = @import_id AND idx = @idx AND result = '' AND entry_id = @chosen
   AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE);
+
+-- name: ImportsWithChoiceToApply :many
+-- The imports with a series that was chosen for and not applied (see
+-- chosen_at; its index holds just these).
+SELECT DISTINCT imports.id, imports.user_id FROM import_items JOIN imports ON imports.id = import_items.import_id
+WHERE import_items.chosen_at IS NOT NULL;
+
+-- name: ImportChoicesToApply :many
+SELECT * FROM import_items
+WHERE import_id = @import_id AND chosen_at IS NOT NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing')
+ORDER BY idx;
+
+-- name: DropImportItemChoiceMark :exec
+UPDATE import_items SET chosen_at = NULL WHERE import_id = @import_id AND idx = @idx;
+
+-- name: ReadingSince :one
+-- Whether the user read or bookmarked something of a work, named by its ID or
+-- entry, after a moment.
+SELECT EXISTS (SELECT 1 FROM works w WHERE (w.id = sqlc.narg(work_id)::uuid OR w.meta_entry_id = NULLIF(@entry_id::text, ''))
+    AND (EXISTS (SELECT 1 FROM progress p WHERE p.user_id = @user_id AND p.work_id = w.id AND p.updated_at > @since::timestamptz)
+        OR EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = @user_id AND b.work_id = w.id AND b.created_at > @since::timestamptz)));
 
 -- name: PlaceableImportItems :many
 -- The applied items with reading for this work's chapters. Runs after every

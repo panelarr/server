@@ -437,14 +437,27 @@ deadline, here too.
 - After apply (`done`, `failed` or `cancelled`), it is applied at once, chapters and all, without uploading the
   backup again.
 - A choice that fails, or is refused, leaves the series as it was: not found, waiting for a choice or skipped. It can
-  be made again.
-- A choice is refused when things changed while it was checked: an apply started, or even went by as a whole, or the
+  be made again.- A choice is refused when things changed while it was checked: an apply started, or even went by as a whole, or the
   series was chosen for otherwise. Recorded all the same, nothing would apply it. Skipping a series is fine after an apply.
 - An applied series can't be resolved again: what it imported is the user's own to change.
 - A series that goes to a work without a [metadata entry](matching.md#works-without-a-metadata-entry) takes an entry in place of it in one step,
   while it isn't applied or skipped. Skipping it first would lose that work: no choice can name it. A refused choice
   (a busy or silent source, an entry the user may not add, an import that runs) leaves the series and its work as
   they were, also when the import was applied already and applying the choice is what failed.
+
+**A stop in between.** A choice made after the apply is recorded first and applied next. Until it is applied or
+refused, the series is marked (`chosen_at`). If the server stops in between, the next start queues
+`import.choices`, which applies the marked series a minute later, each once, and leaves the import's state as it is.
+A series whose applying fails stays marked and is tried again, by the task and then by a later start.
+
+What the user did after choosing wins: if they read or bookmarked something of the work, took a read mark or a
+bookmark away, or took the work out of their library, the mark goes and the series is not applied. It stays with the
+work chosen for it; skipping it and choosing again applies it.
+
+Only marked series are applied at a start. Versions before the mark could leave a choice recorded that looks the
+same, after a stop or an error, possibly long ago; those are never touched. Going back to such a version is safe: it
+sets no mark, and a marked series that it skips or applies loses its mark, so what is chosen there is left alone by a
+later start too.
 
 ## Importing a list
 

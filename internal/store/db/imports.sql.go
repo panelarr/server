@@ -337,27 +337,6 @@ func (q *Queries) DeleteImport(ctx context.Context, arg DeleteImportParams) (Imp
 	return i, err
 }
 
-const failStaleImports = `-- name: FailStaleImports :execrows
-UPDATE imports i SET state = 'failed', message = $1, finished_at = now()
-WHERE i.user_id = $2 AND i.state IN ('previewing', 'applying')
-  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = i.task_id AND t.state IN ('queued', 'running'))
-`
-
-type FailStaleImportsParams struct {
-	Message string
-	UserID  uuid.UUID
-}
-
-// Imports whose task ended without finishing them (an admin cancelled it,
-// or it ran out of attempts) stop counting as running.
-func (q *Queries) FailStaleImports(ctx context.Context, arg FailStaleImportsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, failStaleImports, arg.Message, arg.UserID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const findImportByFile = `-- name: FindImportByFile :one
 SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports
 WHERE user_id = $1 AND file_sha256 = $2 AND state NOT IN ('failed', 'cancelled')
@@ -682,6 +661,19 @@ func (q *Queries) ImportBookmarks(ctx context.Context, arg ImportBookmarksParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const importHasItemsToApply = `-- name: ImportHasItemsToApply :one
+SELECT EXISTS (SELECT 1 FROM import_items WHERE import_id = $1 AND (attach = 'queued'
+    OR (applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing'))))
+`
+
+// Whether an apply has anything left to go through (see ImportItemsToApply).
+func (q *Queries) ImportHasItemsToApply(ctx context.Context, importID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, importHasItemsToApply, importID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const importHasPendingItems = `-- name: ImportHasPendingItems :one
@@ -1228,6 +1220,39 @@ func (q *Queries) ImportWithoutSource(ctx context.Context, importID uuid.UUID) (
 	return column_1, err
 }
 
+const importsWithoutLook = `-- name: ImportsWithoutLook :many
+SELECT i.id, i.user_id FROM imports i
+WHERE i.id IN (SELECT import_id FROM import_items WHERE pending > 0 AND list IS NULL AND work_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.dedupe_key = 'import.pending.' || i.id::text AND t.state IN ('queued', 'running'))
+ORDER BY i.created_at, i.id
+`
+
+type ImportsWithoutLookRow struct {
+	ID     uuid.UUID
+	UserID uuid.UUID
+}
+
+// The imports with such a series and no live import.pending.
+func (q *Queries) ImportsWithoutLook(ctx context.Context) ([]ImportsWithoutLookRow, error) {
+	rows, err := q.db.Query(ctx, importsWithoutLook)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ImportsWithoutLookRow{}
+	for rows.Next() {
+		var i ImportsWithoutLookRow
+		if err := rows.Scan(&i.ID, &i.UserID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 type InsertImportItemsParams struct {
 	ImportID       uuid.UUID
 	Idx            int32
@@ -1557,6 +1582,19 @@ func (q *Queries) LockImportItem(ctx context.Context, arg LockImportItemParams) 
 	return i, err
 }
 
+const lockImportLook = `-- name: LockImportLook :exec
+SELECT pg_advisory_xact_lock(hashtextextended('panelarr.import_look:' || CAST($1::uuid AS text), 0))
+`
+
+// Taken by whoever makes a series of the import wait, before queueing
+// import.pending, and by an import.pending that ends, before it looks a last
+// time: one of them sees the other. The last lock of its transaction but for
+// the task.
+func (q *Queries) LockImportLook(ctx context.Context, importID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockImportLook, importID)
+	return err
+}
+
 const lockReading = `-- name: LockReading :exec
 SELECT pg_advisory_xact_lock(hashtextextended('panelarr.reading:' || CAST($1::uuid AS text)
     || ':' || CAST($2::uuid AS text), 0))
@@ -1682,7 +1720,8 @@ func (q *Queries) PendingImportItems(ctx context.Context, arg PendingImportItems
 }
 
 const pendingImportItemsOfImport = `-- name: PendingImportItemsOfImport :many
-SELECT idx, work_id, pending_until FROM import_items WHERE import_id = $1 AND pending > 0 AND list IS NULL ORDER BY idx
+SELECT idx, work_id, pending_until FROM import_items
+WHERE import_id = $1 AND pending > 0 AND list IS NULL AND work_id IS NOT NULL ORDER BY idx
 `
 
 type PendingImportItemsOfImportRow struct {
@@ -1691,8 +1730,9 @@ type PendingImportItemsOfImportRow struct {
 	PendingUntil *time.Time
 }
 
-// Series of a backup with waiting chapters. Lists have no deadline: a
-// chapter check places what they wait for.
+// Series of a backup with waiting chapters: as long as there is one, a live
+// import.pending exists (see LockImportLook). Lists have no deadline: a
+// chapter check places what they wait for. Nothing comes for a deleted work.
 func (q *Queries) PendingImportItemsOfImport(ctx context.Context, importID uuid.UUID) ([]PendingImportItemsOfImportRow, error) {
 	rows, err := q.db.Query(ctx, pendingImportItemsOfImport, importID)
 	if err != nil {
@@ -1987,9 +2027,11 @@ const setImportItemChoice = `-- name: SetImportItemChoice :execrows
 UPDATE import_items SET outcome = $1, result = $2, work_id = $3, entry_id = $4, source_id = $5,
     source_state = $6, message = $7
 WHERE import_id = $8 AND idx = $9 AND result NOT IN ('applied', 'already_imported')
+  AND import_items.outcome = $10 AND import_items.result = $11 AND import_items.entry_id = $12
   -- Locked, so that a choice and the start of an apply go one after the
   -- other: the apply sees the choice, or the choice sees the apply.
-  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE)
+  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying')
+      AND ($2 = 'skipped' OR (imports.state = 'preview') = $13::boolean) FOR SHARE)
 `
 
 type SetImportItemChoiceParams struct {
@@ -2002,10 +2044,17 @@ type SetImportItemChoiceParams struct {
 	Message     string
 	ImportID    uuid.UUID
 	Idx         int32
+	WasOutcome  string
+	WasResult   string
+	WasEntryID  string
+	WasPreview  bool
 }
 
 // A series resolved by hand, or skipped: not once it was applied, nor
-// while its import runs.
+// while its import runs. Nor when things aren't as they were when the choice
+// was checked: the series was chosen for otherwise, or the import was in
+// preview and a whole apply went by (or the other way round), so that nothing
+// would apply the entry chosen. Skipping needs no apply.
 func (q *Queries) SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setImportItemChoice,
 		arg.Outcome,
@@ -2017,6 +2066,10 @@ func (q *Queries) SetImportItemChoice(ctx context.Context, arg SetImportItemChoi
 		arg.Message,
 		arg.ImportID,
 		arg.Idx,
+		arg.WasOutcome,
+		arg.WasResult,
+		arg.WasEntryID,
+		arg.WasPreview,
 	)
 	if err != nil {
 		return 0, err
@@ -2134,6 +2187,39 @@ type SetImportTaskParams struct {
 func (q *Queries) SetImportTask(ctx context.Context, arg SetImportTaskParams) error {
 	_, err := q.db.Exec(ctx, setImportTask, arg.TaskID, arg.ID)
 	return err
+}
+
+const settleStaleImports = `-- name: SettleStaleImports :execrows
+WITH stale AS (
+    SELECT i.id, i.task_id, (i.state = 'applying' AND NOT EXISTS (
+        -- As in ImportItemsToApply.
+        SELECT 1 FROM import_items WHERE import_id = i.id AND (attach = 'queued'
+            OR (applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))))::boolean AS applied
+    FROM imports i
+    WHERE i.user_id = $2 AND i.state IN ('previewing', 'applying')
+      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = i.task_id AND t.state IN ('queued', 'running'))
+)
+UPDATE imports SET state = CASE WHEN stale.applied THEN 'done' ELSE 'failed' END,
+    message = CASE WHEN stale.applied THEN '' ELSE $1::text END, finished_at = now()
+FROM stale
+WHERE imports.id = stale.id AND imports.state IN ('previewing', 'applying') AND imports.task_id IS NOT DISTINCT FROM stale.task_id
+`
+
+type SettleStaleImportsParams struct {
+	Message string
+	UserID  uuid.UUID
+}
+
+// Imports whose task ended without finishing them (an admin cancelled it,
+// or it ran out of attempts) stop counting as running: they failed, except an
+// apply with nothing left to go through, of which only the end wasn't
+// recorded.
+func (q *Queries) SettleStaleImports(ctx context.Context, arg SettleStaleImportsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, settleStaleImports, arg.Message, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const shareWork = `-- name: ShareWork :one

@@ -181,7 +181,15 @@ type Service struct {
 	beforeRead func()
 	// afterApplyItem runs after apply went through a series (tests).
 	afterApplyItem func(idx int32)
-	now            func() time.Time
+	// afterEnd runs once the end of a preview or an apply is recorded, while
+	// its task still runs (tests).
+	afterEnd func()
+	// beforeLookEnds runs when a look (KindPending) found nothing that waits
+	// and is about to end (tests).
+	beforeLookEnds func()
+	// beforeChoice runs right before a checked choice is recorded (tests).
+	beforeChoice func()
+	now          func() time.Time
 	// lookupTimeout is the constant of that name, shorter in tests.
 	lookupTimeout time.Duration
 	// failingFor is the constant of that name, shorter in tests.
@@ -442,6 +450,24 @@ func (s *Service) enqueuePreview(ctx context.Context, q *db.Queries, imp *db.Imp
 	}
 	imp.TaskID = uuid.NullUUID{UUID: t.ID, Valid: true}
 	return created, q.SetImportTask(ctx, db.SetImportTaskParams{ID: imp.ID, TaskID: imp.TaskID})
+}
+
+// endRun records the end of a preview or an apply, and frees the dedupe key of
+// its task with it: the task runs a moment longer, and the next run may be
+// asked for as soon as the end is seen.
+func (s *Service) endRun(ctx context.Context, end func(*db.Queries) (db.Import, error)) (db.Import, error) {
+	var imp db.Import
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		var err error
+		if imp, err = end(q); err != nil {
+			return err
+		}
+		return s.queue.ReleaseKey(ctx, q, imp.TaskID.UUID)
+	})
+	if err == nil && s.afterEnd != nil {
+		s.afterEnd()
+	}
+	return imp, err
 }
 
 // gcEvery is how many bytes of rows an upload builds between collections.
@@ -774,12 +800,13 @@ func (s *Service) Delete(ctx context.Context, userID, id uuid.UUID) (db.ImportWa
 			return lost, err
 		}
 	}
+	var deleted db.Import
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		var err error
 		if lost, err = q.ImportWaiting(ctx, id); err != nil {
 			return err
 		}
-		_, err = q.DeleteImport(ctx, db.DeleteImportParams{ID: id, UserID: userID})
+		deleted, err = q.DeleteImport(ctx, db.DeleteImportParams{ID: id, UserID: userID})
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -787,6 +814,12 @@ func (s *Service) Delete(ctx context.Context, userID, id uuid.UUID) (db.ImportWa
 	}
 	if err != nil {
 		return lost, err
+	}
+	// A run may have begun since imp was read: its task is stopped too.
+	if deleted.TaskID.Valid && deleted.TaskID != imp.TaskID {
+		if _, err := s.queue.Cancel(ctx, deleted.TaskID.UUID); err != nil && !errors.Is(err, queue.ErrFinished) && !errors.Is(err, queue.ErrNotFound) {
+			s.log.WarnContext(ctx, "cancel import task", "import", id, "err", err)
+		}
 	}
 	s.log.InfoContext(ctx, "import deleted", "component", "audit", "actor", userID, "import", id, "series_waiting", lost.Series)
 	return lost, nil

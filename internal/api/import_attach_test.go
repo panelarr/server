@@ -120,6 +120,15 @@ func TestImportAttachAgain(t *testing.T) {
 	// What was marked unread since stays so.
 	execSQL(t, f.h, "DELETE FROM progress")
 
+	// The look that gave up was the last: attaching makes chapters wait again,
+	// and queues one with that.
+	execSQL(t, f.h, "DELETE FROM tasks WHERE kind = 'import.pending'")
+	execSQL(t, f.h, `CREATE FUNCTION look_rule() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM tasks WHERE dedupe_key = 'import.pending.' || NEW.import_id AND state IN ('queued', 'running'))
+		THEN RAISE 'a series waits without a look'; END IF; RETURN NULL; END $$`)
+	execSQL(t, f.h, `CREATE CONSTRAINT TRIGGER look_rule AFTER UPDATE ON import_items DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW WHEN (NEW.pending > 0) EXECUTE FUNCTION look_rule()`)
+
 	r.answer(0, false, nil)
 	it := attachAndWait(t, f.user, path)
 	if deref(it.SourceId) != "fake:1001" || it.Message != nil && *it.Message != "" {

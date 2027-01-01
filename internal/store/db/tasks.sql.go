@@ -607,6 +607,16 @@ func (q *Queries) PruneFinishedTasks(ctx context.Context, before *time.Time) (in
 	return result.RowsAffected(), nil
 }
 
+const releaseTaskKey = `-- name: ReleaseTaskKey :exec
+UPDATE tasks SET dedupe_key = '' WHERE id = $1
+`
+
+// Frees a task's dedupe key for the next request, before the task has ended.
+func (q *Queries) ReleaseTaskKey(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, releaseTaskKey, id)
+	return err
+}
+
 const requeueExpiredTasks = `-- name: RequeueExpiredTasks :many
 UPDATE tasks SET state = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
     last_error = CASE WHEN attempts >= max_attempts THEN $1::text ELSE $2::text END,

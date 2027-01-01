@@ -366,6 +366,14 @@ func (q *Queue) EnqueueWith(ctx context.Context, dbq *db.Queries, n NewTask) (db
 	}
 }
 
+// ReleaseKey frees a running task's dedupe key, for a handler that has
+// recorded the end of what the key stands for, in dbq's transaction with that
+// record: whoever sees the end and asks again gets a new task, rather than
+// this one, which only has to return.
+func (q *Queue) ReleaseKey(ctx context.Context, dbq *db.Queries, id uuid.UUID) error {
+	return dbq.ReleaseTaskKey(ctx, id)
+}
+
 // Run claims and runs tasks until ctx ends, then waits for running tasks
 // to stop (they see ctx cancelled and go back to the queue).
 func (q *Queue) Run(ctx context.Context) error {

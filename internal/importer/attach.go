@@ -149,7 +149,10 @@ func (s *Service) attachQueuedItem(ctx context.Context, m *matcher, it db.Import
 					return err
 				}
 			}
-			return q.SetImportItemAttach(ctx, set)
+			if err := q.SetImportItemAttach(ctx, set); err != nil || set.Pending == 0 || cur.List != nil {
+				return err
+			}
+			return s.keepLooking(ctx, q, it.ImportID, row.UserID)
 		})
 	}
 	si, err := m.source(ctx, it.SourceCompatID)

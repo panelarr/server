@@ -388,6 +388,15 @@ its sources from matching. Chapters that can't be placed yet are kept with the s
 - by `import.pending`, which retries the import's waiting chapters with a backoff (5 minutes, doubling, at most 3
   hours).
 
+As long as a series of a backup waits, its import has a live `import.pending`. Whoever makes a series wait (apply, a
+choice made after it, asking a source again, or given up chapters that turn up) queues it in the same transaction, so
+neither a cancelled run nor a server that stops can leave a series waiting with nothing to end that. A task that finds
+nothing waiting looks once more while new waiting series are held back, and frees its key with its end. A series that
+starts to wait while the task runs doesn't make it start over: it goes on after its pause, and series whose chapters
+arrive don't need it. At startup, imports that wait without a task (from versions before this rule, or because an admin
+cancelled it) get one, due after 5 minutes. It asks no source, and a deadline that passed meanwhile counts as passed. A
+series whose work was deleted waits for nothing and needs no task.
+
 Chapters can also arrive while apply records the series: after it looked for them, and before what waits is committed and
 visible to the hook. So apply looks once more after the commit; whichever commits last sees the other. An error there
 doesn't fail the series, which is applied: `import.pending` tries again.
@@ -426,6 +435,8 @@ deadline, here too.
   backup again.
 - A choice that fails, or is refused, leaves the series as it was: not found, waiting for a choice or skipped. It can
   be made again.
+- A choice is refused when things changed while it was checked: an apply started, or even went by as a whole, or the
+  series was chosen for otherwise. Recorded all the same, nothing would apply it. Skipping a series is fine after an apply.
 - An applied series can't be resolved again: what it imported is the user's own to change.
 - A series that goes to a work without a [metadata entry](matching.md#works-without-a-metadata-entry) takes an entry in place of it in one step,
   while it isn't applied or skipped. Skipping it first would lose that work: no choice can name it. A refused choice

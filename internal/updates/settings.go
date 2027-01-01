@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/panelarr/server/internal/expression"
@@ -77,15 +78,45 @@ func (c Conditions) hold(w expression.Work) bool {
 	return started && goingOn
 }
 
-// ExpressionError is what is wrong with the expression, or nil.
-func (c Conditions) ExpressionError() *expression.Error {
+// compile checks the expression of conditions. What it may name here, all that
+// a view's may, is decided in this one place.
+func compile(source string) (*expression.Expression, *expression.Error) {
+	e, err := expression.Compile(source)
 	var bad *expression.Error
-	if c.Expression != "" {
-		if _, err := expression.Compile(c.Expression); errors.As(err, &bad) {
-			return bad
-		}
+	if errors.As(err, &bad) {
+		return nil, bad
 	}
-	return nil
+	return e, nil
+}
+
+// compiled is an expression that was checked, and what came of it.
+type compiled struct {
+	source string
+	e      *expression.Expression
+	bad    *expression.Error
+}
+
+// stored is compile for the conditions in force. Every reading update and every
+// look at the settings needs them, so the last one is kept: only a change costs
+// something, and those are limited (SetSettings).
+func (s *Service) stored(source string) (*expression.Expression, *expression.Error) {
+	s.checked.Lock()
+	defer s.checked.Unlock()
+	if c := s.checked.last; c == nil || c.source != source {
+		e, bad := compile(source)
+		s.checked.last = &compiled{source: source, e: e, bad: bad}
+	}
+	return s.checked.last.e, s.checked.last.bad
+}
+
+// ExpressionError is what is wrong with the expression of the conditions in
+// force, or nil.
+func (s *Service) ExpressionError(c Conditions) *expression.Error {
+	if c.Expression == "" {
+		return nil
+	}
+	_, bad := s.stored(c.Expression)
+	return bad
 }
 
 // Settings are the scheduled updates and what a reading update checks.
@@ -150,16 +181,28 @@ func settingsIn(ctx context.Context, q *db.Queries) (Settings, error) {
 	return out, nil
 }
 
-// SetSettings stores the settings; they apply at once.
-func (s *Service) SetSettings(ctx context.Context, v Settings) error {
+// SetSettings stores the settings that by chose; they apply at once. It answers
+// limits.ErrCrowded to somebody who sends too many expressions at once.
+func (s *Service) SetSettings(ctx context.Context, by uuid.UUID, v Settings) error {
 	if expression.Blank(v.Conditions.Expression) {
 		v.Conditions.Expression = ""
-	}
-	if bad := v.Conditions.ExpressionError(); bad != nil {
-		return &SettingsError{Field: "conditions.expression", Reason: bad.Message, Position: bad.Position}
+	} else if err := s.check(ctx, by, v.Conditions.Expression); err != nil {
+		return err
 	}
 	_, err := s.putSettings(ctx, v, false)
 	return err
+}
+
+func (s *Service) check(ctx context.Context, by uuid.UUID, source string) error {
+	leave, err := s.checking.Enter(ctx, by)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	if _, bad := compile(source); bad != nil {
+		return &SettingsError{Field: "conditions.expression", Reason: bad.Message, Position: bad.Position}
+	}
+	return nil
 }
 
 // SetOtherSettings is SetSettings for an app that didn't name the expression,

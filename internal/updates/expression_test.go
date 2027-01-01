@@ -5,18 +5,21 @@ package updates
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/panelarr/server/internal/expression"
+	"github.com/panelarr/server/internal/limits"
 )
 
 func (f *fixture) conditions(c Conditions) {
 	f.t.Helper()
 	set := DefaultSettings
 	set.Conditions = c
-	if err := f.s.SetSettings(context.Background(), set); err != nil {
+	if err := f.s.SetSettings(context.Background(), uuid.Nil, set); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -126,13 +129,13 @@ func TestSlowExpression(t *testing.T) {
 	f := newFixture(t)
 	f.work("A", "releasing", f.alice)
 	f.conditions(Conditions{Match: MatchAll, Expression: "started"})
-	f.s.SetMatcher(func(context.Context, uuid.UUID, *expression.Expression) ([]expression.Work, error) {
+	f.s.SetMatcher(func(context.Context, uuid.UUID, uuid.UUID, *expression.Expression) ([]expression.Work, error) {
 		return nil, &expression.Error{Message: "slow"}
 	})
 	set := DefaultSettings
 	set.Full.Enabled = false
 	set.Conditions = Conditions{Match: MatchAll, Expression: "started"}
-	if err := f.s.SetSettings(context.Background(), set); err != nil {
+	if err := f.s.SetSettings(context.Background(), uuid.Nil, set); err != nil {
 		t.Fatal(err)
 	}
 	f.look()
@@ -153,7 +156,7 @@ func TestExpressionInSettings(t *testing.T) {
 	}
 	set := DefaultSettings
 	set.Conditions.Expression = "unread > 0"
-	if err := f.s.SetSettings(ctx, set); err != nil {
+	if err := f.s.SetSettings(ctx, uuid.Nil, set); err != nil {
 		t.Fatal(err)
 	}
 	other := DefaultSettings
@@ -162,7 +165,7 @@ func TestExpressionInSettings(t *testing.T) {
 		t.Errorf("%+v %v", got, err)
 	}
 	set.Conditions.Expression = " "
-	if err := f.s.SetSettings(ctx, set); err != nil {
+	if err := f.s.SetSettings(ctx, uuid.Nil, set); err != nil {
 		t.Fatal(err)
 	}
 	if got, err = f.s.Settings(ctx); err != nil || got != DefaultSettings {
@@ -170,7 +173,73 @@ func TestExpressionInSettings(t *testing.T) {
 	}
 	set.Conditions.Expression = "unread"
 	var bad *SettingsError
-	if err := f.s.SetSettings(ctx, set); !errors.As(err, &bad) || bad.Field != "conditions.expression" {
+	if err := f.s.SetSettings(ctx, uuid.Nil, set); !errors.As(err, &bad) || bad.Field != "conditions.expression" {
 		t.Errorf("%v", err)
+	}
+}
+
+// TestWhoAsks: the library is told who waits for it, so that a person's own
+// limit counts and the schedule has none; and a refusal starts nothing.
+func TestWhoAsks(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	f.work("A", "releasing", f.alice, f.bob)
+	var askers, users []uuid.UUID
+	seen := map[*expression.Expression]bool{}
+	var refuse error
+	f.s.SetMatcher(func(_ context.Context, asker, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
+		askers, users = append(askers, asker), append(users, user)
+		seen[e] = true
+		return nil, refuse
+	})
+	set := DefaultSettings
+	set.Full.Enabled = false
+	set.Conditions = Conditions{Match: MatchAll, Expression: "started"}
+	if err := f.s.SetSettings(ctx, f.bob, set); err != nil {
+		t.Fatal(err)
+	}
+	want := func(what string, asker uuid.UUID, n int) {
+		t.Helper()
+		if len(askers) != n || slices.ContainsFunc(askers, func(id uuid.UUID) bool { return id != asker }) {
+			t.Errorf("%s: %v asked for %v", what, askers, users)
+		}
+		askers, users = nil, nil
+		f.endRuns()
+	}
+	f.look()
+	want("the schedule", uuid.Nil, 2)
+	if _, err := f.s.Start(ctx, Start{Kind: KindReading, By: f.bob}); err != nil {
+		t.Fatal(err)
+	}
+	want("an admin", f.bob, 2)
+	if _, err := f.s.Start(ctx, Start{Kind: KindReading, User: f.alice, By: f.alice}); err != nil {
+		t.Fatal(err)
+	}
+	want("a person", f.alice, 1)
+	if len(seen) != 1 {
+		t.Errorf("the expression in force was checked %d times", len(seen))
+	}
+
+	was := f.history()
+	refuse = limits.ErrCrowded
+	if _, err := f.s.Start(ctx, Start{Kind: KindReading, User: f.alice, By: f.alice}); !errors.Is(err, limits.ErrCrowded) {
+		t.Errorf("too many: %v", err)
+	}
+	f.wantHistory("after a refusal", was...)
+
+	// Admins who change it have a limit, too; looking at the settings doesn't.
+	f.s.checking = limits.NewPeople(1, 1, time.Minute)
+	leave, err := f.s.checking.Enter(ctx, f.bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	set.Conditions.Expression = "!started"
+	if err := f.s.SetSettings(ctx, f.bob, set); !errors.Is(err, limits.ErrCrowded) {
+		t.Errorf("settings: %v", err)
+	}
+	if bad := f.s.ExpressionError(set.Conditions); bad != nil {
+		t.Errorf("the one in force: %v", bad)
 	}
 }

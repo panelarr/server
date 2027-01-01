@@ -75,7 +75,7 @@ func TestConditions(t *testing.T) {
 			set := DefaultSettings
 			set.Conditions = c.c
 			set.Conditions.Expression = e
-			if err := f.s.SetSettings(context.Background(), set); err != nil {
+			if err := f.s.SetSettings(context.Background(), uuid.Nil, set); err != nil {
 				t.Fatal(err)
 			}
 			for _, run := range []uuid.UUID{f.everyone(KindReading).ID, f.own(f.alice, KindReading).ID} {
@@ -165,13 +165,13 @@ func TestSettings(t *testing.T) {
 		set := DefaultSettings
 		change(&set)
 		var bad *SettingsError
-		if err := f.s.SetSettings(ctx, set); !errors.As(err, &bad) || bad.Field != field {
+		if err := f.s.SetSettings(ctx, uuid.Nil, set); !errors.As(err, &bad) || bad.Field != field {
 			t.Errorf("%s: %v", field, err)
 		}
 	}
 	set := DefaultSettings
 	set.Reading, set.Conditions.Match = Schedule{Enabled: false, IntervalHours: 1}, MatchAny
-	if err := f.s.SetSettings(ctx, set); err != nil {
+	if err := f.s.SetSettings(ctx, uuid.Nil, set); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.s.Settings(ctx); err != nil || got != set {

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/panelarr/server/internal/api/apigen"
+	"github.com/panelarr/server/internal/limits"
 )
 
 // Error codes shared by many endpoints. Feature code adds its own.
@@ -95,6 +96,10 @@ func writeProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 // request log does.
 const StatusClientClosedRequest = 499
 
+// crowdedRetry is the Retry-After of a request refused because its sender has
+// too many others going on, or the server is too busy with such requests.
+const crowdedRetry = 2
+
 // writeError turns any handler error into a problem response. Problems are
 // sent as they are; anything else is logged and answered with a bare 500,
 // so internal details never reach the client. A request whose client went
@@ -109,6 +114,11 @@ func writeError(log *slog.Logger) func(w http.ResponseWriter, r *http.Request, e
 		var p *Problem
 		if errors.As(err, &p) {
 			writeProblem(w, r, p)
+			return
+		}
+		if errors.Is(err, limits.ErrCrowded) {
+			w.Header().Set("Retry-After", strconv.Itoa(crowdedRetry))
+			writeProblem(w, r, NewProblem(http.StatusTooManyRequests, "busy", "too many of these requests at once; try again in a few seconds"))
 			return
 		}
 		log.ErrorContext(r.Context(), "request failed", "err", err, "method", r.Method, "path", r.URL.Path, "request_id", RequestID(r.Context()))

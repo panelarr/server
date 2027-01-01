@@ -3,6 +3,7 @@
 package expression
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -55,13 +56,13 @@ func TestFilter(t *testing.T) {
 		"chapters - unread == 30":            "Behind",
 		"chapters + 1 == 1":                  "Empty",
 		"-unread < 0":                        "Behind,Untouched",
-		"10 < unread <= 12":                  "Untouched",
+		"10 < unread && unread <= 12":        "Untouched",
 		"unread > 11.5":                      "Behind,Untouched",
 		"attached_sources == 0":              "Empty",
 		"attached_sources in [1, 2]":         "Caught Up,Behind,Untouched",
 		"status == \"unknown\"":              "Empty",
 		"type == 'unknown'":                  "Empty",
-		"content_rating == `unknown`":        "Empty",
+		"(unread > 0) == started":            "Behind,Empty",
 		"type in [\"manga\", \"manhwa\"]":    "Caught Up,Behind,Untouched",
 		"status not in [\"completed\"]":      "Caught Up,Behind,Empty",
 		"content_rating in []":               "",
@@ -83,7 +84,9 @@ func TestFilter(t *testing.T) {
 		"released_within(59)":                "Caught Up",
 		"added_within(30)":                   "Behind,Untouched",
 		"true":                               everything,
-		"unread > 0 // still to read":        "Behind,Untouched",
+		"title == 'it\\'s \"\\\\\"'":         "",
+		"title matches '^\\\\w+$'":           "Behind,Untouched,Empty",
+		"title == \"a // b /* c\"":           "",
 		"\n unread\t>\n0 ":                   "Behind,Untouched",
 	} {
 		e, err := Compile(source)
@@ -91,7 +94,7 @@ func TestFilter(t *testing.T) {
 			t.Errorf("%s: %v", source, err)
 			continue
 		}
-		got, err := e.Filter(shelf, now)
+		got, err := e.Filter(context.Background(), shelf, now)
 		if err != nil || titles(got) != want {
 			t.Errorf("%s: %q, %v; want %q", source, titles(got), err, want)
 		}
@@ -145,6 +148,34 @@ func TestErrors(t *testing.T) {
 		{"title == \"a", 11, "isn't closed"},
 		{"unread > 99999999999999999999", 0, "number can't be used"},
 		{"unread @ 0", 8, "unrecognized character"},
+		// Other ways to write something: there is one.
+		{"unread > 0 // still to read", 12, "comments"},
+		{"/* now */ unread > 0", 1, "comments"},
+		{"unread /* now */ > 0", 8, "comments"},
+		{"unread > 0 /* now", 0, "comments"},
+		{"unread > 0x10", 10, "plain digits"},
+		{"unread > 0b1", 10, "plain digits"},
+		{"unread > 0o7", 10, "plain digits"},
+		{"unread > 007", 10, "plain digits"},
+		{"unread > 1_000", 10, "plain digits"},
+		{"unread > 1e3", 10, "plain digits"},
+		{"unread > .5", 10, "plain digits"},
+		{"unread > 5.", 10, "plain digits"},
+		{"unread > 5x", 0, "number can't be used"},
+		{"type == `manga`", 9, "double or single quotes"},
+		{"title matches \"\\d\"", 0, "a pattern needs two"},
+		{"title == \"a\\n\"", 12, "only goes before another"},
+		{"title == \"\\x41\"", 11, "only goes before another"},
+		{"title == \"\\u{41}\"", 11, "only goes before another"},
+		{"title == \"\\'\"", 0, "only goes before another"},
+		{"1 < unread < 9", 12, "only two things"},
+		{"1 < unread <= 9 && started", 12, "only two things"},
+		{"unread == 0 == started", 13, "only two things"},
+		{"title contains \"a\" == started", 20, "only two things"},
+		{"(started && 1 < unread < 9)", 24, "only two things"},
+		{"status in [\"a\",]", 16, "missing after the comma"},
+		{"read_within(1,)", 15, "missing after the comma"},
+		{"+unread > 1", 1, "between two numbers"},
 		// Functions.
 		{"read_within", 1, "as in read_within(30)"},
 		{"read_within()", 1, "takes one value"},
@@ -190,6 +221,9 @@ func TestErrors(t *testing.T) {
 		{"title matches \"(\"", 15, "missing closing )"},
 		{"title matches \"(a{100}){100}\"", 15, "pattern"},
 		{"title matches \"a{900}\" || title matches \"b{900}\"", 41, "too large"},
+		{"title matches \"(?i)[" + strings.Repeat("B-\U0001E921", 2) + "]\"", 15, "too wide"},
+		{"title matches \"(?m-s:(?si)[\\\\x{100}-\\\\x{1e921}\\\\x{100}-\\\\x{1e921}])\"", 15, "too wide"},
+		{"title matches \"(?i)[B-\U0001E921]\" && title matches \"(?i)[B-\U0001E921]\"", 44, "too wide"},
 	} {
 		_, err := Compile(c.source)
 		var bad *Error
@@ -232,7 +266,7 @@ func TestTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := e.Filter(shelf, now)
+	got, err := e.Filter(context.Background(), shelf, now)
 	var bad *Error
 	if !errors.As(err, &bad) || got != nil || !strings.Contains(bad.Message, "too long") {
 		t.Errorf("%v %v", got, err)
@@ -256,7 +290,7 @@ func TestUses(t *testing.T) {
 func TestPanics(t *testing.T) {
 	t.Parallel()
 	var bad *Error
-	if _, err := (&Expression{}).Filter(shelf, now); !errors.As(err, &bad) {
+	if _, err := (&Expression{}).Filter(context.Background(), shelf, now); !errors.As(err, &bad) {
 		t.Errorf("without a program: %v", err)
 	}
 }
@@ -315,7 +349,7 @@ func FuzzCompile(f *testing.F) {
 			}
 			return
 		}
-		if _, err := e.Filter(shelf, now); err != nil {
+		if _, err := e.Filter(context.Background(), shelf, now); err != nil {
 			t.Fatalf("%q: %v", s, err)
 		}
 	})
@@ -334,7 +368,7 @@ func BenchmarkFilter(b *testing.B) {
 		}
 		b.Run(s, func(b *testing.B) {
 			for b.Loop() {
-				if _, err := e.Filter(works, now); err != nil {
+				if _, err := e.Filter(context.Background(), works, now); err != nil {
 					b.Fatal(err)
 				}
 			}

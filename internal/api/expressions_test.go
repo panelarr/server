@@ -205,6 +205,48 @@ func TestMatchLibrary(t *testing.T) {
 	}
 }
 
+// TestTooManyMatches: a few of a person's requests wait for their turn, and one
+// too many is told when to come back. Saving a view goes on meanwhile.
+func TestTooManyMatches(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	admin, _ := h.setupAdmin()
+	user, _ := h.createUser(admin, "reader", nil)
+	// Counting waits for as long as the test wants.
+	tx, err := h.st.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background()) //nolint:errcheck // after the end
+	if _, err := tx.Exec(context.Background(), "LOCK TABLE library_entries IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	const sent, allowed = 20, 8
+	answers := make(chan response, sent)
+	for range sent {
+		go func() { answers <- user.do(http.MethodPost, matchesPath, map[string]string{"expression": "started"}) }()
+	}
+	for range sent - allowed {
+		select {
+		case r := <-answers:
+			if r.status != 429 || r.problem(t).Code != "busy" || r.header.Get("Retry-After") != "2" {
+				t.Errorf("one too many: %d, Retry-After %q: %s", r.status, r.header.Get("Retry-After"), r.body)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("nothing is refused")
+		}
+	}
+	createView(user, "Meanwhile", map[string]any{"expression": "!(unread == 0 && started)"})
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for range allowed {
+		if r := <-answers; r.status != 200 {
+			t.Errorf("one that waited: %d %s", r.status, r.body)
+		}
+	}
+}
+
 func TestLibraryViewExpression(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -325,7 +367,7 @@ func TestUpdateConditionsExpression(t *testing.T) {
 	want("an app from before keeps it", put(nil), "secret_title > 1")
 	call[apigen.RefreshQueued](user, http.MethodPost, "/api/v1/me/updates/refresh", map[string]string{"kind": "full"}, 202)
 	call[apigen.UpdateRun](admin, http.MethodPost, "/api/v1/updates/runs", map[string]string{"kind": "full"}, 202)
-	if err := h.updates.SetSettings(context.Background(), updates.DefaultSettings); err != nil {
+	if err := h.updates.SetSettings(context.Background(), uuid.Nil, updates.DefaultSettings); err != nil {
 		t.Fatal(err)
 	}
 	want("removed", call[apigen.UpdateSettings](admin, http.MethodGet, settings, nil, 200), "")

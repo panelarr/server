@@ -4,6 +4,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"testing"
@@ -12,8 +13,144 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/panelarr/server/internal/expression"
+	"github.com/panelarr/server/internal/limits"
+	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store/storetest"
 )
+
+// TestMatchesForMany: one person's requests never take the place of another's,
+// however many there are, and the scheduled update needs none of theirs. The
+// works are held while they are looked at, so it doesn't matter how fast that
+// is.
+func TestMatchesForMany(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	s := NewService(st, nil, nil, queue.New(st, nil, nil, nil, nil), nil, nil, nil)
+	looking, goOn := make(chan struct{}, 99), make(chan struct{})
+	s.now = func() time.Time {
+		looking <- struct{}{}
+		<-goOn
+		return time.Now()
+	}
+	alice, bob, carol := uuid.New(), uuid.New(), uuid.New()
+	if _, err := st.Pool.Exec(ctx, `INSERT INTO users (id, username, password_hash, role) SELECT u, 'user' || o, 'x', 'user' FROM unnest($1::uuid[]) WITH ORDINALITY AS x (u, o)`, []uuid.UUID{alice, bob, carol}); err != nil {
+		t.Fatal(err)
+	}
+	e, err := expression.Compile("true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := func(what string, c <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(time.Minute):
+			t.Fatal("nothing happens: " + what)
+		}
+	}
+	// ask sends a request and returns where its error will be.
+	ask := func(ctx context.Context, asker, user uuid.UUID) <-chan error {
+		out := make(chan error, 1)
+		go func() {
+			_, err := s.MatchesOf(ctx, asker, user, false, e)
+			out <- err
+		}()
+		return out
+	}
+
+	first := ask(ctx, alice, alice)
+	wait("alice's first", looking)
+	// The others of hers wait, as many as may; the rest is refused at once.
+	const more = maxAsked + 4
+	crowded, answers := make(chan struct{}, more), make(chan error, more)
+	for range more {
+		go func() {
+			_, err := s.MatchesOf(ctx, alice, alice, false, e)
+			if errors.Is(err, limits.ErrCrowded) {
+				crowded <- struct{}{}
+			}
+			answers <- err
+		}()
+	}
+	for range more - (maxAsked - 1) {
+		wait("a refusal", crowded)
+	}
+	second := ask(ctx, bob, bob)
+	wait("bob's", looking)
+	// Both places are taken.
+	gone, leave := context.WithCancel(ctx)
+	left := ask(gone, carol, carol)
+	third := ask(ctx, uuid.Nil, carol)
+	wait("the server's own", looking)
+	select {
+	case <-looking:
+		t.Error("more people than places")
+	case err := <-left:
+		t.Errorf("carol doesn't wait: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	leave()
+	if err := <-left; !errors.Is(err, context.Canceled) {
+		t.Errorf("carol left: %v", err)
+	}
+	close(goOn)
+	for who, c := range map[string]<-chan error{"alice": first, "bob": second, "nobody": third} {
+		if err := <-c; err != nil {
+			t.Errorf("%s: %v", who, err)
+		}
+	}
+	refused := 0
+	for range more {
+		if err := <-answers; errors.Is(err, limits.ErrCrowded) {
+			refused++
+		} else if err != nil {
+			t.Error(err)
+		}
+	}
+	if refused != more-(maxAsked-1) {
+		t.Errorf("%d refused", refused)
+	}
+}
+
+// TestCheckingForMany: expressions are checked in the places for that, also
+// those of a view. A view without one needs none.
+func TestCheckingForMany(t *testing.T) {
+	t.Parallel()
+	st := storetest.New(t)
+	ctx := context.Background()
+	s := NewService(st, nil, nil, queue.New(st, nil, nil, nil, nil), nil, nil, nil)
+	s.checking = limits.NewPeople(1, 1, time.Minute)
+	user := uuid.New()
+	if _, err := st.Pool.Exec(ctx, `INSERT INTO users (id, username, password_hash, role) VALUES ($1, 'user1', 'x', 'user')`, user); err != nil {
+		t.Fatal(err)
+	}
+	with, without := []byte(`{"expression": "started"}`), []byte(`{"sort": "title"}`)
+	v, err := s.CreateView(ctx, user, "First", with, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave, err := s.checking.Enter(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Compile(ctx, user, "started"); !errors.Is(err, limits.ErrCrowded) {
+		t.Errorf("compile: %v", err)
+	}
+	if _, err := s.CreateView(ctx, user, "Second", with, false); !errors.Is(err, limits.ErrCrowded) {
+		t.Errorf("create: %v", err)
+	}
+	if _, err := s.UpdateView(ctx, user, v.ID, ViewPatch{Definition: with}); !errors.Is(err, limits.ErrCrowded) {
+		t.Errorf("change: %v", err)
+	}
+	if _, err := s.UpdateView(ctx, user, v.ID, ViewPatch{Definition: without}); err != nil {
+		t.Errorf("without one: %v", err)
+	}
+	leave()
+	if _, err := s.UpdateView(ctx, user, v.ID, ViewPatch{Definition: with}); err != nil {
+		t.Errorf("afterwards: %v", err)
+	}
+}
 
 // TestMatchesLarge measures an expression over a library of 1,200 works with
 // 100 chapters each, read by two users; with PANELARR_TEST_LARGE also over
@@ -53,7 +190,7 @@ func TestMatchesLarge(t *testing.T) {
 			FROM chapters c JOIN works w ON w.id = c.work_id, unnest($1::uuid[]) u WHERE right(w.sort_title, 1)::int < 5`, users)
 		exec(`VACUUM ANALYZE`)
 
-		s := &Service{st: st, now: time.Now, counting: make(chan struct{}, maxCounting)}
+		s := NewService(st, nil, nil, queue.New(st, nil, nil, nil, nil), nil, nil, nil)
 		for source, want := range map[string]int{
 			"!(unread == 0 && started)":                           n / 2,
 			"lower(title) contains \"work\" && started":           n / 2,

@@ -186,8 +186,8 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	qDone := make(chan struct{})
 	go func() { defer close(qDone); _ = q.Run(runCtx) }()
 	up := updates.NewService(st, q, hub, nil)
-	up.SetMatcher(func(ctx context.Context, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
-		return lib.MatchesOf(ctx, user, m.HideUnknown(ctx), e)
+	up.SetMatcher(func(ctx context.Context, asker, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
+		return lib.MatchesOf(ctx, asker, user, m.HideUnknown(ctx), e)
 	})
 	// Runs are followed, but nothing is scheduled.
 	up.Every, up.Delay = 20*time.Millisecond, -1

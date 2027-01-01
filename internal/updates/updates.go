@@ -20,6 +20,7 @@ import (
 
 	"github.com/panelarr/server/internal/chapters"
 	"github.com/panelarr/server/internal/events"
+	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/queue"
 	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/db"
@@ -73,6 +74,13 @@ type Service struct {
 	Delay time.Duration
 
 	matcher Matcher
+	// checking limits the expressions that admins send, and checked keeps the
+	// one in force.
+	checking *limits.People
+	checked  struct {
+		sync.Mutex
+		last *compiled
+	}
 
 	wake chan struct{}
 	mu   sync.Mutex
@@ -88,6 +96,7 @@ func NewService(st *store.Store, q *queue.Queue, hub *events.Hub, log *slog.Logg
 	return &Service{
 		st: st, queue: q, hub: hub, log: log, now: time.Now, Every: time.Second, Idle: 10 * time.Second, Delay: time.Minute,
 		wake: make(chan struct{}, 1), changed: map[uuid.UUID]db.UpdateRun{},
+		checking: limits.NewPeople(1, 8, 15*time.Second),
 	}
 }
 

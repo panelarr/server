@@ -148,11 +148,12 @@ func (s *Server) ListLibrary(ctx context.Context, req apigen.ListLibraryRequestO
 
 // MatchLibrary says which works of the caller's library an expression matches.
 func (s *Server) MatchLibrary(ctx context.Context, req apigen.MatchLibraryRequestObject) (apigen.MatchLibraryResponseObject, error) {
-	e, err := expression.Compile(req.Body.Expression)
+	v := s.libraryViewer(ctx)
+	e, err := s.deps.Library.Compile(ctx, v.UserID, req.Body.Expression)
 	if err != nil {
 		return nil, expressionError(err)
 	}
-	works, err := s.deps.Library.Matches(ctx, s.libraryViewer(ctx), e)
+	works, err := s.deps.Library.Matches(ctx, v, e)
 	if err != nil {
 		return nil, expressionError(err)
 	}

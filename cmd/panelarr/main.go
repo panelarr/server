@@ -233,8 +233,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	}
 	jm := jobs.NewManager(st, hub, m, logging.Component(log, "jobs"))
 	up := updates.NewService(st, q, hub, logging.Component(log, "updates"))
-	up.SetMatcher(func(ctx context.Context, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
-		return lib.MatchesOf(ctx, user, metaSvc.HideUnknown(ctx), e)
+	up.SetMatcher(func(ctx context.Context, asker, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
+		return lib.MatchesOf(ctx, asker, user, metaSvc.HideUnknown(ctx), e)
 	})
 	registerJobs(jm, st, authSvc, host, lib, chs, netSvc, metaSvc, jn, up)
 	if err := jm.Start(ctx); err != nil {

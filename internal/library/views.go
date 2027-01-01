@@ -139,15 +139,24 @@ func cleanViewName(name string) (string, error) {
 	return name, nil
 }
 
-// cleanViewDefinition checks a definition (unknown keys and values are
-// refused) and returns it as stored. Without an expression it keeps the one of
-// was, the stored definition it replaces (nil: none), as it is: one that has
-// stopped working isn't in the way of other changes.
-func cleanViewDefinition(raw json.RawMessage, was []byte) ([]byte, error) {
+// checkView checks the definition a user sends, with its expression.
+func (s *Service) checkView(ctx context.Context, userID uuid.UUID, raw json.RawMessage) (*viewDefinition, error) {
 	d, err := checkViewDefinition(raw)
-	if err != nil {
-		return nil, err
+	if err != nil || d.Expression == nil || expression.Blank(*d.Expression) {
+		return d, err
 	}
+	_, err = s.Compile(ctx, userID, *d.Expression)
+	var wrong *expression.Error
+	if errors.As(err, &wrong) {
+		return nil, &ViewError{Field: "definition.expression", Reason: wrong.Message, Position: wrong.Position}
+	}
+	return d, err
+}
+
+// stored returns a checked definition as it is stored. Without an expression it
+// keeps the one of was, the stored definition it replaces (nil: none), as it
+// is: one that has stopped working isn't in the way of other changes.
+func (d viewDefinition) stored(was []byte) ([]byte, error) {
 	switch {
 	case d.Expression == nil && was != nil:
 		var old viewDefinition
@@ -161,6 +170,8 @@ func cleanViewDefinition(raw json.RawMessage, was []byte) ([]byte, error) {
 	return json.Marshal(d)
 }
 
+// checkViewDefinition checks all of a definition but its expression: unknown
+// keys and values are refused.
 func checkViewDefinition(raw json.RawMessage) (*viewDefinition, error) {
 	bad := func(field, reason string) error {
 		return &ViewError{Field: "definition" + field, Reason: reason}
@@ -230,12 +241,6 @@ func checkViewDefinition(raw json.RawMessage) (*viewDefinition, error) {
 	for _, err := range errs {
 		if err != nil {
 			return nil, err
-		}
-	}
-	if d.Expression != nil && !expression.Blank(*d.Expression) {
-		var wrong *expression.Error
-		if _, err := expression.Compile(*d.Expression); errors.As(err, &wrong) {
-			return nil, &ViewError{Field: "definition.expression", Reason: wrong.Message, Position: wrong.Position}
 		}
 	}
 	// The expression has its own limit. One that is kept can't make a
@@ -322,7 +327,11 @@ func (s *Service) CreateView(ctx context.Context, userID uuid.UUID, name string,
 	if err != nil {
 		return View{}, err
 	}
-	def, err := cleanViewDefinition(definition, nil)
+	d, err := s.checkView(ctx, userID, definition)
+	if err != nil {
+		return View{}, err
+	}
+	def, err := d.stored(nil)
 	if err != nil {
 		return View{}, err
 	}
@@ -368,6 +377,14 @@ func (s *Service) UpdateView(ctx context.Context, userID, id uuid.UUID, p ViewPa
 		}
 		name = pgtype.Text{String: n, Valid: true}
 	}
+	// Before the transaction: checking an expression may have to wait.
+	var d *viewDefinition
+	if p.Definition != nil {
+		var err error
+		if d, err = s.checkView(ctx, userID, p.Definition); err != nil {
+			return View{}, err
+		}
+	}
 	var def []byte
 	var out View
 	err := s.inViews(ctx, userID, func(q *db.Queries) error {
@@ -378,8 +395,8 @@ func (s *Service) UpdateView(ctx context.Context, userID, id uuid.UUID, p ViewPa
 		if p.Default != nil && !*p.Default && cur.Default {
 			return ErrDefaultRequired
 		}
-		if p.Definition != nil {
-			if def, err = cleanViewDefinition(p.Definition, cur.Definition); err != nil {
+		if d != nil {
+			if def, err = d.stored(cur.Definition); err != nil {
 				return err
 			}
 		}

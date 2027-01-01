@@ -45,8 +45,9 @@ type ConditionsError struct{ Err *expression.Error }
 func (e *ConditionsError) Error() string { return "updates: the conditions: " + e.Err.Error() }
 
 // Matcher returns the works of a user's library that the user may see and for
-// which an expression is true.
-type Matcher func(ctx context.Context, user uuid.UUID, e *expression.Expression) ([]expression.Work, error)
+// which an expression is true. asker is the person who started the update, whose
+// requests are limited (limits.ErrCrowded); uuid.Nil for a scheduled one.
+type Matcher func(ctx context.Context, asker, user uuid.UUID, e *expression.Expression) ([]expression.Work, error)
 
 // SetMatcher connects the library, for conditions with an expression.
 func (s *Service) SetMatcher(m Matcher) { s.matcher = m }
@@ -118,12 +119,15 @@ func (s *Service) inTheWay(ctx context.Context, user uuid.UUID) error {
 // expression. They are looked at for each person by themselves: the expression
 // and the other conditions must hold for the same one.
 func (s *Service) choose(ctx context.Context, o Start, cond Conditions) ([]uuid.UUID, error) {
-	e, err := expression.Compile(cond.Expression)
-	var bad *expression.Error
-	if errors.As(err, &bad) {
+	e, bad := s.stored(cond.Expression)
+	if bad != nil {
 		return nil, &ConditionsError{Err: bad}
 	}
-	users := []uuid.UUID{o.User}
+	var err error
+	users, asker := []uuid.UUID{o.User}, o.By
+	if asker == uuid.Nil {
+		asker = o.User
+	}
 	if o.User == uuid.Nil {
 		if users, err = s.st.LibraryUsers(ctx); err != nil {
 			return nil, err
@@ -131,7 +135,7 @@ func (s *Service) choose(ctx context.Context, o Start, cond Conditions) ([]uuid.
 	}
 	chosen := map[uuid.UUID]bool{}
 	for _, u := range users {
-		works, err := s.matcher(ctx, u, e)
+		works, err := s.matcher(ctx, asker, u, e)
 		if errors.As(err, &bad) {
 			return nil, &ConditionsError{Err: bad}
 		}

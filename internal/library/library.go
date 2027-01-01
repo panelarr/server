@@ -172,6 +172,8 @@ type Service struct {
 	joiner   Joiner
 	// counting holds a place for each library that is counted (inSnapshot).
 	counting chan struct{}
+	// checking and looking share what expressions cost between people.
+	checking, looking *limits.People
 }
 
 // ChapterHooks lets the chapters service follow a work's series.
@@ -201,7 +203,8 @@ func NewService(st *store.Store, m *meta.Service, host *plugins.Host, q *queue.Q
 	if lim == nil {
 		lim = limits.NewRegistry()
 	}
-	s := &Service{st: st, meta: m, host: host, queue: q, limits: lim, hub: hub, log: log, now: time.Now, hooks: noHooks{}, counting: make(chan struct{}, maxCounting)}
+	s := &Service{st: st, meta: m, host: host, queue: q, limits: lim, hub: hub, log: log, now: time.Now, hooks: noHooks{}, counting: make(chan struct{}, maxCounting),
+		checking: limits.NewPeople(maxLooking, maxAsked, maxWait), looking: limits.NewPeople(maxLooking, maxAsked, maxWait)}
 	q.Register(KindMatchWork, queue.Kind{Handler: s.handleMatchWork, Concurrency: 2, MaxAttempts: 3})
 	q.Register(KindMatchSource, queue.Kind{Handler: s.handleMatchSource, Concurrency: 8, MaxAttempts: 4})
 	return s

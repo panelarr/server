@@ -3862,6 +3862,11 @@ paths:
         An expression that can't be used answers `400`, code
         `invalid_request`: `errors` has a readable `message` for the field
         `expression` and, where it has one, the `position`.
+
+        One request of a person is worked on at a time and a few wait. More
+        than that answer `429`, code `busy`, with `Retry-After`; so does one
+        that waited for long. Cancel a request whose answer isn't needed any
+        more, such as while the expression is typed.
       x-panelarr-access: user
       x-panelarr-read-only: true
       requestBody:
@@ -6838,7 +6843,10 @@ components:
           description: The publication isn't completed or cancelled. An unknown status counts as not completed.
         auto_download:
           type: boolean
-          description: Also the works whose new chapters are downloaded automatically, whatever the other two say.
+          description: >-
+            Also the works whose new chapters are downloaded automatically,
+            whatever the other two say. An `expression` must be true for
+            these too.
         expression:
           type: string
           maxLength: 500

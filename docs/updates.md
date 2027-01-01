@@ -19,7 +19,7 @@ Works that aren't being read rarely matter within hours, and each check costs th
 
 Admins turn each on or off, and choose whether the first two must **both** hold (`all`, the default) or **one** of them (`any`). At least one must be on, unless there is an expression.
 
-- **Expression:** a condition as text, such as `unread < 50 && !read_within(1)` (see [expressions](expressions.md)). It must hold together with the ones above, for the same person, also for works with automatic download. With an expression, all the others may be off; then it decides alone.
+- **Expression:** a condition as text, such as `unread < 50 && !read_within(1)` (see [expressions](expressions.md)). It must hold together with the ones above, for the same person. That goes for works with automatic download too: one that it isn't true for isn't checked. With an expression, all the others may be off; then it decides alone.
 
 Only admins are shown the expression. In `PUT /api/v1/system/updates/settings`, leaving `expression` out of the conditions keeps the stored one and an empty string removes it, so an app that doesn't know it can't delete it.
 

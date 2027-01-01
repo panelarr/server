@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/panelarr/server/internal/expression"
+	"github.com/panelarr/server/internal/limits"
 	"github.com/panelarr/server/internal/store/db"
 )
 
@@ -19,27 +20,76 @@ import (
 // takes two connections, and the smallest pool has four.
 const maxCounting = 2
 
-// Matches returns the works of v's library for which e is true, by title.
-// Works v may no longer see are taken out before e runs, so neither the works
-// nor an error say anything about them. An error of e is an *expression.Error.
-// Of the numbers, only Started, AutoDownload, Bookmarks, AttachedSources and
-// what e names are filled in.
-func (s *Service) Matches(ctx context.Context, v Viewer, e *expression.Expression) ([]expression.Work, error) {
-	works, err := s.facts(ctx, v, e)
+// What people may ask about expressions at once. One works for a person at a
+// time and a few wait, which is enough for some tabs and a phone that open a
+// view together; the rest is refused (limits.ErrCrowded). Scheduled updates
+// don't stand in this line: there is one of them at most, and it takes turns
+// with the people at counting only.
+const (
+	maxLooking = 2                // people whose library is looked at
+	maxAsked   = 8                // requests of one person, with those that wait
+	maxWait    = 15 * time.Second // for a place
+	maxLook    = 20 * time.Second // at one library; expression.MaxTime is for the last part of it
+)
+
+// Compile checks an expression that asker wrote. An error is limits.ErrCrowded,
+// that of ctx or an *expression.Error. Checking has places of its own, so that
+// saving doesn't wait for a library that is looked at.
+func (s *Service) Compile(ctx context.Context, asker uuid.UUID, source string) (*expression.Expression, error) {
+	leave, err := s.checking.Enter(ctx, asker)
 	if err != nil {
 		return nil, err
 	}
-	return e.Filter(works, s.now())
+	defer leave()
+	return expression.Compile(source)
 }
 
-// MatchesOf is Matches for a user the server looks for by itself, as in an
-// update for everyone.
-func (s *Service) MatchesOf(ctx context.Context, userID uuid.UUID, hideUnknown bool, e *expression.Expression) ([]expression.Work, error) {
+// Matches returns the works of v's library for which e is true, by title.
+// Works v may no longer see are taken out before e runs, so neither the works
+// nor an error say anything about them. An error of e is an *expression.Error,
+// and limits.ErrCrowded means that v asks for too much at once or the server
+// is too busy.
+// Of the numbers, only Started, AutoDownload, Bookmarks, AttachedSources and
+// what e names are filled in.
+func (s *Service) Matches(ctx context.Context, v Viewer, e *expression.Expression) ([]expression.Work, error) {
+	return s.matchesFor(ctx, v.UserID, v, e)
+}
+
+// MatchesOf is Matches for the library of any user, as in an update for
+// everyone. asker is the person who waits for it; uuid.Nil: nobody, the server
+// does it by itself.
+func (s *Service) MatchesOf(ctx context.Context, asker, userID uuid.UUID, hideUnknown bool, e *expression.Expression) ([]expression.Work, error) {
 	u, err := s.st.GetUser(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	return s.Matches(ctx, ViewerOf(u, hideUnknown), e)
+	return s.matchesFor(ctx, asker, ViewerOf(u, hideUnknown), e)
+}
+
+func (s *Service) matchesFor(ctx context.Context, asker uuid.UUID, v Viewer, e *expression.Expression) ([]expression.Work, error) {
+	if asker == uuid.Nil {
+		return s.look(ctx, v, e)
+	}
+	leave, err := s.looking.Enter(ctx, asker)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	within, cancel := context.WithTimeout(ctx, maxLook)
+	defer cancel()
+	works, err := s.look(within, v, e)
+	if err != nil && within.Err() != nil && ctx.Err() == nil {
+		return nil, limits.ErrCrowded
+	}
+	return works, err
+}
+
+func (s *Service) look(ctx context.Context, v Viewer, e *expression.Expression) ([]expression.Work, error) {
+	works, err := s.facts(ctx, v, e)
+	if err != nil {
+		return nil, err
+	}
+	return e.Filter(ctx, works, s.now())
 }
 
 // facts reads what e asks about the works v may see.

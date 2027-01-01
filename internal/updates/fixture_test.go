@@ -64,8 +64,8 @@ func (f *fixture) newServer() {
 	f.q.Register("other", queue.Kind{Handler: func(context.Context, *queue.Task) (any, error) { return nil, nil }})
 	f.s = NewService(f.st, f.q, f.hub, nil)
 	lib := library.NewService(f.st, nil, nil, queue.New(f.st, nil, lim, nil, nil), lim, f.hub, nil)
-	f.s.SetMatcher(func(ctx context.Context, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
-		return lib.MatchesOf(ctx, user, false, e)
+	f.s.SetMatcher(func(ctx context.Context, asker, user uuid.UUID, e *expression.Expression) ([]expression.Work, error) {
+		return lib.MatchesOf(ctx, asker, user, false, e)
 	})
 	f.s.Every, f.s.Idle, f.s.Delay = 10*time.Millisecond, 50*time.Millisecond, -1
 }

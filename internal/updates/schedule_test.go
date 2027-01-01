@@ -137,7 +137,7 @@ func TestIntervals(t *testing.T) {
 	}
 	set := DefaultSettings
 	set.Reading.IntervalHours, set.Full.Enabled = 4, false
-	if err := f.s.SetSettings(ctx, set); err != nil {
+	if err := f.s.SetSettings(ctx, uuid.Nil, set); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := f.s.Next(ctx); err != nil || n.Full != nil || time.Until(*n.Reading) > 0 {

@@ -328,13 +328,13 @@ func (s *Server) CancelUpdateRun(ctx context.Context, req apigen.CancelUpdateRun
 	return apigen.CancelUpdateRun200JSONResponse(out), nil
 }
 
-func toUpdateSettings(ctx context.Context, v updates.Settings) apigen.UpdateSettings {
+func (s *Server) toUpdateSettings(ctx context.Context, v updates.Settings) apigen.UpdateSettings {
 	return apigen.UpdateSettings{
 		Reading:    apigen.UpdateSchedule{Enabled: v.Reading.Enabled, IntervalHours: v.Reading.IntervalHours},
 		Full:       apigen.UpdateSchedule{Enabled: v.Full.Enabled, IntervalHours: v.Full.IntervalHours},
 		Conditions: toConditions(ctx, v.Conditions),
 
-		ExpressionError: toExpressionError(v.Conditions.ExpressionError()),
+		ExpressionError: toExpressionError(s.deps.Updates.ExpressionError(v.Conditions)),
 	}
 }
 
@@ -344,7 +344,7 @@ func (s *Server) GetUpdateSettings(ctx context.Context, _ apigen.GetUpdateSettin
 	if err != nil {
 		return nil, err
 	}
-	return apigen.GetUpdateSettings200JSONResponse(toUpdateSettings(ctx, set)), nil
+	return apigen.GetUpdateSettings200JSONResponse(s.toUpdateSettings(ctx, set)), nil
 }
 
 // SetUpdateSettings changes the scheduled updates.
@@ -360,7 +360,7 @@ func (s *Server) SetUpdateSettings(ctx context.Context, req apigen.SetUpdateSett
 	var err error
 	if b.Conditions.Expression != nil {
 		set.Conditions.Expression = *b.Conditions.Expression
-		err = s.deps.Updates.SetSettings(ctx, set)
+		err = s.deps.Updates.SetSettings(ctx, callerID(ctx), set)
 	} else {
 		set, err = s.deps.Updates.SetOtherSettings(ctx, set)
 	}
@@ -368,5 +368,5 @@ func (s *Server) SetUpdateSettings(ctx context.Context, req apigen.SetUpdateSett
 		return nil, updatesError(ctx, err)
 	}
 	s.deps.Log.InfoContext(ctx, "update settings changed", "component", "audit", "actor", auth.FromContext(ctx).User.ID)
-	return apigen.SetUpdateSettings200JSONResponse(toUpdateSettings(ctx, set)), nil
+	return apigen.SetUpdateSettings200JSONResponse(s.toUpdateSettings(ctx, set)), nil
 }

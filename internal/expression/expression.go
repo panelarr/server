@@ -9,6 +9,7 @@
 package expression
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/expr-lang/expr"
@@ -33,10 +35,7 @@ const (
 	MaxLength = 500 // characters
 	MaxNodes  = 200 // names, values and operators
 	MaxDays   = 3650
-	// maxPattern is how large the patterns of `matches` may be together, in
-	// steps of the regexp package: matching takes that many for each character.
-	maxPattern = 1000
-	memory     = 100_000
+	memory    = 100_000
 )
 
 // MaxTime is how long one evaluation over a library may take.
@@ -73,7 +72,8 @@ func (e *Expression) Uses(names ...string) bool {
 // Blank reports whether s holds no expression at all.
 func Blank(s string) bool { return strings.TrimSpace(s) == "" }
 
-// Compile checks an expression. Any error is an *Error.
+// Compile checks an expression. Any error is an *Error. What is refused is
+// refused before anything large is built from it.
 func Compile(source string) (e *Expression, err error) {
 	defer func() {
 		// expr-lang puts an early end behind the last character.
@@ -120,9 +120,9 @@ func Compile(source string) (e *Expression, err error) {
 	return &Expression{program: p, uses: c.uses}, nil
 }
 
-// Filter returns the works for which the expression is true, in their order.
-// Any error is an *Error.
-func (e *Expression) Filter(works []Work, now time.Time) (out []Work, err error) {
+// Filter returns the works for which the expression is true, in their order. It
+// ends with ctx; any other error is an *Error.
+func (e *Expression) Filter(ctx context.Context, works []Work, now time.Time) (out []Work, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = nil, &Error{Message: "this expression failed while running"}
@@ -133,6 +133,9 @@ func (e *Expression) Filter(works []Work, now time.Time) (out []Work, err error)
 	end := time.Now().Add(MaxTime)
 	out = []Work{}
 	for i := range works {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		set(&works[i])
 		res, err := m.Run(e.program, v)
 		if err != nil {
@@ -149,10 +152,16 @@ func (e *Expression) Filter(works []Work, now time.Time) (out []Work, err error)
 }
 
 // operators are those the language has. expr-lang knows more.
-var operators = []string{
-	"&&", "||", "!", "and", "or", "not", "==", "!=", "<", "<=", ">", ">=", "in", "contains", "startsWith", "endsWith", "matches",
-	"+", "-", "*", ",",
-}
+var (
+	joining   = []string{"&&", "||", "and", "or", ","}
+	comparing = []string{"==", "!=", "<", "<=", ">", ">=", "in", "contains", "startsWith", "endsWith", "matches"}
+	operators = slices.Concat(joining, comparing, []string{"!", "not", "+", "-", "*"})
+)
+
+// plain is how numbers are written. expr-lang knows other ways.
+var plain = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+
+const escapes = `in a text, \ only goes before another \ or the quote; a pattern needs two, as in "\\d+"`
 
 // instead says what to write in place of something the language doesn't have.
 var instead = map[string]string{
@@ -163,12 +172,38 @@ var instead = map[string]string{
 	"/": "division isn't available; multiply the other side, as in unread * 2 > chapters",
 }
 
+// checkTokens refuses what expr-lang would take and this language doesn't have.
+// Some of it leaves no trace in the parsed expression.
 func checkTokens(source string) error {
 	tokens, err := lexer.Lex(file.NewSource(source))
 	if err != nil {
 		return translate(err)
 	}
+	chars := []rune(source)
+	end := 0                  // of the last token
+	comma := false            // the last token is one
+	compared := []bool{false} // for each open bracket, whether something is compared in it
 	for _, t := range tokens {
+		from := t.From
+		if t.Kind == lexer.EOF {
+			from = len(chars)
+		}
+		for i := end; i < from; i++ {
+			if !unicode.IsSpace(chars[i]) {
+				return &Error{Message: "comments aren't available", Position: i + 1}
+			}
+		}
+		end = t.To
+		if t.Kind == lexer.EOF {
+			break
+		}
+		if err := checkValue(t, chars[t.From:t.To]); err != nil {
+			return err
+		}
+		if comma && (t.Is(lexer.Bracket, ")") || t.Is(lexer.Bracket, "]")) {
+			return &Error{Message: "something is missing after the comma", Position: t.From + 1}
+		}
+		comma = t.Is(lexer.Operator, ",")
 		ok := true
 		switch t.Kind {
 		case lexer.Operator:
@@ -179,6 +214,20 @@ func checkTokens(source string) error {
 			ok = false
 		}
 		if ok {
+			switch last := len(compared) - 1; {
+			case t.Is(lexer.Bracket, "("), t.Is(lexer.Bracket, "["):
+				compared = append(compared, false)
+			case t.Kind == lexer.Bracket:
+				compared = compared[:max(last, 1)]
+			case t.Kind != lexer.Operator:
+			case slices.Contains(joining, t.Value):
+				compared[last] = false
+			case slices.Contains(comparing, t.Value):
+				if compared[last] {
+					return &Error{Message: "only two things are compared at a time; write 1 < unread && unread < 9, or use brackets", Position: t.From + 1}
+				}
+				compared[last] = true
+			}
 			continue
 		}
 		msg := instead[t.Value]
@@ -186,6 +235,28 @@ func checkTokens(source string) error {
 			msg = fmt.Sprintf("%q isn't available in these expressions", t.Value)
 		}
 		return &Error{Message: msg, Position: t.From + 1}
+	}
+	return nil
+}
+
+// checkValue refuses other ways to write a number or a text than the one this
+// language has. chars is how it is written.
+func checkValue(t lexer.Token, chars []rune) error {
+	switch {
+	case t.Kind == lexer.Number && !plain.MatchString(t.Value):
+		return &Error{Message: "write a number in plain digits, such as 12 or 0.5", Position: t.From + 1}
+	case t.Kind != lexer.String:
+		return nil
+	case chars[0] == '`':
+		return &Error{Message: "write a text in double or single quotes", Position: t.From + 1}
+	}
+	for i := 1; i < len(chars)-1; i++ {
+		if chars[i] != '\\' {
+			continue
+		}
+		if i++; chars[i] != '\\' && chars[i] != chars[0] {
+			return &Error{Message: escapes, Position: t.From + i}
+		}
 	}
 	return nil
 }
@@ -209,6 +280,12 @@ func translate(err error) error {
 		out.Message = fmt.Sprintf("too long: at most %d names, values and operators", MaxNodes)
 	case strings.HasPrefix(f.Message, "literal not terminated"):
 		out.Message = "a quoted text isn't closed"
+	case strings.HasPrefix(f.Message, "invalid char escape"):
+		out.Message = escapes
+	case strings.HasPrefix(f.Message, "bad number syntax"):
+		out.Message = "this number can't be used"
+	case strings.HasPrefix(f.Message, "unclosed comment"):
+		out.Message = "comments aren't available"
 	case strings.HasPrefix(f.Message, "unknown name "):
 		out.Message = unknown(strings.TrimPrefix(f.Message, "unknown name "))
 	case strings.Contains(f.Message, " literal: "):
@@ -232,7 +309,8 @@ func (k kind) String() string { return [...]string{"true or false", "a number", 
 // the language doesn't have. It notes the names it comes across.
 type checker struct {
 	uses    map[string]bool
-	pattern int
+	pattern int // patternSize of all patterns
+	folded  int // foldedRanges of all patterns
 }
 
 func fail(n ast.Node, format string, args ...any) error {
@@ -265,6 +343,9 @@ func (c *checker) kind(n ast.Node) (kind, error) {
 		}
 		return 0, fail(n, "%s", unknown(n.Value))
 	case *ast.UnaryNode:
+		if n.Operator == "+" {
+			return 0, fail(n, "+ goes between two numbers")
+		}
 		k := number
 		if n.Operator == "!" || n.Operator == "not" {
 			k = truth
@@ -351,6 +432,9 @@ func (c *checker) checkPattern(n ast.Node) error {
 	if !ok {
 		return fail(n, "matches needs a fixed pattern in quotes")
 	}
+	if c.folded += foldedRanges(s.Value); c.folded > maxFolded {
+		return fail(n, "the patterns have too wide ranges for (?i); name fewer characters in them")
+	}
 	re, err := syntax.Parse(s.Value, syntax.Perl)
 	if err != nil {
 		var bad *syntax.Error
@@ -359,11 +443,7 @@ func (c *checker) checkPattern(n ast.Node) error {
 		}
 		return fail(n, "this pattern can't be used")
 	}
-	prog, err := syntax.Compile(re.Simplify())
-	if err != nil {
-		return fail(n, "this pattern can't be used")
-	}
-	if c.pattern += len(prog.Inst); c.pattern > maxPattern {
+	if c.pattern += patternSize(re); c.pattern > maxPattern {
 		return fail(n, "the patterns are too large; repeat less in them")
 	}
 	return nil

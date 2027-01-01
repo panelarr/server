@@ -133,9 +133,9 @@ func TestStoppingARunStartedMeanwhile(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			f := newListFixture(t, listCatalogue(t))
-			if err := f.n.q.SetPaused(KindPreviewList, true); err != nil {
-				t.Fatal(err)
-			}
+			// No queue runs the preview. Pausing its kind isn't enough: a claim
+			// that is under way may still take it.
+			f.n.stop()
 			id := f.draft(ListItem{Title: "No Such Work"})
 			next, _, err := f.n.q.Enqueue(ctx, queue.NewTask{Kind: KindPreviewList, Payload: payload{ImportID: id}, RunAfter: time.Now().Add(time.Hour)})
 			if err != nil {

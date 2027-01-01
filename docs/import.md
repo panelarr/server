@@ -388,6 +388,15 @@ its sources from matching. Chapters that can't be placed yet are kept with the s
 - by `import.pending`, which retries the import's waiting chapters with a backoff (5 minutes, doubling, at most 3
   hours).
 
+As long as a series of a backup waits, its import has a live `import.pending`. Whoever makes a series wait (apply, a
+choice made after it, asking a source again, or given up chapters that turn up) queues it in the same transaction, so
+neither a cancelled run nor a server that stops can leave a series waiting with nothing to end that. A task that finds
+nothing waiting looks once more while new waiting series are held back, and frees its key with its end. A series that
+starts to wait while the task runs doesn't make it start over: it goes on after its pause, and series whose chapters
+arrive don't need it. At startup, imports that wait without a task (from versions before this rule, or because an admin
+cancelled it) get one, due after 5 minutes. It asks no source, and a deadline that passed meanwhile counts as passed. A
+series whose work was deleted waits for nothing and needs no task.
+
 Chapters can also arrive while apply records the series: after it looked for them, and before what waits is committed and
 visible to the hook. So apply looks once more after the commit; whichever commits last sees the other. An error there
 doesn't fail the series, which is applied: `import.pending` tries again.

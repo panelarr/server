@@ -124,12 +124,24 @@ LEFT JOIN library_entries l ON l.work_id = s.work_id AND l.user_id = @user_id
 WHERE s.source_id = ANY(@source_ids::text[]) AND s.key = @key AND s.state = 'attached'
 ORDER BY array_position(@source_ids::text[], s.source_id), (l.user_id IS NULL), (w.meta_entry_id IS NULL), w.created_at, w.id;
 
--- name: FailStaleImports :execrows
+-- name: SettleStaleImports :execrows
 -- Imports whose task ended without finishing them (an admin cancelled it,
--- or it ran out of attempts) stop counting as running.
-UPDATE imports i SET state = 'failed', message = @message, finished_at = now()
-WHERE i.user_id = @user_id AND i.state IN ('previewing', 'applying')
-  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = i.task_id AND t.state IN ('queued', 'running'));
+-- or it ran out of attempts) stop counting as running: they failed, except an
+-- apply with nothing left to go through, of which only the end wasn't
+-- recorded.
+WITH stale AS (
+    SELECT i.id, i.task_id, (i.state = 'applying' AND NOT EXISTS (
+        -- As in ImportItemsToApply.
+        SELECT 1 FROM import_items WHERE import_id = i.id AND (attach = 'queued'
+            OR (applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))))::boolean AS applied
+    FROM imports i
+    WHERE i.user_id = @user_id AND i.state IN ('previewing', 'applying')
+      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = i.task_id AND t.state IN ('queued', 'running'))
+)
+UPDATE imports SET state = CASE WHEN stale.applied THEN 'done' ELSE 'failed' END,
+    message = CASE WHEN stale.applied THEN '' ELSE @message::text END, finished_at = now()
+FROM stale
+WHERE imports.id = stale.id AND imports.state IN ('previewing', 'applying') AND imports.task_id IS NOT DISTINCT FROM stale.task_id;
 
 -- name: StartImportApply :one
 -- From preview, or again after a cancel or a failure (it resumes): once
@@ -178,6 +190,11 @@ WHERE id = @id;
 UPDATE imports SET state = @state, message = @message, finished_at = now()
 WHERE id = @id AND state = 'applying'
 RETURNING *;
+
+-- name: ImportHasItemsToApply :one
+-- Whether an apply has anything left to go through (see ImportItemsToApply).
+SELECT EXISTS (SELECT 1 FROM import_items WHERE import_id = $1 AND (attach = 'queued'
+    OR (applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing'))));
 
 -- name: CancelImport :one
 UPDATE imports SET state = 'cancelled', message = 'cancelled', finished_at = now()
@@ -298,9 +315,25 @@ ORDER BY import_id, idx;
 SELECT EXISTS (SELECT 1 FROM chapters WHERE work_id = $1);
 
 -- name: PendingImportItemsOfImport :many
--- Series of a backup with waiting chapters. Lists have no deadline: a
--- chapter check places what they wait for.
-SELECT idx, work_id, pending_until FROM import_items WHERE import_id = $1 AND pending > 0 AND list IS NULL ORDER BY idx;
+-- Series of a backup with waiting chapters: as long as there is one, a live
+-- import.pending exists (see LockImportLook). Lists have no deadline: a
+-- chapter check places what they wait for. Nothing comes for a deleted work.
+SELECT idx, work_id, pending_until FROM import_items
+WHERE import_id = $1 AND pending > 0 AND list IS NULL AND work_id IS NOT NULL ORDER BY idx;
+
+-- name: ImportsWithoutLook :many
+-- The imports with such a series and no live import.pending.
+SELECT i.id, i.user_id FROM imports i
+WHERE i.id IN (SELECT import_id FROM import_items WHERE pending > 0 AND list IS NULL AND work_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.dedupe_key = 'import.pending.' || i.id::text AND t.state IN ('queued', 'running'))
+ORDER BY i.created_at, i.id;
+
+-- name: LockImportLook :exec
+-- Taken by whoever makes a series of the import wait, before queueing
+-- import.pending, and by an import.pending that ends, before it looks a last
+-- time: one of them sees the other. The last lock of its transaction but for
+-- the task.
+SELECT pg_advisory_xact_lock(hashtextextended('panelarr.import_look:' || CAST(sqlc.arg(import_id)::uuid AS text), 0));
 
 -- name: ImportWaiting :one
 -- The reading of an import that still waits for chapters: listed ones, and

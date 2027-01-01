@@ -34,7 +34,8 @@ const (
 	// they were rebuilt.
 	KindPlace = "import.place"
 	// KindPending retries an import's waiting chapters with a backoff
-	// until PendingFor is over, then reports what was left.
+	// until PendingFor is over, then reports what was left. One is live as
+	// long as a series of a backup waits (see keepLooking).
 	KindPending = "import.pending"
 )
 
@@ -205,7 +206,6 @@ func (s *Service) Cancel(ctx context.Context, userID, id uuid.UUID) (db.Import, 
 	}
 	s.log.InfoContext(ctx, "import cancelled", "component", "audit", "actor", userID, "import", id)
 	s.hub.Publish(EventFinished, FinishedEvent{ImportID: id, State: StateCancelled}, events.Audience{Users: []uuid.UUID{userID}})
-	s.schedulePending(ctx, id, userID)
 	return out, nil
 }
 
@@ -234,7 +234,10 @@ func (s *Service) handleApply(ctx context.Context, t *queue.Task) (any, error) {
 		return nil, nil
 	}
 	if ctx.Err() == nil && t.Attempts >= t.MaxAttempts {
-		s.finishApply(context.WithoutCancel(ctx), imp, StateFailed, err.Error())
+		if ferr := s.finishApply(context.WithoutCancel(ctx), imp, err.Error()); ferr != nil {
+			// SettleStale ends it once the task is over.
+			s.log.WarnContext(ctx, "finish import apply", "import", imp.ID, "err", ferr)
+		}
 	}
 	return nil, err
 }
@@ -297,8 +300,7 @@ func (s *Service) apply(ctx context.Context, t *queue.Task, imp db.Import) error
 		}
 	}
 	report(true)
-	s.finishApply(ctx, imp, StateDone, "")
-	return nil
+	return s.finishApply(ctx, imp, "")
 }
 
 // reporter reports an import task's progress: on the task, and as
@@ -314,19 +316,33 @@ func (s *Service) reporter(t *queue.Task, imp db.Import, phase string, done, tot
 	}
 }
 
-// finishApply ends an apply and tells the user.
-func (s *Service) finishApply(ctx context.Context, imp db.Import, state, message string) {
-	if err := s.endRun(ctx, func(q *db.Queries) (db.Import, error) {
-		return q.FinishImportApply(ctx, db.FinishImportApplyParams{ID: imp.ID, State: state, Message: message})
-	}); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			s.log.WarnContext(ctx, "finish import apply", "import", imp.ID, "err", err)
+// finishApply ends an apply and tells the user. With a message it failed,
+// unless every series was gone through all the same: then it was only its end
+// that couldn't be recorded before. An error means that the
+// end isn't recorded: the task has to come again.
+func (s *Service) finishApply(ctx context.Context, imp db.Import, message string) error {
+	end, err := s.endRun(ctx, func(q *db.Queries) (db.Import, error) {
+		p := db.FinishImportApplyParams{ID: imp.ID, State: StateDone}
+		if message != "" {
+			left, err := q.ImportHasItemsToApply(ctx, imp.ID)
+			if err != nil {
+				return db.Import{}, err
+			}
+			if left {
+				p.State, p.Message = StateFailed, message
+			}
 		}
-		return
+		return q.FinishImportApply(ctx, p)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // cancelled or deleted meanwhile
 	}
-	s.log.InfoContext(ctx, "import applied", "component", "audit", "actor", imp.UserID, "import", imp.ID, "state", state)
-	s.hub.Publish(EventFinished, FinishedEvent{ImportID: imp.ID, State: state}, events.Audience{Users: []uuid.UUID{imp.UserID}})
-	s.schedulePending(ctx, imp.ID, imp.UserID)
+	if err != nil {
+		return err
+	}
+	s.log.InfoContext(ctx, "import applied", "component", "audit", "actor", imp.UserID, "import", imp.ID, "state", end.State)
+	s.hub.Publish(EventFinished, FinishedEvent{ImportID: imp.ID, State: end.State}, events.Audience{Users: []uuid.UUID{imp.UserID}})
+	return nil
 }
 
 // prepared is a series ready for its chapters: the work in the user's
@@ -585,7 +601,10 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		// A list's placing holds the work's chapters in place, so nothing
 		// can have come in between.
 		waiting = fin.Pending > 0 && it.List == nil
-		return q.FinishImportItem(ctx, fin)
+		if err := q.FinishImportItem(ctx, fin); err != nil || !waiting {
+			return err
+		}
+		return s.keepLooking(ctx, q, it.ImportID, imp.UserID)
 	})
 	if err != nil || !waiting {
 		return err
@@ -865,22 +884,61 @@ func joinMessage(a, b string) string {
 	return a + "; " + b
 }
 
-// schedulePending makes sure an import's waiting chapters are retried, and
-// given up on once their deadline is past (PendingFor).
-func (s *Service) schedulePending(ctx context.Context, importID, userID uuid.UUID) {
-	rows, err := s.st.PendingImportItemsOfImport(ctx, importID)
-	if err != nil || len(rows) == 0 {
-		if err != nil {
-			s.log.WarnContext(ctx, "pending import chapters", "import", importID, "err", err)
-		}
-		return
+// keepLooking makes sure an import's waiting chapters are retried, and given up
+// on once their deadline is past (PendingFor). Whoever makes a series of a
+// backup wait calls it last in the same transaction, so that no series waits
+// without a live import.pending, whatever stops the run or the server. A look
+// that is queued is brought forward; one that runs goes on after its pause.
+func (s *Service) keepLooking(ctx context.Context, q *db.Queries, importID, userID uuid.UUID) error {
+	if err := q.LockImportLook(ctx, importID); err != nil {
+		return err
 	}
-	if _, _, err := s.queue.Enqueue(context.WithoutCancel(ctx), queue.NewTask{
+	_, _, err := s.queue.EnqueueWith(ctx, q, queue.NewTask{
 		Kind: KindPending, Payload: payload{ImportID: importID}, DedupeKey: "import.pending." + importID.String(),
 		Priority: -10, CreatedBy: userID, RunAfter: s.now().Add(pendingBackoff(1)),
-	}); err != nil {
-		s.log.WarnContext(ctx, "queue pending import chapters", "import", importID, "err", err)
+	})
+	return err
+}
+
+// endLooking ends an import's look for good when nothing waits any more, and
+// reports whether it did. Its key is freed with that, so a series that starts
+// to wait from then on gets a new look.
+func (s *Service) endLooking(ctx context.Context, t *queue.Task, importID uuid.UUID) (bool, error) {
+	ended := false
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := q.LockImportLook(ctx, importID); err != nil {
+			return err
+		}
+		rows, err := q.PendingImportItemsOfImport(ctx, importID)
+		if err != nil || len(rows) > 0 {
+			return err // one started to wait during this look
+		}
+		ended = true
+		return s.queue.ReleaseKey(ctx, q, t.ID)
+	})
+	return ended && err == nil, err
+}
+
+// ResumeLooking queues a look for the imports whose series wait without one:
+// an earlier version lost it when the server stopped at the wrong moment, or
+// somebody cancelled the task. Call it at startup. A look only reads what
+// Panelarr has, and asks no source. It returns how many were queued.
+func (s *Service) ResumeLooking(ctx context.Context) (int, error) {
+	rows, err := s.st.ImportsWithoutLook(ctx)
+	if err != nil {
+		return 0, err
 	}
+	for i, r := range rows {
+		if err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+			return s.keepLooking(ctx, q, r.ID, r.UserID)
+		}); err != nil {
+			return i, err
+		}
+	}
+	if len(rows) > 0 {
+		s.log.InfoContext(ctx, "looking again for the chapters imports wait for", "imports", len(rows))
+	}
+	return len(rows), nil
 }
 
 // pendingBackoff is the wait before the attempt-th retry of waiting
@@ -944,6 +1002,9 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 	if err := t.Decode(&p); err != nil {
 		return nil, queue.Permanent(err)
 	}
+	if t.DedupeKey == "" {
+		return nil, nil // it had ended; the server stopped before recording that
+	}
 	rows, err := s.st.PendingImportItemsOfImport(ctx, p.ImportID)
 	if err != nil {
 		return nil, err
@@ -955,7 +1016,7 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 		// first checked has nothing to do here: chapters that arrive are
 		// placed by import.place. Looking at each of thousands costs far
 		// more than asking this.
-		if r.PendingUntil == nil && r.WorkID.Valid {
+		if r.PendingUntil == nil {
 			live, resting, err := s.workStart(ctx, s.st.Queries, r.WorkID.UUID)
 			if err != nil {
 				return nil, err
@@ -977,7 +1038,12 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 		}
 	}
 	if waiting == 0 {
-		return nil, nil
+		if s.beforeLookEnds != nil {
+			s.beforeLookEnds()
+		}
+		if ended, err := s.endLooking(ctx, t, p.ImportID); err != nil || ended {
+			return nil, err
+		}
 	}
 	// Again later; once the deadline is past, the next attempt gives up.
 	wait := pendingBackoff(t.Attempts + 1)
@@ -997,7 +1063,6 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int32, stale bool) (int32, *time.Time, error) {
 	var left int32
 	var until *time.Time
-	var revived uuid.UUID // whose import, if given up chapters wait again
 	cur, err := s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: importID, Idx: idx})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !cur.WorkID.Valid) {
 		return 0, nil, nil // deleted, or its work was
@@ -1099,16 +1164,14 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 		}
 		if upd.Pending == 0 {
 			upd.Message = dropNote(upd.Message, whyResting)
-		} else if givenUp != nil {
-			revived = row.UserID
 		}
 		left, until = upd.Pending, upd.PendingUntil
-		return q.SetImportItemPending(ctx, upd)
+		if err := q.SetImportItemPending(ctx, upd); err != nil || upd.Pending == 0 || givenUp == nil {
+			return err
+		}
+		// They wait again: the look that gave up may have been the last one.
+		return s.keepLooking(ctx, q, importID, row.UserID)
 	})
-	if err == nil && revived != uuid.Nil {
-		// The look that gave up may have been the last one.
-		s.schedulePending(ctx, importID, revived)
-	}
 	return left, until, err
 }
 
@@ -1333,7 +1396,6 @@ func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 		if err = s.keepOldChoice(ctx, it, choice.EntryID, err); err != nil {
 			return db.ImportItem{}, err
 		}
-		s.schedulePending(ctx, id, userID)
 	}
 	return s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: id, Idx: idx})
 }

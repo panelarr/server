@@ -244,9 +244,6 @@ type Querier interface {
 	FailInterruptedJobRuns(ctx context.Context) (int64, error)
 	// A failure of asking again, unless the work was matched meanwhile.
 	FailRetriedMatch(ctx context.Context, arg FailRetriedMatchParams) error
-	// Imports whose task ended without finishing them (an admin cancelled it,
-	// or it ran out of attempts) stop counting as running.
-	FailStaleImports(ctx context.Context, arg FailStaleImportsParams) (int64, error)
 	// Works whose matching failed at one of the sources: none with a series
 	// attached there, and none that a match task already waits or runs for.
 	// Longest ago first.
@@ -349,6 +346,8 @@ type Querier interface {
 	ImportApplyProgress(ctx context.Context, importID uuid.UUID) (ImportApplyProgressRow, error)
 	// Bookmarks an import adds; existing ones (and their times) stay.
 	ImportBookmarks(ctx context.Context, arg ImportBookmarksParams) (int64, error)
+	// Whether an apply has anything left to go through (see ImportItemsToApply).
+	ImportHasItemsToApply(ctx context.Context, importID uuid.UUID) (bool, error)
 	// Whether a preview still has items to match.
 	ImportHasPendingItems(ctx context.Context, importID uuid.UUID) (bool, error)
 	// The next series apply hasn't gone through yet, or whose source is to be
@@ -394,6 +393,8 @@ type Querier interface {
 	ImportWaiting(ctx context.Context, importID uuid.UUID) (ImportWaitingRow, error)
 	// Series applied without their source because it didn't answer.
 	ImportWithoutSource(ctx context.Context, importID uuid.UUID) (int32, error)
+	// The imports with such a series and no live import.pending.
+	ImportsWithoutLook(ctx context.Context) ([]ImportsWithoutLookRow, error)
 	InsertChapter(ctx context.Context, arg InsertChapterParams) (Chapter, error)
 	InsertChapterFile(ctx context.Context, arg InsertChapterFileParams) (ChapterFile, error)
 	InsertImportItems(ctx context.Context, arg []InsertImportItemsParams) (int64, error)
@@ -512,6 +513,11 @@ type Querier interface {
 	LockImport(ctx context.Context, arg LockImportParams) (Import, error)
 	// An import's series with whose it is, locked while its chapters are placed.
 	LockImportItem(ctx context.Context, arg LockImportItemParams) (LockImportItemRow, error)
+	// Taken by whoever makes a series of the import wait, before queueing
+	// import.pending, and by an import.pending that ends, before it looks a last
+	// time: one of them sees the other. The last lock of its transaction but for
+	// the task.
+	LockImportLook(ctx context.Context, importID uuid.UUID) error
 	LockJoin(ctx context.Context, id uuid.UUID) (WorkJoin, error)
 	LockJoinBookmarks(ctx context.Context, ids []uuid.UUID) ([]Bookmark, error)
 	// After this, new progress and bookmarks on them wait, then fail on the
@@ -576,8 +582,9 @@ type Querier interface {
 	// The next series the preview hasn't matched yet: those in late, or those
 	// not in it.
 	PendingImportItems(ctx context.Context, arg PendingImportItemsParams) ([]PendingImportItemsRow, error)
-	// Series of a backup with waiting chapters. Lists have no deadline: a
-	// chapter check places what they wait for.
+	// Series of a backup with waiting chapters: as long as there is one, a live
+	// import.pending exists (see LockImportLook). Lists have no deadline: a
+	// chapter check places what they wait for. Nothing comes for a deleted work.
 	PendingImportItemsOfImport(ctx context.Context, importID uuid.UUID) ([]PendingImportItemsOfImportRow, error)
 	// The applied items with reading for this work's chapters. Runs after every
 	// chapter check, and items of lists wait without a deadline, so those count
@@ -734,6 +741,11 @@ type Querier interface {
 	SettleJoin(ctx context.Context, id uuid.UUID) error
 	// How matching stands on each source after that.
 	SettleMatchesSince(ctx context.Context, arg SettleMatchesSinceParams) error
+	// Imports whose task ended without finishing them (an admin cancelled it,
+	// or it ran out of attempts) stop counting as running: they failed, except an
+	// apply with nothing left to go through, of which only the end wasn't
+	// recorded.
+	SettleStaleImports(ctx context.Context, arg SettleStaleImportsParams) (int64, error)
 	// Brings the items in line with their checks, and returns the runs of those
 	// that changed. rest_keys and rest_asked are the sources whose checks rest
 	// (as in ClaimCandidates). An item of a cancelled run is over once its check

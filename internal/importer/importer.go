@@ -184,7 +184,10 @@ type Service struct {
 	// afterEnd runs once the end of a preview or an apply is recorded, while
 	// its task still runs (tests).
 	afterEnd func()
-	now      func() time.Time
+	// beforeLookEnds runs when a look (KindPending) found nothing that waits
+	// and is about to end (tests).
+	beforeLookEnds func()
+	now            func() time.Time
 	// lookupTimeout is the constant of that name, shorter in tests.
 	lookupTimeout time.Duration
 	// failingFor is the constant of that name, shorter in tests.
@@ -450,10 +453,11 @@ func (s *Service) enqueuePreview(ctx context.Context, q *db.Queries, imp *db.Imp
 // endRun records the end of a preview or an apply, and frees the dedupe key of
 // its task with it: the task runs a moment longer, and the next run may be
 // asked for as soon as the end is seen.
-func (s *Service) endRun(ctx context.Context, end func(*db.Queries) (db.Import, error)) error {
+func (s *Service) endRun(ctx context.Context, end func(*db.Queries) (db.Import, error)) (db.Import, error) {
+	var imp db.Import
 	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-		imp, err := end(q)
-		if err != nil {
+		var err error
+		if imp, err = end(q); err != nil {
 			return err
 		}
 		return s.queue.ReleaseKey(ctx, q, imp.TaskID.UUID)
@@ -461,7 +465,7 @@ func (s *Service) endRun(ctx context.Context, end func(*db.Queries) (db.Import, 
 	if err == nil && s.afterEnd != nil {
 		s.afterEnd()
 	}
-	return err
+	return imp, err
 }
 
 // gcEvery is how many bytes of rows an upload builds between collections.

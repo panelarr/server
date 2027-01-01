@@ -58,9 +58,9 @@ const progressEvery = 500 * time.Millisecond
 
 // SettleStale marks the user's imports whose task ended without finishing
 // them as failed, so they neither show as running forever nor block a new
-// import.
+// import. One that was applied completely is done.
 func (s *Service) SettleStale(ctx context.Context, userID uuid.UUID) error {
-	_, err := s.st.FailStaleImports(ctx, db.FailStaleImportsParams{UserID: userID, Message: queue.ReasonImportStopped})
+	_, err := s.st.SettleStaleImports(ctx, db.SettleStaleImportsParams{UserID: userID, Message: queue.ReasonImportStopped})
 	return err
 }
 
@@ -88,7 +88,10 @@ func (s *Service) handlePreview(ctx context.Context, t *queue.Task) (any, error)
 		return nil, nil
 	}
 	if ctx.Err() == nil && t.Attempts >= t.MaxAttempts {
-		s.finish(context.WithoutCancel(ctx), imp, StateFailed, nil, err.Error())
+		if ferr := s.finish(context.WithoutCancel(ctx), imp, StateFailed, nil, err.Error()); ferr != nil {
+			// SettleStale ends it once the task is over.
+			s.log.WarnContext(ctx, "finish import preview", "import", imp.ID, "err", ferr)
+		}
 	}
 	return nil, err
 }
@@ -162,8 +165,7 @@ func (s *Service) preview(ctx context.Context, t *queue.Task, imp db.Import) err
 	if err != nil {
 		return err
 	}
-	s.finish(ctx, imp, StatePreview, hints, "")
-	return nil
+	return s.finish(ctx, imp, StatePreview, hints, "")
 }
 
 // viewer is the importing user with their grants as they are now.
@@ -175,22 +177,25 @@ func (s *Service) viewer(ctx context.Context, userID uuid.UUID) (library.Viewer,
 	return library.Viewer{UserID: u.ID, Grants: users.Effective(u), Admin: u.Role == auth.RoleAdmin, HideUnknown: s.meta.HideUnknown(ctx), MaxRating: s.meta.MaxRating(ctx)}, nil
 }
 
-// finish ends a preview and tells the user.
-func (s *Service) finish(ctx context.Context, imp db.Import, state string, hints []PackageHint, message string) {
+// finish ends a preview and tells the user. An error means that the end isn't
+// recorded: the task has to come again.
+func (s *Service) finish(ctx context.Context, imp db.Import, state string, hints []PackageHint, message string) error {
 	extra := map[string]any{}
 	if hints != nil {
 		extra["package_hints"] = hints
 	}
 	raw, _ := json.Marshal(extra)
-	if err := s.endRun(ctx, func(q *db.Queries) (db.Import, error) {
+	_, err := s.endRun(ctx, func(q *db.Queries) (db.Import, error) {
 		return q.FinishImportPreview(ctx, db.FinishImportPreviewParams{ID: imp.ID, State: state, Summary: raw, Message: message})
-	}); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			s.log.WarnContext(ctx, "finish import preview", "import", imp.ID, "err", err)
-		}
-		return
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // cancelled or deleted meanwhile
+	}
+	if err != nil {
+		return err
 	}
 	s.hub.Publish(EventFinished, FinishedEvent{ImportID: imp.ID, State: state}, events.Audience{Users: []uuid.UUID{imp.UserID}})
+	return nil
 }
 
 // sourceInfo is how a backup's source stands for the importing user.

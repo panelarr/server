@@ -28,6 +28,12 @@ import (
 // KindUpdateSeries checks one attached series for chapters.
 const KindUpdateSeries = "update.series"
 
+// Why a check had nothing to ask (the "skipped" of its result).
+const (
+	SkippedNotAttached       = "not attached"
+	SkippedSourceUnavailable = "source unavailable"
+)
+
 // UpdateAttempts is how often a chapter check is tried before it fails.
 const UpdateAttempts = 4
 
@@ -265,7 +271,7 @@ func (s *Service) handleUpdateSeries(ctx context.Context, t *queue.Task) (any, e
 		return nil, err
 	}
 	if se.State != "attached" {
-		return map[string]string{"skipped": "not attached"}, nil
+		return map[string]string{"skipped": SkippedNotAttached}, nil
 	}
 	if err := s.limits.For("source:"+se.SourceID).Wait(ctx, limits.Background); err != nil {
 		return nil, err
@@ -279,7 +285,7 @@ func (s *Service) handleUpdateSeries(ctx context.Context, t *queue.Task) (any, e
 		if errors.Is(err, plugins.ErrNotFound) {
 			// The source is off or no longer listed: nothing to check
 			// until it's back (its chapters stay as they were).
-			return map[string]string{"skipped": "source unavailable"}, nil
+			return map[string]string{"skipped": SkippedSourceUnavailable}, nil
 		}
 		return nil, plugins.TaskError(err)
 	}

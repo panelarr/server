@@ -307,6 +307,9 @@ func (s *Server) ListUpdateRunItems(ctx context.Context, req apigen.ListUpdateRu
 		} else {
 			item.Error = nonEmpty(taskError(v.Admin, it.Error))
 		}
+		if c := updateErrorCode(it.State == string(apigen.UpdateRunItemStateSkipped), it.Error); c != "" {
+			item.ErrorCode = ptr(c)
+		}
 		out.Items = append(out.Items, item)
 	}
 	return out, nil

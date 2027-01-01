@@ -58,6 +58,26 @@ If chapter checks are paused, a run stays open and says so.
 
 Runs are kept for 30 days, their lines for 7 days after the end. The counts stay. A work that is deleted takes its lines with it, but the counts of a run that has ended aren't taken again, so they can be higher than the number of lines.
 
+## Why a line failed
+
+A line's `error` is text for reading: an admin gets what the plugin said, cleaned, everyone else a general sentence. Beside it, `error_code` says what kind of failure it is, so that an app can say what to do. It is there whenever `error` is, on skipped and failed lines and on those that wait for another try.
+
+| Code | What happened | What helps |
+|---|---|---|
+| `rate_limited` | The source asks for fewer requests | Waiting |
+| `unreachable` | The source is down, failing or didn't answer in time | Waiting |
+| `challenge` | An anti-bot check wants a person | Opening the site, or the browser service |
+| `refused` | The source refused the request or wants a login | Opening the site, or the source's settings |
+| `gone` | The source no longer has the series | Another source |
+| `unsupported` | The source can't do this as it is set up | Another source |
+| `source_off` | The source or its plugin is turned off, not installed or no longer listed | Turning it on |
+| `not_attached` | The series was taken off the work meanwhile | Nothing |
+| `other` | None of these | |
+
+`gone` can also mean that the source was uninstalled on the plugin's side, until the next sync.
+
+More codes may be added; treat one you don't know as `other`. The code comes from the status and reason that the plugin gave, never from the words of its message.
+
 ## Order in the queue
 
 The checks of a person's own run go ahead of downloads and scheduled work, and behind what somebody asks for by itself (one work's check, a work that was just added). Those of a run for everyone are ordinary background work. A scheduled one spreads them over half an hour, one that an admin starts over a second for each series, half an hour at most. Chapter checks never take all of the queue's workers, so downloads go on during a large update.

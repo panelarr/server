@@ -941,38 +941,6 @@ func (s *Service) ResumeLooking(ctx context.Context) (int, error) {
 	return len(rows), nil
 }
 
-// ResumeChoices starts a run for the applied imports with a series that was
-// chosen for and not applied: the server stopped in between. Call it at
-// startup. It returns how many runs it queued; a user who has another import
-// running gets theirs at a later start.
-func (s *Service) ResumeChoices(ctx context.Context) (int, error) {
-	ids, err := s.st.ImportsWithUnappliedChoice(ctx)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, id := range ids {
-		err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-			imp, err := q.StartImportChoices(ctx, id)
-			if err != nil {
-				return err
-			}
-			return s.enqueueApply(ctx, q, &imp)
-		})
-		switch {
-		case err == nil:
-			n++
-		case errors.Is(err, pgx.ErrNoRows), errors.Is(err, ErrRunning), isUniqueViolation(err):
-		default:
-			return n, err
-		}
-	}
-	if n > 0 {
-		s.log.InfoContext(ctx, "applying series chosen before the server stopped", "imports", n)
-	}
-	return n, nil
-}
-
 // pendingBackoff is the wait before the attempt-th retry of waiting
 // chapters: 5 minutes, doubling, at most 3 hours.
 func pendingBackoff(attempt int32) time.Duration {

@@ -226,9 +226,6 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	if _, err := imp.ResumeLooking(ctx); err != nil {
 		log.Warn("resume imports that wait for chapters", "component", "importer", "err", err)
 	}
-	if _, err := imp.ResumeChoices(ctx); err != nil {
-		log.Warn("apply series chosen before the last stop", "component", "importer", "err", err)
-	}
 	jn := joins.NewService(st, chs, hub, metaSvc.HideUnknown, logging.Component(log, "joins"))
 	jn.SetCatalog(lib)
 	jn.SetQueue(q)

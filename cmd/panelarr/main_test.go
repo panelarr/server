@@ -179,9 +179,8 @@ func TestServeLogsSetupCode(t *testing.T) {
 	}
 }
 
-// TestServeResumesImports: a start picks up what imports were left with when
-// the server stopped: series that wait without a look, and choices that were
-// recorded and not applied.
+// TestServeResumesImports: a start picks up the series that imports left
+// waiting for chapters when the server stopped, without a look.
 func TestServeResumesImports(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -200,32 +199,29 @@ func TestServeResumesImports(t *testing.T) {
 	}
 	defer st.Close()
 	db := st.Pool
-	var waiting, chosen string
+	var waiting string
 	err = db.QueryRow(ctx, `WITH u AS (
 			INSERT INTO users (username, password_hash, role) VALUES ('alice', 'x', 'user') RETURNING id
 		), w AS (
 			INSERT INTO works (meta_entry_id, title, sort_title) VALUES ('e0', 'A Work', 'a work') RETURNING id
 		), i AS (
 			INSERT INTO imports (user_id, format, file_sha256, state)
-			SELECT u.id, 'mihon_backup', sha, 'done' FROM u, unnest(ARRAY['waiting', 'chosen']) sha RETURNING id, file_sha256
+			SELECT u.id, 'mihon_backup', 'waiting', 'done' FROM u RETURNING id
 		), items AS (
 			INSERT INTO import_items (import_id, idx, title, source_compat_id, series_key, chapters, outcome, result, work_id, pending, pending_chapters)
-			SELECT i.id, 0, 'A Work', 'mihon:1', '/a', '[]', 'ready', CASE i.file_sha256 WHEN 'waiting' THEN 'applied' ELSE '' END, w.id,
-				CASE i.file_sha256 WHEN 'waiting' THEN 1 ELSE 0 END, CASE i.file_sha256 WHEN 'waiting' THEN '[{"number":1}]'::jsonb END
+			SELECT i.id, 0, 'A Work', 'mihon:1', '/a', '[]', 'ready', 'applied', w.id, 1, '[{"number":1}]'::jsonb
 			FROM i, w
 		)
-		SELECT (SELECT id::text FROM i WHERE file_sha256 = 'waiting'), (SELECT id::text FROM i WHERE file_sha256 = 'chosen')`).Scan(&waiting, &chosen)
+		SELECT id::text FROM i`).Scan(&waiting)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	startOnce(t, vars)
 
-	for kind, id := range map[string]string{importer.KindPending: waiting, importer.KindApply: chosen} {
-		var n int
-		if err := db.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1 AND payload ->> 'import_id' = $2`, kind, id).Scan(&n); err != nil || n != 1 {
-			t.Errorf("%d %s tasks (%v)", n, kind, err)
-		}
+	var n int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1 AND payload ->> 'import_id' = $2`, importer.KindPending, waiting).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d %s tasks (%v)", n, importer.KindPending, err)
 	}
 }
 

@@ -400,10 +400,6 @@ arrive don't need it. At startup, imports that wait without a task (from version
 cancelled it) get one, due after 5 minutes. It asks no source, and a deadline that passed meanwhile counts as passed. A
 series whose work was deleted waits for nothing and needs no task.
 
-A series chosen after the apply is applied right away. If the server stops between recording the choice and applying it,
-the next start runs the apply again for that import, if it is `done` (a cancelled or failed one is its owner's to start
-again). A user with another import running gets it at a later start.
-
 Chapters can also arrive while apply records the series: after it looked for them, and before what waits is committed and
 visible to the hook. So apply looks once more after the commit; whichever commits last sees the other. An error there
 doesn't fail the series, which is applied: `import.pending` tries again.

@@ -395,9 +395,6 @@ type Querier interface {
 	ImportWaiting(ctx context.Context, importID uuid.UUID) (ImportWaitingRow, error)
 	// Series applied without their source because it didn't answer.
 	ImportWithoutSource(ctx context.Context, importID uuid.UUID) (int32, error)
-	// Applied imports with a series still to apply: one chosen after the apply
-	// whose applying didn't happen.
-	ImportsWithUnappliedChoice(ctx context.Context) ([]uuid.UUID, error)
 	// The imports with such a series and no live import.pending.
 	ImportsWithoutLook(ctx context.Context) ([]ImportsWithoutLookRow, error)
 	InsertChapter(ctx context.Context, arg InsertChapterParams) (Chapter, error)
@@ -815,8 +812,6 @@ type Querier interface {
 	// Another run over an applied import, to ask sources again: only once apply
 	// has nothing left to go through.
 	StartImportAttach(ctx context.Context, arg StartImportAttachParams) (Import, error)
-	// Another run over such an import.
-	StartImportChoices(ctx context.Context, id uuid.UUID) (Import, error)
 	// A new run: it counts a source's failed reads anew.
 	StartListPreview(ctx context.Context, id uuid.UUID) (Import, error)
 	// Leases are written and compared by the database's clock, so that of the

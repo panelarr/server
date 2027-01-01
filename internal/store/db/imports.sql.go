@@ -1220,34 +1220,6 @@ func (q *Queries) ImportWithoutSource(ctx context.Context, importID uuid.UUID) (
 	return column_1, err
 }
 
-const importsWithUnappliedChoice = `-- name: ImportsWithUnappliedChoice :many
-SELECT id FROM imports WHERE state = 'done' AND EXISTS (SELECT 1 FROM import_items WHERE import_id = imports.id
-    AND applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing'))
-ORDER BY created_at, id
-`
-
-// Applied imports with a series still to apply: one chosen after the apply
-// whose applying didn't happen.
-func (q *Queries) ImportsWithUnappliedChoice(ctx context.Context) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, importsWithUnappliedChoice)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const importsWithoutLook = `-- name: ImportsWithoutLook :many
 SELECT i.id, i.user_id FROM imports i
 WHERE i.id IN (SELECT import_id FROM import_items WHERE pending > 0 AND list IS NULL AND work_id IS NOT NULL)
@@ -2053,9 +2025,7 @@ func (q *Queries) SetImportItemAttach(ctx context.Context, arg SetImportItemAtta
 
 const setImportItemChoice = `-- name: SetImportItemChoice :execrows
 UPDATE import_items SET outcome = $1, result = $2, work_id = $3, entry_id = $4, source_id = $5,
-    source_state = $6, message = $7,
-    -- Chosen anew, it is still to apply, also when apply had refused it.
-    applied_at = CASE WHEN $2 = '' THEN NULL ELSE applied_at END
+    source_state = $6, message = $7
 WHERE import_id = $8 AND idx = $9 AND result NOT IN ('applied', 'already_imported')
   AND import_items.outcome = $10 AND import_items.result = $11 AND import_items.entry_id = $12
   -- Locked, so that a choice and the start of an apply go one after the
@@ -2318,33 +2288,6 @@ type StartImportAttachParams struct {
 // has nothing left to go through.
 func (q *Queries) StartImportAttach(ctx context.Context, arg StartImportAttachParams) (Import, error) {
 	row := q.db.QueryRow(ctx, startImportAttach, arg.ID, arg.UserID)
-	var i Import
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.Format,
-		&i.FileSha256,
-		&i.State,
-		&i.TaskID,
-		&i.Summary,
-		&i.Message,
-		&i.CreatedAt,
-		&i.FinishedAt,
-		&i.Name,
-		&i.Origin,
-	)
-	return i, err
-}
-
-const startImportChoices = `-- name: StartImportChoices :one
-UPDATE imports SET state = 'applying', message = '', finished_at = NULL, summary = summary - 'source_streaks'
-WHERE id = $1 AND state = 'done'
-RETURNING id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin
-`
-
-// Another run over such an import.
-func (q *Queries) StartImportChoices(ctx context.Context, id uuid.UUID) (Import, error) {
-	row := q.db.QueryRow(ctx, startImportChoices, id)
 	var i Import
 	err := row.Scan(
 		&i.ID,

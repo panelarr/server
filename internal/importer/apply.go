@@ -1276,6 +1276,7 @@ func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 	}
 	choice := db.SetImportItemChoiceParams{
 		ImportID: id, Idx: idx, Outcome: it.Outcome, WorkID: it.WorkID, EntryID: it.EntryID, SourceID: it.SourceID, SourceState: it.SourceState,
+		WasOutcome: it.Outcome, WasResult: it.Result, WasEntryID: it.EntryID, WasPreview: imp.State == StatePreview,
 	}
 	if r.Skip {
 		if it.Result != "" {
@@ -1443,9 +1444,12 @@ func (s *Service) keepOldChoice(ctx context.Context, before db.ImportItem, entry
 	return failed
 }
 
-// setChoice records a resolution unless the series was applied or the
-// import started running meanwhile.
+// setChoice records a resolution unless the series was applied or chosen for
+// meanwhile, or the import started running, also if that run is over by now.
 func (s *Service) setChoice(ctx context.Context, p db.SetImportItemChoiceParams) error {
+	if s.beforeChoice != nil {
+		s.beforeChoice()
+	}
 	n, err := s.st.SetImportItemChoice(ctx, p)
 	if err != nil {
 		return err

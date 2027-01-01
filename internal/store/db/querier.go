@@ -707,7 +707,10 @@ type Querier interface {
 	// What asking a series' source again came to.
 	SetImportItemAttach(ctx context.Context, arg SetImportItemAttachParams) error
 	// A series resolved by hand, or skipped: not once it was applied, nor
-	// while its import runs.
+	// while its import runs. Nor when things aren't as they were when the choice
+	// was checked: the series was chosen for otherwise, or the import was in
+	// preview and a whole apply went by (or the other way round), so that nothing
+	// would apply the entry chosen. Skipping needs no apply.
 	SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error)
 	SetImportItemMatch(ctx context.Context, arg SetImportItemMatchParams) error
 	SetImportItemPending(ctx context.Context, arg SetImportItemPendingParams) error

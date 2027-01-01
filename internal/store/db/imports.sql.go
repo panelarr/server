@@ -2027,9 +2027,11 @@ const setImportItemChoice = `-- name: SetImportItemChoice :execrows
 UPDATE import_items SET outcome = $1, result = $2, work_id = $3, entry_id = $4, source_id = $5,
     source_state = $6, message = $7
 WHERE import_id = $8 AND idx = $9 AND result NOT IN ('applied', 'already_imported')
+  AND import_items.outcome = $10 AND import_items.result = $11 AND import_items.entry_id = $12
   -- Locked, so that a choice and the start of an apply go one after the
   -- other: the apply sees the choice, or the choice sees the apply.
-  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE)
+  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying')
+      AND ($2 = 'skipped' OR (imports.state = 'preview') = $13::boolean) FOR SHARE)
 `
 
 type SetImportItemChoiceParams struct {
@@ -2042,10 +2044,17 @@ type SetImportItemChoiceParams struct {
 	Message     string
 	ImportID    uuid.UUID
 	Idx         int32
+	WasOutcome  string
+	WasResult   string
+	WasEntryID  string
+	WasPreview  bool
 }
 
 // A series resolved by hand, or skipped: not once it was applied, nor
-// while its import runs.
+// while its import runs. Nor when things aren't as they were when the choice
+// was checked: the series was chosen for otherwise, or the import was in
+// preview and a whole apply went by (or the other way round), so that nothing
+// would apply the entry chosen. Skipping needs no apply.
 func (q *Queries) SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setImportItemChoice,
 		arg.Outcome,
@@ -2057,6 +2066,10 @@ func (q *Queries) SetImportItemChoice(ctx context.Context, arg SetImportItemChoi
 		arg.Message,
 		arg.ImportID,
 		arg.Idx,
+		arg.WasOutcome,
+		arg.WasResult,
+		arg.WasEntryID,
+		arg.WasPreview,
 	)
 	if err != nil {
 		return 0, err

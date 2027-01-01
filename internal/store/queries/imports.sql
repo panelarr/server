@@ -249,13 +249,18 @@ UPDATE import_items SET added = true WHERE import_id = @import_id AND idx = @idx
 
 -- name: SetImportItemChoice :execrows
 -- A series resolved by hand, or skipped: not once it was applied, nor
--- while its import runs.
+-- while its import runs. Nor when things aren't as they were when the choice
+-- was checked: the series was chosen for otherwise, or the import was in
+-- preview and a whole apply went by (or the other way round), so that nothing
+-- would apply the entry chosen. Skipping needs no apply.
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
     source_state = @source_state, message = @message
 WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'already_imported')
+  AND import_items.outcome = @was_outcome AND import_items.result = @was_result AND import_items.entry_id = @was_entry_id
   -- Locked, so that a choice and the start of an apply go one after the
   -- other: the apply sees the choice, or the choice sees the apply.
-  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE);
+  AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying')
+      AND (@result = 'skipped' OR (imports.state = 'preview') = @was_preview::boolean) FOR SHARE);
 
 -- name: RestoreImportItem :exec
 -- Takes back a choice that couldn't be applied: the series is as before,

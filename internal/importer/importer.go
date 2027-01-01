@@ -187,7 +187,9 @@ type Service struct {
 	// beforeLookEnds runs when a look (KindPending) found nothing that waits
 	// and is about to end (tests).
 	beforeLookEnds func()
-	now            func() time.Time
+	// beforeChoice runs right before a checked choice is recorded (tests).
+	beforeChoice func()
+	now          func() time.Time
 	// lookupTimeout is the constant of that name, shorter in tests.
 	lookupTimeout time.Duration
 	// failingFor is the constant of that name, shorter in tests.

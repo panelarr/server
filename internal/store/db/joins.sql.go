@@ -1362,7 +1362,7 @@ const lockJoinHidden = `-- name: LockJoinHidden :many
 SELECT user_id, work_id, before FROM history_hidden WHERE work_id = ANY($1::uuid[]) ORDER BY user_id, work_id FOR UPDATE
 `
 
-// Hiding a series again waits, then fails on the foreign key and is retried.
+// Hiding a series again waits, then fails and is retried.
 func (q *Queries) LockJoinHidden(ctx context.Context, ids []uuid.UUID) ([]HistoryHidden, error) {
 	rows, err := q.db.Query(ctx, lockJoinHidden, ids)
 	if err != nil {

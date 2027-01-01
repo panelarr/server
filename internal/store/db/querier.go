@@ -234,6 +234,9 @@ type Querier interface {
 	EndCancelledUpdateRun(ctx context.Context, id uuid.UUID) (UpdateRun, error)
 	// What a work goes back to when its match is taken back. Works without an
 	// entry have it already, except after some ways back to an older version.
+	// FOR KEY SHARE locks the work before the row is written (see
+	// UpsertWorkSourceMatch): matching to an entry holds the work and then
+	// writes this row.
 	EnsureSourceDetails(ctx context.Context, workID uuid.UUID) error
 	// Pairs of the same "join all" with one of the two works: this join, asked for
 	// along with them, doesn't count as a change of them.
@@ -319,6 +322,8 @@ type Querier interface {
 	GetWorkByEntry(ctx context.Context, metaEntryID string) (Work, error)
 	GetWorkSourceDetails(ctx context.Context, workID uuid.UUID) (WorkSourceDetail, error)
 	GiveTaskJoins(ctx context.Context, taskID uuid.NullUUID) error
+	// The subquery locks the work before the row is written (see
+	// UpsertWorkSourceMatch): joining holds the work and then writes rows here.
 	HideHistory(ctx context.Context, arg HideHistoryParams) error
 	// A user's reading, newest first, without what they took out of view;
 	// one entry per chapter, or per series (the latest chapter, of several at

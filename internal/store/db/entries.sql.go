@@ -176,11 +176,15 @@ SELECT w.id, coalesce(s.source_id, ''), coalesce(s.key, ''), w.title, w.status, 
 FROM works w LEFT JOIN source_series s ON s.id = (
     SELECT x.id FROM source_series x WHERE x.work_id = w.id AND x.state = 'attached' ORDER BY x.created_at, x.id LIMIT 1)
 WHERE w.id = $1 AND w.meta_entry_id IS NULL
+FOR KEY SHARE OF w
 ON CONFLICT (work_id) DO NOTHING
 `
 
 // What a work goes back to when its match is taken back. Works without an
 // entry have it already, except after some ways back to an older version.
+// FOR KEY SHARE locks the work before the row is written (see
+// UpsertWorkSourceMatch): matching to an entry holds the work and then
+// writes this row.
 func (q *Queries) EnsureSourceDetails(ctx context.Context, workID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, ensureSourceDetails, workID)
 	return err

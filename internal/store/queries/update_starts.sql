@@ -42,12 +42,21 @@ ON CONFLICT (dedupe_key) WHERE dedupe_key <> '' AND state IN ('queued', 'running
 -- already is brought forward as in HurryTask. It becomes this run's only if it
 -- belonged to a run that is over: one a person asked for, and the first check
 -- of a series, belong to none and stay so; another active run keeps its own.
-WITH live AS (
-    SELECT t.id, i.series_id,
-        t.run_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM update_runs r WHERE r.id = t.run_id AND r.state = 'running') AS take
+--
+-- Every lookup is by a full unique key: PostgreSQL has no statistics about a
+-- run that is just being made, expects one item, and would otherwise read
+-- every live check for each. For the same reason the state is ruled out, not
+-- picked, which keeps the index of live keys out of the second lookup.
+WITH found AS MATERIALIZED (
+    SELECT i.run_id, i.series_id, (SELECT x.id FROM tasks x
+        WHERE x.dedupe_key = 'update:' || i.series_id AND x.dedupe_key <> '' AND x.state IN ('queued', 'running')) AS task_id
     FROM update_run_items i
-    JOIN tasks t ON t.dedupe_key = 'update:' || i.series_id AND t.dedupe_key <> '' AND t.state IN ('queued', 'running')
     WHERE i.run_id = @run_id::uuid AND i.task_id IS NULL
+), live AS (
+    SELECT t.id, i.run_id, i.series_id,
+        t.run_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM update_runs r WHERE r.id = t.run_id AND r.state = 'running') AS take
+    FROM found i
+    JOIN tasks t ON t.id = i.task_id AND t.state NOT IN ('succeeded', 'failed', 'cancelled')
     ORDER BY t.id
     FOR UPDATE OF t
 ), hurried AS (
@@ -59,4 +68,4 @@ WITH live AS (
         payload = CASE WHEN live.take THEN t.payload - 'no_retry' ELSE t.payload END
     FROM live WHERE t.id = live.id AND t.run_id IS DISTINCT FROM @run_id::uuid
 )
-UPDATE update_run_items i SET task_id = live.id FROM live WHERE i.run_id = @run_id::uuid AND i.series_id = live.series_id;
+UPDATE update_run_items i SET task_id = live.id FROM live WHERE i.run_id = live.run_id AND i.series_id = live.series_id;

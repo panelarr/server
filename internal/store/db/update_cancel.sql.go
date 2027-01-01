@@ -27,7 +27,7 @@ FROM (
             AND (r.state = 'running' OR (r.state = 'finished' AND i.state IN ('queued', 'checking', 'waiting')))
         ORDER BY r.state <> 'running', r.started_at LIMIT 1) heir ON true
     WHERE own.run_id = $1::uuid AND own.state IN ('queued', 'running')) o
-WHERE t.id = o.id AND t.run_id = $1::uuid AND t.state IN ('queued', 'running')
+WHERE t.id = o.id AND t.run_id IS NOT DISTINCT FROM $1::uuid AND t.state NOT IN ('succeeded', 'failed', 'cancelled')
 `
 
 // The checks of a cancelled run: those another run counts on pass to that run,
@@ -36,6 +36,8 @@ WHERE t.id = o.id AND t.run_id = $1::uuid AND t.state IN ('queued', 'running')
 // too while its line is open: it waits for a source that keeps failing. A
 // run that is going on takes it first. Passing a check on isn't asking for it
 // (updated_at), which would let it through at a source that rests.
+// The check is looked at again in case it changed meanwhile, in words no
+// index serves: both sides would be read by run, and joined line by line.
 func (q *Queries) DropRunChecks(ctx context.Context, runID uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, dropRunChecks, runID)
 	if err != nil {

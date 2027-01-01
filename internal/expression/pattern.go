@@ -4,6 +4,8 @@ package expression
 
 import (
 	"regexp/syntax"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -68,16 +70,59 @@ func foldedRanges(pattern string) int {
 			continue
 		}
 		from, to := chars[i-1], chars[i+1]
-		if strings.HasPrefix(string(chars[i+1:min(i+4, len(chars))]), `\x{`) {
-			to = unicode.MaxRune
+		// A } may end a number. One that can't be read counts as the widest.
+		if from == '}' {
+			from, _ = hexBefore(chars[:i])
 		}
-		if from == '}' || to == unicode.MaxRune {
-			from = 0
+		if r, written, ok := hexAt(chars[i+1:]); written {
+			to = r
+			if !ok {
+				from, to = 0, unicode.MaxRune
+			}
 		}
 		// Nothing above the last letter has another case.
 		n += max(min(int(to), maxLetter)-int(from), 0)
 	}
 	return n
+}
+
+// hexAt reads a \x{…} at the start of chars: whether one is written there, and
+// whether it is a number of a character.
+func hexAt(chars []rune) (r rune, written, ok bool) {
+	if len(chars) < 3 || string(chars[:3]) != `\x{` {
+		return 0, false, false
+	}
+	end := slices.Index(chars, '}')
+	if end < 0 {
+		return 0, true, false
+	}
+	n, err := strconv.ParseUint(string(chars[3:end]), 16, 32)
+	if err != nil || n > unicode.MaxRune {
+		return 0, true, false
+	}
+	return rune(n), true, true
+}
+
+// hexBefore reads a \x{…} that chars ends with. After another backslash, as in
+// \\x{41}, those are characters of their own.
+func hexBefore(chars []rune) (rune, bool) {
+	start := len(chars) - 1
+	for start >= 0 && chars[start] != '\\' {
+		start--
+	}
+	slashes := 0
+	for i := start; i >= 0 && chars[i] == '\\'; i-- {
+		slashes++
+	}
+	if slashes%2 == 0 {
+		return 0, false
+	}
+	// Its } is the last one: after \x{41}} a range begins at the second }.
+	if slices.Index(chars[start:], '}') != len(chars)-1-start {
+		return 0, false
+	}
+	r, _, ok := hexAt(chars[start:])
+	return r, ok
 }
 
 // maxLetter is the last character that has an upper and a lower case.

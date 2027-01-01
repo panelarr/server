@@ -99,8 +99,8 @@ func (s planStep) handled() float64 {
 	return n
 }
 
-// TestLargeRunStatements makes, follows and cancels runs of 10,000 series, as
-// TestLargeRun does, and checks the plan of every query on the way: a
+// TestLargeRunStatements makes, follows and cancels runs of 10,000 series, and
+// checks the plan of every query on the way: a
 // statement that stops scaling handles many times the rows of the library, not
 // a few.
 //
@@ -117,7 +117,7 @@ func TestLargeRunStatements(t *testing.T) {
 		// Or it could be analysed at any moment, by chance.
 		f.exec(`ALTER TABLE ` + table + ` SET (autovacuum_enabled = off)`)
 	}
-	largeLibrary(f)
+	largeLibrary(f, series/2)
 	// An earlier run, whose checks have all ended.
 	earlier := f.everyone(KindReading)
 	f.exec(`UPDATE tasks SET state = 'succeeded', finished_at = now()`)

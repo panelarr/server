@@ -35,7 +35,7 @@ Every value is the one `GET /library` shows for the person the expression is app
 | `added_within(days)` | true or false | It was added to the library in the last so many days |
 | `lower(text)` | text | The text in lower case, to compare without regard to case |
 
-`days` is a fixed whole number from 1 to 3650. A day is 24 hours, counted back from now, not a date in the calendar: `read_within(1)` at noon goes back to noon yesterday. When something never happened, or nobody knows when, it isn't within any number of days: `!read_within(30)` is also true for a work that was never read.
+`days` is a fixed whole number from 1 to 3650. A day is 24 hours, counted back from now, not a date in the calendar: `read_within(1)` at noon goes back to noon yesterday. When something never happened, or nobody knows when, it isn't within any number of days: `!read_within(30)` is also true for a work that was never read. A date in the future is within any number of days, as when a source dates a chapter ahead.
 
 ## Operators
 
@@ -90,7 +90,7 @@ The conditions of the frequent update can use every value above, reading numbers
 
 ## For clients
 
-Nearly everyone stays below the limit of requests: some tabs, a phone and a computer may open a view at the same moment. While somebody types, wait for a pause before asking, and cancel the request before. The server stops working on a request that is cancelled.
+Nearly everyone stays below the limit of requests: some tabs, a phone and a computer may open a view at the same moment. While somebody types, wait for a pause before asking, and cancel the request before. The server stops working on a request that is cancelled. A page that counts the works of many views at once should ask for a few at a time, and after a `429` wait as long as `Retry-After` says.
 
 `POST /api/v1/library/matches` with `{"expression": "…"}` returns the IDs of the caller's works for which it is true, by title. Use it to apply a view's expression and to try one while it is typed. Works the caller may not see, such as those above their content-rating ceiling, are taken out before the expression is looked at, so neither the answer nor an error says anything about them.
 

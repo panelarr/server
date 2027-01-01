@@ -26,7 +26,7 @@ type People struct {
 
 	mu      sync.Mutex
 	free    int
-	people  map[uuid.UUID]*person // those with requests
+	people  map[uuid.UUID]*person // those with requests, or whose turn counts
 	waiting []*turn
 	round   int // of the last one let in
 }
@@ -62,7 +62,7 @@ func (p *People) Enter(ctx context.Context, id uuid.UUID) (leave func(), err err
 	if err != nil {
 		return nil, err
 	}
-	leave = sync.OnceFunc(func() { p.leave(id, t) })
+	leave = sync.OnceFunc(func() { p.leave(t) })
 	late := time.NewTimer(p.wait)
 	defer late.Stop()
 	select {
@@ -97,19 +97,36 @@ func (p *People) join(id uuid.UUID) (*turn, error) {
 }
 
 // leave gives t's place back, or takes t out of those who wait.
-func (p *People) leave(id uuid.UUID, t *turn) {
+func (p *People) leave(t *turn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if i := slices.Index(p.waiting, t); i >= 0 {
 		p.waiting = slices.Delete(p.waiting, i, i+1)
+		// A request that gave up took no turn: their later ones move up.
+		for _, w := range p.waiting {
+			if w.who == t.who && w.round > t.round {
+				w.round--
+			}
+		}
+		t.who.round--
 	} else {
 		t.who.inside = false
 		p.free++
 	}
-	if t.who.asking--; t.who.asking == 0 {
-		delete(p.people, id)
-	}
+	t.who.asking--
 	p.admit()
+	p.forget()
+}
+
+// forget drops who has no requests and no turn to remember. While others wait,
+// someone who had their turn in this round asks again for the next one, not
+// for this one once more. A turn of an earlier round changes nothing.
+func (p *People) forget() {
+	for id, who := range p.people {
+		if who.asking == 0 && (len(p.waiting) == 0 || who.round < p.round) {
+			delete(p.people, id)
+		}
+	}
 }
 
 // admit lets in whoever is next, while there are places.

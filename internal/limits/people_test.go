@@ -92,6 +92,66 @@ func TestPeopleTakeTurns(t *testing.T) {
 	})
 }
 
+// TestPeopleTurnsKept: people who ask one request after the other don't keep
+// getting in ahead of another's second request.
+func TestPeopleTurnsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := &visitors{t: t, p: NewPeople(1, 2, time.Hour), at: map[string]visit{}}
+		v.ask("a1", alice)
+		v.ask("a2", alice)
+		v.ask("b1", bob)
+		v.ask("c1", carol)
+		v.end("a1")
+		v.end("b1")
+		v.ask("b2", bob) // bob has had this round's turn
+		v.end("c1")
+		v.want("a1", "b1", "c1", "a2")
+		// Carol is gone, and their turn was in a round that is over.
+		if _, ok := v.p.people[carol]; ok {
+			t.Error("carol is remembered")
+		}
+		v.end("a2")
+		v.end("b2")
+		v.want("a1", "b1", "c1", "a2", "b2")
+		if v.p.free != 1 || len(v.p.people) != 0 || len(v.p.waiting) != 0 {
+			t.Errorf("left behind: %+v", v.p)
+		}
+	})
+}
+
+// TestPeopleGaveUp: requests that gave up took no turns, so they don't put
+// their sender behind.
+func TestPeopleGaveUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := &visitors{t: t, p: NewPeople(1, 2, time.Hour), at: map[string]visit{}}
+		v.ask("c1", carol)
+		v.ask("b1", bob)
+		v.ask("b2", bob)
+		for range 3 {
+			ctx, cancel := context.WithCancel(t.Context())
+			gone := make(chan error)
+			go func() {
+				_, err := v.p.Enter(ctx, alice)
+				gone <- err
+			}()
+			synctest.Wait()
+			cancel()
+			if err := <-gone; !errors.Is(err, context.Canceled) {
+				t.Errorf("gave up: %v", err)
+			}
+		}
+		v.ask("a1", alice)
+		v.end("c1")
+		v.end("b1")
+		v.want("c1", "b1", "a1")
+		v.end("a1")
+		v.end("b2")
+		if v.p.free != 1 || len(v.p.people) != 0 || len(v.p.waiting) != 0 {
+			t.Errorf("left behind: %+v", v.p)
+		}
+	})
+}
+
 // TestPeopleCrowded: what is over a person's number is refused at once, and
 // nobody waits for longer than the limit or after they have left.
 func TestPeopleCrowded(t *testing.T) {

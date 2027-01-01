@@ -179,7 +179,7 @@ func TestWaitingSeriesHaveALook(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.exec(t, `INSERT INTO chapters (work_id, number) VALUES ($1, 1)`, work)
-	if left, _, err := f.n.imp.placePending(ctx, f.imp.ID, 5, false); err != nil || left != 1 {
+	if left, _, _, err := f.n.imp.placePending(ctx, f.imp.ID, 5, false); err != nil || left != 1 {
 		t.Fatalf("%d left: %v", left, err)
 	}
 	f.oneLook(t, "waiting again")

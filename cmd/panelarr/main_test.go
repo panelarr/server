@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/panelarr/server/internal/config"
+	"github.com/panelarr/server/internal/importer"
+	"github.com/panelarr/server/internal/store"
 	"github.com/panelarr/server/internal/store/storetest"
 )
 
@@ -174,6 +176,52 @@ func TestServeLogsSetupCode(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), config.EnvSetupCode) ||
 		!strings.Contains(err.Error(), "at least 16 characters") || strings.Contains(err.Error(), "Too-Short") {
 		t.Fatalf("short code: %v", err)
+	}
+}
+
+// TestServeResumesImports: a start picks up the series that imports left
+// waiting for chapters when the server stopped, without a look.
+func TestServeResumesImports(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	vars := map[string]string{
+		config.EnvDatabaseURL: storetest.URL(t),
+		config.EnvConfigDir:   dir + "/config",
+		config.EnvDataDir:     dir + "/data",
+	}
+	if err := run(ctx, []string{"migrate", "up"}, io.Discard, io.Discard, env(vars)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, vars[config.EnvDatabaseURL])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db := st.Pool
+	var waiting string
+	err = db.QueryRow(ctx, `WITH u AS (
+			INSERT INTO users (username, password_hash, role) VALUES ('alice', 'x', 'user') RETURNING id
+		), w AS (
+			INSERT INTO works (meta_entry_id, title, sort_title) VALUES ('e0', 'A Work', 'a work') RETURNING id
+		), i AS (
+			INSERT INTO imports (user_id, format, file_sha256, state)
+			SELECT u.id, 'mihon_backup', 'waiting', 'done' FROM u RETURNING id
+		), items AS (
+			INSERT INTO import_items (import_id, idx, title, source_compat_id, series_key, chapters, outcome, result, work_id, pending, pending_chapters)
+			SELECT i.id, 0, 'A Work', 'mihon:1', '/a', '[]', 'ready', 'applied', w.id, 1, '[{"number":1}]'::jsonb
+			FROM i, w
+		)
+		SELECT id::text FROM i`).Scan(&waiting)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	startOnce(t, vars)
+
+	var n int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1 AND payload ->> 'import_id' = $2`, importer.KindPending, waiting).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d %s tasks (%v)", n, importer.KindPending, err)
 	}
 }
 

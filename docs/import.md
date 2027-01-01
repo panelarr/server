@@ -388,6 +388,9 @@ its sources from matching. Chapters that can't be placed yet are kept with the s
 - by `import.pending`, which retries the import's waiting chapters with a backoff (5 minutes, doubling, at most 3
   hours).
 
+Either of the two tells the owner's open apps with `progress.synced` when it placed something: once for each work, after
+the reading is committed.
+
 As long as a series of a backup waits, its import has a live `import.pending`. Whoever makes a series wait (apply, a
 choice made after it, asking a source again, or given up chapters that turn up) queues it in the same transaction, so
 neither a cancelled run nor a server that stops can leave a series waiting with nothing to end that. A task that finds
@@ -404,8 +407,8 @@ doesn't fail the series, which is applied: `import.pending` tries again.
 An import's works are matched and first checked behind downloads, which can take days. So what waits has no deadline
 while the work's matching or the first check of one of its series is queued or running. 24 hours
 (`importer.PendingFor`) after that is over (chapters listed, no source found, the check failed for good or was
-cancelled; noticed at the next retry, at most 3 hours later), what is left counts as `unplaced` and the series'
-message says so. That only ends the waiting: the chapters are kept as long as the import is, and are placed when a later
+cancelled; noticed at the next retry, at most 3 hours later), what is left after one more try at placing it counts as
+`unplaced` and the series' message says so. That only ends the waiting: the chapters are kept as long as the import is, and are placed when a later
 chapter check brings them. A later, scheduled check of a series that was never listed doesn't stop the clock again. A chapter
 without a number that has no key to go by is unplaced right away. Each chapter is placed once and never again, so a
 chapter the user marks unread later stays unread.

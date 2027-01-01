@@ -614,7 +614,7 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 	// then, so nobody would place them until import.pending's next try. Now
 	// that what waits is visible, look once more. The series is applied
 	// either way: an error here is left to import.pending.
-	if _, _, err := s.placePending(ctx, it.ImportID, it.Idx, false); err != nil {
+	if _, _, _, err := s.placePending(ctx, it.ImportID, it.Idx, false); err != nil {
 		s.log.WarnContext(ctx, "place imported chapters after apply", "import", it.ImportID, "idx", it.Idx, "err", err)
 	}
 	return nil
@@ -989,10 +989,15 @@ func (s *Service) handlePlace(ctx context.Context, t *queue.Task) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	synced := placedFor{s: s}
+	synced.work(p.WorkID)
+	defer synced.publish()
 	for _, r := range rows {
-		if _, _, err := s.placePending(ctx, r.ImportID, r.Idx, r.Stale); err != nil {
+		_, _, owner, err := s.placePending(ctx, r.ImportID, r.Idx, r.Stale)
+		if err != nil {
 			return nil, err
 		}
+		synced.add(owner)
 	}
 	return map[string]int{"series": len(rows)}, nil
 }
@@ -1011,7 +1016,15 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 	}
 	var next *time.Time
 	waiting := 0
+	// A work at a time, so that each is told of once, as soon as its series
+	// are through: all at the end would be a burst.
+	slices.SortStableFunc(rows, func(a, b db.PendingImportItemsOfImportRow) int {
+		return slices.Compare(a.WorkID.UUID[:], b.WorkID.UUID[:])
+	})
+	synced := placedFor{s: s}
+	defer synced.publish()
 	for _, r := range rows {
+		synced.work(r.WorkID.UUID)
 		// A series without a deadline whose work is still to be matched or
 		// first checked has nothing to do here: chapters that arrive are
 		// placed by import.place. Looking at each of thousands costs far
@@ -1026,10 +1039,11 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 				continue
 			}
 		}
-		left, until, err := s.placePending(ctx, p.ImportID, r.Idx, false)
+		left, until, owner, err := s.placePending(ctx, p.ImportID, r.Idx, false)
 		if err != nil {
 			return nil, err
 		}
+		synced.add(owner)
 		if left > 0 {
 			waiting++
 			if until != nil && (next == nil || until.Before(*next)) {
@@ -1054,21 +1068,51 @@ func (s *Service) handlePending(ctx context.Context, t *queue.Task) (any, error)
 	return nil, &queue.RetryAfterError{Err: errors.New(queue.ReasonChaptersWaiting), After: wait}
 }
 
+// placedFor collects who got reading placed on one work after their import
+// ran, and tells their open apps with progress.synced. Only what has
+// committed is added.
+type placedFor struct {
+	s      *Service
+	workID uuid.UUID
+	users  []uuid.UUID
+}
+
+// work turns to the next work.
+func (p *placedFor) work(id uuid.UUID) {
+	if id != p.workID {
+		p.publish()
+		p.workID = id
+	}
+}
+
+// add notes that the user got something placed; uuid.Nil: nobody did.
+func (p *placedFor) add(userID uuid.UUID) {
+	if userID != uuid.Nil && !slices.Contains(p.users, userID) {
+		p.users = append(p.users, userID)
+	}
+}
+
+func (p *placedFor) publish() {
+	for _, u := range p.users {
+		p.s.hub.Publish("progress.synced", map[string]any{"work_id": p.workID}, events.Audience{Users: []uuid.UUID{u}})
+	}
+	p.users = nil
+}
+
 // placePending places a series' waiting chapters that its work has now,
 // and returns how many still wait and until when (nil while the work's
 // matching or first check is still to come). Past its deadline, the rest
 // are given up and reported: they no longer count as waiting, but are kept,
 // and wait again once the work has one of them. stale asks to report them
-// anew (see PlaceableImportItems).
-func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int32, stale bool) (int32, *time.Time, error) {
-	var left int32
-	var until *time.Time
+// anew (see PlaceableImportItems). owner is the import's user when chapters
+// were placed.
+func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int32, stale bool) (left int32, until *time.Time, owner uuid.UUID, err error) {
 	cur, err := s.st.GetImportItem(ctx, db.GetImportItemParams{ImportID: importID, Idx: idx})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !cur.WorkID.Valid) {
-		return 0, nil, nil // deleted, or its work was
+		return 0, nil, uuid.Nil, nil // deleted, or its work was
 	}
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, uuid.Nil, err
 	}
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		if err := lockWork(ctx, q, cur.WorkID.UUID); err != nil {
@@ -1089,7 +1133,11 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 			if it.Result != ResultApplied && it.Result != ResultAlreadyImported {
 				return nil
 			}
-			left, err = s.placeWaitingList(ctx, q, row.UserID, it, row.ImportCreatedAt)
+			var placed int32
+			left, placed, err = s.placeWaitingList(ctx, q, row.UserID, it, row.ImportCreatedAt)
+			if placed > 0 {
+				owner = row.UserID
+			}
 			return err
 		}
 		// Set while the chapters are given up: the series as it is.
@@ -1110,29 +1158,10 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 			return err
 		}
 		upd.Message = dropNote(it.Message, whyResting)
-		if deadline != nil && !s.now().Before(*deadline) {
-			// Given up: nothing waits, but time passing alone never drops
-			// reading. PlaceableImportItems finds it by the deadline that
-			// stays.
-			upd.PendingChapters, upd.PendingUntil = it.PendingChapters, deadline
-			upd.Unplaced += it.Pending
-			// Counted again below.
-			upd.Message = dropNote(upd.Message, fmt.Sprintf(whyNotPlacedFmt, it.Unplaced))
-			if resting {
-				if it.Unplaced > 0 {
-					upd.Message = joinMessage(upd.Message, fmt.Sprintf(whyNotPlacedFmt, it.Unplaced))
-				}
-				upd.Message = joinMessage(upd.Message, fmt.Sprintf(whyRestedFmt, it.Pending))
-			} else {
-				listed, err := q.WorkHasChapters(ctx, it.WorkID.UUID)
-				if err != nil {
-					return err
-				}
-				upd.Message = joinMessage(upd.Message, notPlaced(upd.Unplaced, listed))
-			}
-			return q.SetImportItemPending(ctx, upd)
-		}
-		if resting {
+		// Past its deadline, what is there is still placed first: nothing may
+		// have looked since it arrived.
+		over := deadline != nil && !s.now().Before(*deadline)
+		if resting && !over {
 			upd.Message = joinMessage(upd.Message, whyResting)
 		}
 		var chs []Chapter
@@ -1150,9 +1179,12 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 			}
 			return reportAnew(ctx, q, *givenUp)
 		}
-		if res.placed == 0 && res.unplaced == 0 && deadline == it.PendingUntil && upd.Message == it.Message && givenUp == nil {
+		if !over && res.placed == 0 && res.unplaced == 0 && deadline == it.PendingUntil && upd.Message == it.Message && givenUp == nil {
 			left, until = it.Pending, deadline
 			return nil // nothing new
+		}
+		if res.placed > 0 {
+			owner = row.UserID
 		}
 		upd.Placed += res.placed
 		upd.Unplaced += res.unplaced
@@ -1161,6 +1193,30 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 		}
 		if err := res.setPending(&upd.Pending, &upd.PendingChapters, &upd.PendingUntil, deadline); err != nil {
 			return err
+		}
+		if over && upd.Pending > 0 {
+			// Given up: nothing waits, but time passing alone never drops
+			// reading. PlaceableImportItems finds it by the deadline that
+			// stays.
+			kept := upd.Pending
+			upd.Pending = 0
+			// Counted again below.
+			upd.Message = dropNote(upd.Message, fmt.Sprintf(whyNotPlacedFmt, it.Unplaced))
+			if resting {
+				if upd.Unplaced > 0 {
+					upd.Message = joinMessage(upd.Message, fmt.Sprintf(whyNotPlacedFmt, upd.Unplaced))
+				}
+				upd.Message = joinMessage(upd.Message, fmt.Sprintf(whyRestedFmt, kept))
+				upd.Unplaced += kept
+			} else {
+				upd.Unplaced += kept
+				listed, err := q.WorkHasChapters(ctx, it.WorkID.UUID)
+				if err != nil {
+					return err
+				}
+				upd.Message = joinMessage(upd.Message, notPlaced(upd.Unplaced, listed))
+			}
+			return q.SetImportItemPending(ctx, upd)
 		}
 		if upd.Pending == 0 {
 			upd.Message = dropNote(upd.Message, whyResting)
@@ -1172,7 +1228,10 @@ func (s *Service) placePending(ctx context.Context, importID uuid.UUID, idx int3
 		// They wait again: the look that gave up may have been the last one.
 		return s.keepLooking(ctx, q, importID, row.UserID)
 	})
-	return left, until, err
+	if err != nil {
+		owner = uuid.Nil // rolled back
+	}
+	return left, until, owner, err
 }
 
 // waitAgain makes given up chapters wait like before (see placePending).

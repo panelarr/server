@@ -204,7 +204,7 @@ func (s *Service) attachQueuedItem(ctx context.Context, m *matcher, it db.Import
 	}
 	if set.Attach == "" && set.Pending > 0 {
 		// The chapters may be known already; else as after apply.
-		if _, _, err := s.placePending(ctx, it.ImportID, it.Idx, false); err != nil {
+		if _, _, _, err := s.placePending(ctx, it.ImportID, it.Idx, false); err != nil {
 			s.log.WarnContext(ctx, "place imported chapters after attaching", "import", it.ImportID, "idx", it.Idx, "err", err)
 		}
 	}

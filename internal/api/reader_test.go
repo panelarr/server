@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	sourcev1 "github.com/panelarr/source-api/gen/panelarr/source/v1"
@@ -18,6 +19,7 @@ import (
 	"github.com/panelarr/source-api/sdk/plugintest"
 
 	"github.com/panelarr/server/internal/api/apigen"
+	"github.com/panelarr/server/internal/events"
 )
 
 func TestReaderPagesAndProgress(t *testing.T) {
@@ -123,6 +125,55 @@ func TestReaderPagesAndProgress(t *testing.T) {
 	if oh := call[apigen.HistoryPage](f.admin, http.MethodGet, "/api/v1/me/history", nil, 200); len(oh.Items) != 0 {
 		t.Fatal("history leaks between users")
 	}
+}
+
+// Marking chapters read or unread tells the person's other devices, and
+// nobody else; marking unread what has no progress changes nothing.
+func TestMarkingTellsOnlyTheReader(t *testing.T) {
+	t.Parallel()
+	f := newLibraryFixture(t)
+	user := f.user
+	entry := call[apigen.LibraryEntry](user, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": "e1"}, 201)
+	id := entry.Work.Id.String()
+	chs := waitChapters(t, user, id, func(cs []apigen.UnifiedChapter) bool { return len(cs) == 3 })
+	me := call[apigen.Me](user, http.MethodGet, "/api/v1/me", nil, 200).User.Id
+	_, other := f.h.createUser(f.admin, "other", nil)
+
+	mine := f.h.hub.Subscribe(eventsViewer(me, false))
+	defer mine.Close()
+	theirs := f.h.hub.Subscribe(eventsViewer(other.Id, false))
+	defer theirs.Close()
+	admins := f.h.hub.Subscribe(eventsViewer(uuid.New(), true))
+	defer admins.Close()
+	// Publishing is done when the request is answered; other events
+	// (chapters being matched) are not of interest.
+	synced := func(sub *events.Subscription) (n int) {
+		for {
+			select {
+			case e := <-sub.C:
+				if e.Type == "progress.synced" {
+					n++
+				}
+			default:
+				return n
+			}
+		}
+	}
+	mark := func(read bool, want int) {
+		t.Helper()
+		call[struct{}](user, http.MethodPost, "/api/v1/works/"+id+"/progress",
+			map[string]any{"chapter_ids": []string{chs[0].Id.String(), chs[1].Id.String()}, "read": read}, 204)
+		if got := synced(mine); got != want {
+			t.Fatalf("read %v: %d events for the reader, want %d", read, got, want)
+		}
+		if a, b := synced(theirs), synced(admins); a+b != 0 {
+			t.Fatalf("read %v: events for others %d, admins %d", read, a, b)
+		}
+	}
+	mark(false, 0) // nothing read yet
+	mark(true, 1)
+	mark(false, 1)
+	mark(false, 0)
 }
 
 func TestReaderSettingsAndPreferences(t *testing.T) {

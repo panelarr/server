@@ -122,7 +122,7 @@ func (q *Queries) DeleteBookmarks(ctx context.Context, arg DeleteBookmarksParams
 	return err
 }
 
-const deleteProgress = `-- name: DeleteProgress :exec
+const deleteProgress = `-- name: DeleteProgress :execrows
 DELETE FROM progress WHERE user_id = $1 AND chapter_id = ANY($2::uuid[])
 `
 
@@ -131,9 +131,12 @@ type DeleteProgressParams struct {
 	ChapterIds []uuid.UUID
 }
 
-func (q *Queries) DeleteProgress(ctx context.Context, arg DeleteProgressParams) error {
-	_, err := q.db.Exec(ctx, deleteProgress, arg.UserID, arg.ChapterIds)
-	return err
+func (q *Queries) DeleteProgress(ctx context.Context, arg DeleteProgressParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteProgress, arg.UserID, arg.ChapterIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteReaderSettings = `-- name: DeleteReaderSettings :execrows

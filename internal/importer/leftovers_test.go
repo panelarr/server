@@ -171,3 +171,32 @@ func TestListPlacedLaterIsTold(t *testing.T) {
 		t.Fatalf("told of %v", got)
 	}
 }
+
+// TestPendingWorksInTurn: a look places the series of one work, then the next,
+// so each work is told of once, whatever the order of its series.
+func TestPendingWorksInTurn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := appliedLookFixture(t)
+	// Series 0, 2 and 4 on one work, 1 and 3 on another: alternating by index.
+	a, b := f.work(t, 0), f.work(t, 1)
+	f.exec(t, `UPDATE import_items SET work_id = CASE WHEN idx % 2 = 0 THEN $1::uuid ELSE $2::uuid END
+		WHERE import_id = $3 AND work_id IS NOT NULL`, a, b, f.imp.ID)
+	f.exec(t, `INSERT INTO chapters (work_id, number) VALUES ($1, 1), ($1, 2), ($2, 1), ($2, 2)`, a, b)
+	owner := f.n.imp.hub.Subscribe(events.Viewer{UserID: f.user})
+	defer owner.Close()
+	payload, err := json.Marshal(payload{ImportID: f.imp.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := &queue.Task{Task: db.Task{ID: uuid.New(), DedupeKey: "test", Payload: payload}}
+	// Whatever still waits is for the next look: only the works told of count.
+	_, _ = f.n.imp.handlePending(ctx, look)
+	lo, hi := a, b
+	if slices.Compare(a[:], b[:]) > 0 {
+		lo, hi = b, a
+	}
+	if got := synced(t, owner); !slices.Equal(got, []uuid.UUID{lo, hi}) {
+		t.Fatalf("told of %v, want %v", got, []uuid.UUID{lo, hi})
+	}
+}

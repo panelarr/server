@@ -162,7 +162,7 @@ type Querier interface {
 	DeleteLibraryView(ctx context.Context, arg DeleteLibraryViewParams) (LibraryView, error)
 	DeletePlugin(ctx context.Context, id string) (int64, error)
 	DeleteProfile(ctx context.Context, id string) (int64, error)
-	DeleteProgress(ctx context.Context, arg DeleteProgressParams) error
+	DeleteProgress(ctx context.Context, arg DeleteProgressParams) (int64, error)
 	DeleteProxy(ctx context.Context, id string) (int64, error)
 	DeleteReaderSettings(ctx context.Context, arg DeleteReaderSettingsParams) (int64, error)
 	DeleteSeries(ctx context.Context, id uuid.UUID) error

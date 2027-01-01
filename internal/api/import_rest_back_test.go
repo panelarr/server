@@ -44,9 +44,26 @@ func importAtRest(t *testing.T, series backuptest.Series) restedImport {
 	exec(t, f.h, `DELETE FROM tasks WHERE kind = ANY($1)`, []string{library.KindMatchWork, library.KindMatchSource})
 	r.work = workOf(t, f.h, "e1")
 	hold(t, f.h, false, chapters.KindUpdateSeries)
-	waitFor(t, "the source to rest", func() bool { return len(resting(f.h)) == 1 })
+	waitCheckAtRest(t, f.h)
 	retryPending(t, f.h)
 	return r
+}
+
+// waitCheckAtRest waits until the source rests and the check that failed is
+// recorded as waiting: the rest is noted first.
+func waitCheckAtRest(t *testing.T, h *harness) {
+	t.Helper()
+	waitFor(t, "the check to wait for the source", func() bool {
+		if len(resting(h)) != 1 {
+			return false
+		}
+		var n int
+		if err := h.st.Pool.QueryRow(context.Background(), `SELECT count(*) FROM tasks
+			WHERE kind = $1 AND state = 'queued' AND last_error <> ''`, chapters.KindUpdateSeries).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	})
 }
 
 func (r restedImport) item() apigen.ImportItem {

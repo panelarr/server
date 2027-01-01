@@ -234,7 +234,11 @@ func TestSharedChecksDontShow(t *testing.T) {
 	f.own(f.alice, KindFull)
 	stop := f.start()
 	<-in // alice's check runs before the run for everyone begins
-	f.eventually("the rest", func() bool { return len(f.q.Rests()) == 1 })
+	// The rest is noted before the check is recorded as waiting.
+	f.eventually("the check that waits", func() bool {
+		st, _ := f.task(rests)
+		return len(f.q.Rests()) == 1 && st == queue.StateQueued
+	})
 	all := f.everyone(KindFull)
 	f.settle()
 	if got := f.item(all.ID, rests); got[:7] != "waiting" {

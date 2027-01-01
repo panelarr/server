@@ -172,7 +172,7 @@ func TestImportReadingIsKept(t *testing.T) {
 			if rested {
 				restSoon(r.h)
 				hold(t, r.h, false, chapters.KindUpdateSeries)
-				waitFor(t, "the source to rest", func() bool { return len(resting(r.h)) == 1 })
+				waitCheckAtRest(t, r.h)
 				retryPending(t, r.h)
 				r.giveUp()
 			}

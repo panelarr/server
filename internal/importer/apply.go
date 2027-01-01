@@ -546,11 +546,8 @@ func (s *Service) applyItem(ctx context.Context, m *matcher, imp db.Import, it d
 		if err != nil {
 			return err
 		}
-		if row.ImportItem.Result != "" {
-			return nil // applied or skipped meanwhile
-		}
-		if m.resuming && row.ImportItem.ChosenAt == nil {
-			return nil // overtaken meanwhile
+		if r := row.ImportItem.Result; r == ResultApplied || r == ResultAlreadyImported {
+			return nil // applied meanwhile (a resolve)
 		}
 		fin := db.FinishImportItemParams{
 			ImportID: it.ImportID, Idx: it.Idx, Outcome: p.outcome, WorkID: p.workID, EntryID: p.entryID,
@@ -1459,6 +1456,15 @@ func (s *Service) resolveOnce(ctx context.Context, userID, id uuid.UUID, idx int
 			}
 			m.read = func(context.Context, plugins.Viewer, library.SourceRef) (*sourcev1.Series, error) { return se, err }
 		}
+	}
+	if imp.State != StatePreview {
+		// From before the choice is recorded until it is applied or taken
+		// back, so that a server starting meanwhile leaves it alone.
+		release, err := s.holdChoice(ctx, id, idx)
+		if err != nil {
+			return db.ImportItem{}, err
+		}
+		defer release()
 	}
 	if err := s.setChoice(ctx, choice); err != nil {
 		return db.ImportItem{}, err

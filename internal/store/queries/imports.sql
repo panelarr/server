@@ -272,26 +272,24 @@ UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id
 WHERE import_id = @import_id AND idx = @idx AND result = '' AND entry_id = @chosen
   AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE);
 
--- name: ImportsWithChoiceToApply :many
--- The imports with a series that was chosen for and not applied (see
--- chosen_at; its index holds just these).
-SELECT DISTINCT imports.id, imports.user_id FROM import_items JOIN imports ON imports.id = import_items.import_id
-WHERE import_items.chosen_at IS NOT NULL;
+-- name: SkipStoppedChoices :execrows
+-- Skips the series whose choice was recorded and not applied (see chosen_at;
+-- its index holds just these). Not one a server is applying: it holds the
+-- series' lock (HoldImportChoice), and gives it up by stopping. Nor one of an
+-- import that applies, whose run takes it. A row that another transaction
+-- changes meanwhile is looked at again, and is left if no longer matching.
+UPDATE import_items SET result = 'skipped', message = @message, chosen_at = NULL
+WHERE chosen_at IS NOT NULL AND result = ''
+  AND NOT EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state = 'applying')
+  AND pg_try_advisory_xact_lock(hashtextextended('panelarr.import_choice:' || import_id::text || ':' || idx::text, 0));
 
--- name: ImportChoicesToApply :many
-SELECT * FROM import_items
-WHERE import_id = @import_id AND chosen_at IS NOT NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing')
-ORDER BY idx;
+-- name: HoldImportChoice :exec
+SELECT pg_advisory_lock_shared(hashtextextended(
+    'panelarr.import_choice:' || CAST(sqlc.arg(import_id)::uuid AS text) || ':' || CAST(sqlc.arg(idx)::int AS text), 0));
 
--- name: DropImportItemChoiceMark :exec
-UPDATE import_items SET chosen_at = NULL WHERE import_id = @import_id AND idx = @idx;
-
--- name: ReadingSince :one
--- Whether the user read or bookmarked something of a work, named by its ID or
--- entry, after a moment.
-SELECT EXISTS (SELECT 1 FROM works w WHERE (w.id = sqlc.narg(work_id)::uuid OR w.meta_entry_id = NULLIF(@entry_id::text, ''))
-    AND (EXISTS (SELECT 1 FROM progress p WHERE p.user_id = @user_id AND p.work_id = w.id AND p.updated_at > @since::timestamptz)
-        OR EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = @user_id AND b.work_id = w.id AND b.created_at > @since::timestamptz)));
+-- name: ReleaseImportChoice :exec
+SELECT pg_advisory_unlock_shared(hashtextextended(
+    'panelarr.import_choice:' || CAST(sqlc.arg(import_id)::uuid AS text) || ':' || CAST(sqlc.arg(idx)::int AS text), 0));
 
 -- name: PlaceableImportItems :many
 -- The applied items with reading for this work's chapters. Runs after every

@@ -181,7 +181,7 @@ func TestServeLogsSetupCode(t *testing.T) {
 
 // TestServeResumesImports: a start picks up what imports were left with when
 // the server stopped: series that wait for chapters without a look, and
-// choices that were recorded and not applied.
+// choices that were recorded and not applied are asked for again.
 func TestServeResumesImports(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -223,11 +223,14 @@ func TestServeResumesImports(t *testing.T) {
 
 	startOnce(t, vars)
 
-	for _, kind := range []string{importer.KindPending, importer.KindChoices} {
-		var n int
-		if err := db.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1 AND payload ->> 'import_id' = $2`, kind, waiting).Scan(&n); err != nil || n != 1 {
-			t.Errorf("%d %s tasks (%v)", n, kind, err)
-		}
+	var n int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE kind = $1 AND payload ->> 'import_id' = $2`, importer.KindPending, waiting).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d %s tasks (%v)", n, importer.KindPending, err)
+	}
+	var result string
+	var marked bool
+	if err := db.QueryRow(ctx, `SELECT result, chosen_at IS NOT NULL FROM import_items WHERE import_id = $1 AND idx = 1`, waiting).Scan(&result, &marked); err != nil || result != importer.ResultSkipped || marked {
+		t.Errorf("chosen series: result %q, marked %v (%v)", result, marked, err)
 	}
 }
 

@@ -337,20 +337,6 @@ func (q *Queries) DeleteImport(ctx context.Context, arg DeleteImportParams) (Imp
 	return i, err
 }
 
-const dropImportItemChoiceMark = `-- name: DropImportItemChoiceMark :exec
-UPDATE import_items SET chosen_at = NULL WHERE import_id = $1 AND idx = $2
-`
-
-type DropImportItemChoiceMarkParams struct {
-	ImportID uuid.UUID
-	Idx      int32
-}
-
-func (q *Queries) DropImportItemChoiceMark(ctx context.Context, arg DropImportItemChoiceMarkParams) error {
-	_, err := q.db.Exec(ctx, dropImportItemChoiceMark, arg.ImportID, arg.Idx)
-	return err
-}
-
 const findImportByFile = `-- name: FindImportByFile :one
 SELECT id, user_id, format, file_sha256, state, task_id, summary, message, created_at, finished_at, name, origin FROM imports
 WHERE user_id = $1 AND file_sha256 = $2 AND state NOT IN ('failed', 'cancelled')
@@ -637,6 +623,21 @@ func (q *Queries) GetImportItem(ctx context.Context, arg GetImportItemParams) (I
 	return i, err
 }
 
+const holdImportChoice = `-- name: HoldImportChoice :exec
+SELECT pg_advisory_lock_shared(hashtextextended(
+    'panelarr.import_choice:' || CAST($1::uuid AS text) || ':' || CAST($2::int AS text), 0))
+`
+
+type HoldImportChoiceParams struct {
+	ImportID uuid.UUID
+	Idx      int32
+}
+
+func (q *Queries) HoldImportChoice(ctx context.Context, arg HoldImportChoiceParams) error {
+	_, err := q.db.Exec(ctx, holdImportChoice, arg.ImportID, arg.Idx)
+	return err
+}
+
 const importApplyProgress = `-- name: ImportApplyProgress :one
 SELECT count(*) FILTER (WHERE applied_at IS NOT NULL AND attach <> 'queued')::int AS done,
     count(*) FILTER (WHERE applied_at IS NOT NULL OR (result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))::int AS total
@@ -676,67 +677,6 @@ func (q *Queries) ImportBookmarks(ctx context.Context, arg ImportBookmarksParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const importChoicesToApply = `-- name: ImportChoicesToApply :many
-SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list, added, read_numbers, read_marked, attach, chosen_at FROM import_items
-WHERE import_id = $1 AND chosen_at IS NOT NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing')
-ORDER BY idx
-`
-
-func (q *Queries) ImportChoicesToApply(ctx context.Context, importID uuid.UUID) ([]ImportItem, error) {
-	rows, err := q.db.Query(ctx, importChoicesToApply, importID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ImportItem{}
-	for rows.Next() {
-		var i ImportItem
-		if err := rows.Scan(
-			&i.ImportID,
-			&i.Idx,
-			&i.Title,
-			&i.Author,
-			&i.Artist,
-			&i.SourceCompatID,
-			&i.SourceName,
-			&i.SeriesKey,
-			&i.AddedAt,
-			&i.Categories,
-			&i.Outcome,
-			&i.WorkID,
-			&i.EntryID,
-			&i.SourceID,
-			&i.SourceState,
-			&i.Candidates,
-			&i.Chapters,
-			&i.ChaptersRead,
-			&i.Bookmarks,
-			&i.Pending,
-			&i.Message,
-			&i.Result,
-			&i.AppliedAt,
-			&i.Placed,
-			&i.Unplaced,
-			&i.PendingChapters,
-			&i.PendingUntil,
-			&i.Ref,
-			&i.List,
-			&i.Added,
-			&i.ReadNumbers,
-			&i.ReadMarked,
-			&i.Attach,
-			&i.ChosenAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const importHasItemsToApply = `-- name: ImportHasItemsToApply :one
@@ -1295,38 +1235,6 @@ func (q *Queries) ImportWithoutSource(ctx context.Context, importID uuid.UUID) (
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const importsWithChoiceToApply = `-- name: ImportsWithChoiceToApply :many
-SELECT DISTINCT imports.id, imports.user_id FROM import_items JOIN imports ON imports.id = import_items.import_id
-WHERE import_items.chosen_at IS NOT NULL
-`
-
-type ImportsWithChoiceToApplyRow struct {
-	ID     uuid.UUID
-	UserID uuid.UUID
-}
-
-// The imports with a series that was chosen for and not applied (see
-// chosen_at; its index holds just these).
-func (q *Queries) ImportsWithChoiceToApply(ctx context.Context) ([]ImportsWithChoiceToApplyRow, error) {
-	rows, err := q.db.Query(ctx, importsWithChoiceToApply)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ImportsWithChoiceToApplyRow{}
-	for rows.Next() {
-		var i ImportsWithChoiceToApplyRow
-		if err := rows.Scan(&i.ID, &i.UserID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const importsWithoutLook = `-- name: ImportsWithoutLook :many
@@ -1991,31 +1899,19 @@ func (q *Queries) ReadingOrder(ctx context.Context, workID uuid.UUID) ([]Reading
 	return items, nil
 }
 
-const readingSince = `-- name: ReadingSince :one
-SELECT EXISTS (SELECT 1 FROM works w WHERE (w.id = $1::uuid OR w.meta_entry_id = NULLIF($2::text, ''))
-    AND (EXISTS (SELECT 1 FROM progress p WHERE p.user_id = $3 AND p.work_id = w.id AND p.updated_at > $4::timestamptz)
-        OR EXISTS (SELECT 1 FROM bookmarks b WHERE b.user_id = $3 AND b.work_id = w.id AND b.created_at > $4::timestamptz)))
+const releaseImportChoice = `-- name: ReleaseImportChoice :exec
+SELECT pg_advisory_unlock_shared(hashtextextended(
+    'panelarr.import_choice:' || CAST($1::uuid AS text) || ':' || CAST($2::int AS text), 0))
 `
 
-type ReadingSinceParams struct {
-	WorkID  uuid.NullUUID
-	EntryID string
-	UserID  uuid.UUID
-	Since   time.Time
+type ReleaseImportChoiceParams struct {
+	ImportID uuid.UUID
+	Idx      int32
 }
 
-// Whether the user read or bookmarked something of a work, named by its ID or
-// entry, after a moment.
-func (q *Queries) ReadingSince(ctx context.Context, arg ReadingSinceParams) (bool, error) {
-	row := q.db.QueryRow(ctx, readingSince,
-		arg.WorkID,
-		arg.EntryID,
-		arg.UserID,
-		arg.Since,
-	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+func (q *Queries) ReleaseImportChoice(ctx context.Context, arg ReleaseImportChoiceParams) error {
+	_, err := q.db.Exec(ctx, releaseImportChoice, arg.ImportID, arg.Idx)
+	return err
 }
 
 const resetImportItems = `-- name: ResetImportItems :execrows
@@ -2374,6 +2270,26 @@ func (q *Queries) ShareWork(ctx context.Context, id uuid.UUID) (uuid.UUID, error
 	var id_2 uuid.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const skipStoppedChoices = `-- name: SkipStoppedChoices :execrows
+UPDATE import_items SET result = 'skipped', message = $1, chosen_at = NULL
+WHERE chosen_at IS NOT NULL AND result = ''
+  AND NOT EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state = 'applying')
+  AND pg_try_advisory_xact_lock(hashtextextended('panelarr.import_choice:' || import_id::text || ':' || idx::text, 0))
+`
+
+// Skips the series whose choice was recorded and not applied (see chosen_at;
+// its index holds just these). Not one a server is applying: it holds the
+// series' lock (HoldImportChoice), and gives it up by stopping. Nor one of an
+// import that applies, whose run takes it. A row that another transaction
+// changes meanwhile is looked at again, and is left if no longer matching.
+func (q *Queries) SkipStoppedChoices(ctx context.Context, message string) (int64, error) {
+	result, err := q.db.Exec(ctx, skipStoppedChoices, message)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const startImportApply = `-- name: StartImportApply :one

@@ -447,18 +447,19 @@ deadline, here too.
   they were, also when the import was applied already and applying the choice is what failed.
 
 **A stop in between.** A choice made after the apply is recorded first and applied next. Until it is applied or
-refused, the series is marked (`chosen_at`). If the server stops in between, the next start queues
-`import.choices`, which applies the marked series a minute later, each once, and leaves the import's state as it is.
-A series whose applying fails stays marked and is tried again, by the task and then by a later start.
+refused, the series is marked (`chosen_at`). If the server stops in between, the next start marks the series skipped,
+with the message "the server stopped before this choice was applied: choose again", and choosing again applies it. The
+start applies nothing itself: what was read, marked unread or taken out of the library since stays as it is. Adding the
+work to the library or attaching its series may already have happened before the stop, and stays too.
 
-What the user did after choosing wins: if they read or bookmarked something of the work, took a read mark or a
-bookmark away, or took the work out of their library, the mark goes and the series is not applied. It stays with the
-work chosen for it; skipping it and choosing again applies it.
+A server that is applying a choice holds a lock on that series in the database for as long as it does, on one
+connection of its own besides the pool, and another server that starts meanwhile leaves the series alone. The lock goes
+with the connection: a database that hasn't noticed yet that a server is gone leaves its series marked until a later
+start.
 
-Only marked series are applied at a start. Versions before the mark could leave a choice recorded that looks the
-same, after a stop or an error, possibly long ago; those are never touched. Going back to such a version is safe: it
-sets no mark, and a marked series that it skips or applies loses its mark, so what is chosen there is left alone by a
-later start too.
+Only marked series are skipped at a start. Versions before the mark could leave a choice recorded that looks the same,
+after a stop or an error, possibly long ago; those are never touched. Such a version can run on the newer database: it
+knows nothing of the mark, so one that is left over leads at most to being asked to choose again.
 
 ## Importing a list
 

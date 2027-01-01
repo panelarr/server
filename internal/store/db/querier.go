@@ -201,7 +201,6 @@ type Querier interface {
 	// chapters somebody may have read or pinned, or a priority set by hand, and
 	// stays.
 	DropFoundSince(ctx context.Context, arg DropFoundSinceParams) error
-	DropImportItemChoiceMark(ctx context.Context, arg DropImportItemChoiceMarkParams) error
 	DropJoin(ctx context.Context, id uuid.UUID) error
 	DropJoinKnownChapters(ctx context.Context, workID uuid.UUID) error
 	DropJoinedContinuePoints(ctx context.Context, joined uuid.UUID) error
@@ -331,6 +330,7 @@ type Querier interface {
 	// the same time the furthest) with per_series; narrowed to a series or by
 	// its title. Reading without a date ('epoch', from a list) isn't listed.
 	History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error)
+	HoldImportChoice(ctx context.Context, arg HoldImportChoiceParams) error
 	// Asking again for queued work brings it forward (e.g. a refresh while a
 	// retry waits out its back-off). Asking at the normal priority (0), as
 	// the schedule does, leaves a background task's negative priority. Only a
@@ -354,7 +354,6 @@ type Querier interface {
 	ImportApplyProgress(ctx context.Context, importID uuid.UUID) (ImportApplyProgressRow, error)
 	// Bookmarks an import adds; existing ones (and their times) stay.
 	ImportBookmarks(ctx context.Context, arg ImportBookmarksParams) (int64, error)
-	ImportChoicesToApply(ctx context.Context, importID uuid.UUID) ([]ImportItem, error)
 	// Whether an apply has anything left to go through (see ImportItemsToApply).
 	ImportHasItemsToApply(ctx context.Context, importID uuid.UUID) (bool, error)
 	// Whether a preview still has items to match.
@@ -402,9 +401,6 @@ type Querier interface {
 	ImportWaiting(ctx context.Context, importID uuid.UUID) (ImportWaitingRow, error)
 	// Series applied without their source because it didn't answer.
 	ImportWithoutSource(ctx context.Context, importID uuid.UUID) (int32, error)
-	// The imports with a series that was chosen for and not applied (see
-	// chosen_at; its index holds just these).
-	ImportsWithChoiceToApply(ctx context.Context) ([]ImportsWithChoiceToApplyRow, error)
 	// The imports with such a series and no live import.pending.
 	ImportsWithoutLook(ctx context.Context) ([]ImportsWithoutLookRow, error)
 	InsertChapter(ctx context.Context, arg InsertChapterParams) (Chapter, error)
@@ -665,9 +661,6 @@ type Querier interface {
 	QueueUpdateItems(ctx context.Context, arg QueueUpdateItemsParams) error
 	// A work's chapters in reading order, as the chapter list has them.
 	ReadingOrder(ctx context.Context, workID uuid.UUID) ([]ReadingOrderRow, error)
-	// Whether the user read or bookmarked something of a work, named by its ID or
-	// entry, after a moment.
-	ReadingSince(ctx context.Context, arg ReadingSinceParams) (bool, error)
 	// Rows everyone shares. Of chapters and copies that only move, the ID is
 	// enough: they don't change.
 	RecordJoinShared(ctx context.Context, arg RecordJoinSharedParams) error
@@ -684,6 +677,7 @@ type Querier interface {
 	RejectEntry(ctx context.Context, arg RejectEntryParams) error
 	// The work as its source described it.
 	ReleaseEntry(ctx context.Context, arg ReleaseEntryParams) error
+	ReleaseImportChoice(ctx context.Context, arg ReleaseImportChoiceParams) error
 	// Frees a task's dedupe key for the next request, before the task has ended.
 	ReleaseTaskKey(ctx context.Context, id uuid.UUID) error
 	RemoveLibraryEntry(ctx context.Context, arg RemoveLibraryEntryParams) (int64, error)
@@ -820,6 +814,12 @@ type Querier interface {
 	ShareWorkRow(ctx context.Context, id uuid.UUID) (Work, error)
 	// Closes the gap a deleted view left in the order.
 	ShiftLibraryViewsUp(ctx context.Context, arg ShiftLibraryViewsUpParams) error
+	// Skips the series whose choice was recorded and not applied (see chosen_at;
+	// its index holds just these). Not one a server is applying: it holds the
+	// series' lock (HoldImportChoice), and gives it up by stopping. Nor one of an
+	// import that applies, whose run takes it. A row that another transaction
+	// changes meanwhile is looked at again, and is left if no longer matching.
+	SkipStoppedChoices(ctx context.Context, message string) (int64, error)
 	// From preview, or again after a cancel or a failure (it resumes): once
 	// every series was matched.
 	StartImportApply(ctx context.Context, arg StartImportApplyParams) (Import, error)

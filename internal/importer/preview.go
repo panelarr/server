@@ -226,9 +226,6 @@ type matcher struct {
 	timeouts map[string]int
 	// offered is what stillOffered found, by source.
 	offered map[string]bool
-	// resuming: only series whose choice is still marked are applied (see
-	// handleChoices).
-	resuming bool
 }
 
 func (s *Service) newMatcher(v library.Viewer) *matcher {

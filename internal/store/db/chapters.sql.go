@@ -514,7 +514,9 @@ SELECT 1 FROM works WHERE id = $1 FOR UPDATE
 // Every transaction that writes a work's source_series (attach, demote,
 // candidates) or its chapters takes this first, so that they queue on the
 // work instead of deadlocking on each other's rows. Single-statement
-// writes outside a transaction need not.
+// writes outside a transaction need not, unless they can insert a row that
+// refers to the work: the foreign key locks the work after the row is in,
+// so such a statement locks it first (UpsertWorkSourceMatch).
 func (q *Queries) LockWork(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockWork, id)
 	return err

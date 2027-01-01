@@ -12,6 +12,94 @@ import (
 	"github.com/panelarr/server/internal/library"
 )
 
+// TestImportAttachAndMatchingQueue: an import attaches a series, which holds
+// the work's lock, while the work's matching records the source as pending.
+// Both insert the same work_source_matches row, and an insert locks its work
+// for the foreign key only after the row is in. So the row has to take the
+// work's lock first: else matching holds the row and waits on the work, and the
+// import holds the work and waits on the row, a deadlock (SQLSTATE 40P01).
+func TestImportAttachAndMatchingQueue(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	added, err := f.lib.Add(ctx, f.user, "e2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := waitMatched(t, f, added.Work.ID)
+	k := sourceOf(t, w, "fake:1001").Candidates[0]
+
+	// A gate: the import's attach stops at its series, with the work locked
+	// and before it records the match.
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.st.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// As for a source the work was never matched on: both sides insert its row.
+	// (The other sources keep theirs, which matching only updates.)
+	exec(`DELETE FROM work_source_matches WHERE work_id = $1 AND source_id = $2`, w.ID, k.SourceID)
+	exec(`CREATE FUNCTION gate() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NEW; END $$`)
+	exec(`CREATE TRIGGER gate BEFORE INSERT ON source_series FOR EACH ROW
+		WHEN (NEW.origin = 'import') EXECUTE FUNCTION gate()`)
+	gate, err := f.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gate.Rollback(ctx) })
+	if _, err := gate.Exec(ctx, `SELECT pg_advisory_xact_lock(1)`); err != nil {
+		t.Fatal(err)
+	}
+	until := func(what, query string, args ...any) {
+		t.Helper()
+		eventually(t, what, func() bool {
+			var ok bool
+			if err := f.st.Pool.QueryRow(ctx, query, args...).Scan(&ok); err != nil {
+				t.Fatal(err)
+			}
+			return ok
+		})
+	}
+	// waiting waits until the named query waits on a lock.
+	waiting := func(query string) {
+		t.Helper()
+		until(query+" to wait", `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND query LIKE '-- name: ' || $1 || ' %')`, query)
+	}
+	// Nothing of the add's own matching is left to get in the way.
+	until("the queue to be idle", `SELECT NOT EXISTS (SELECT 1 FROM tasks WHERE state IN ('queued', 'running'))`)
+
+	attached := make(chan error, 1)
+	go func() {
+		_, err := f.lib.AttachImported(ctx, f.user, w.ID, k.SourceID, k.Key, f.lib.QueuedSeries)
+		attached <- err
+	}()
+	waiting("UpsertSourceSeries")
+	task, err := f.lib.Rematch(ctx, w.ID, f.user.UserID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting("UpsertWorkSourceMatch")
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Either of the two may be the one PostgreSQL ends, so look at both.
+	if err := <-attached; err != nil {
+		t.Errorf("import's attach: %v", err)
+	}
+	until("the match to have run", `SELECT attempts > 0 AND state <> 'running' FROM tasks WHERE id = $1`, task.ID)
+	var state, failure string
+	if err := f.st.Pool.QueryRow(ctx, `SELECT state, last_error FROM tasks WHERE id = $1`, task.ID).Scan(&state, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if state != "succeeded" {
+		t.Errorf("matching: %s: %s", state, failure)
+	}
+}
+
 // TestMatchingAndAttachByHandQueue: matching replaces a work's candidates
 // while someone attaches one of them by hand. Both take the work's lock
 // first, so they run one after the other. Before matching took it, the

@@ -437,7 +437,8 @@ deadline, here too.
 - After apply (`done`, `failed` or `cancelled`), it is applied at once, chapters and all, without uploading the
   backup again.
 - A choice that fails, or is refused, leaves the series as it was: not found, waiting for a choice or skipped. It can
-  be made again.- A choice is refused when things changed while it was checked: an apply started, or even went by as a whole, or the
+  be made again. One that fails because a [join of works](joining.md) ran at the same time is made once more first.
+- A choice is refused when things changed while it was checked: an apply started, or even went by as a whole, or the
   series was chosen for otherwise. Recorded all the same, nothing would apply it. Skipping a series is fine after an apply.
 - An applied series can't be resolved again: what it imported is the user's own to change.
 - A series that goes to a work without a [metadata entry](matching.md#works-without-a-metadata-entry) takes an entry in place of it in one step,

@@ -227,6 +227,7 @@ func TestErrors(t *testing.T) {
 		{"title matches \"(?m-s:(?si)[\\\\x{100}-\\\\x{1e921}\\\\x{100}-\\\\x{1e921}])\"", 15, "too wide"},
 		{"title matches \"(?i)[\\\\x{42}-\\\\x{1E921}\\\\x{42}-\\\\x{1E921}]\"", 15, "too wide"},
 		{"title matches \"(?i)[B-\\\\x{1e921}\\\\x{42}-\U0001E921]\"", 15, "too wide"},
+		{"title matches \"(?i)[\\\\x{1e943}}-\U0001E921\\\\x{1e943}}-\U0001E921]\"", 15, "too wide"},
 		{"title matches \"(?i)[B-\U0001E921]\" && title matches \"(?i)[B-\U0001E921]\"", 44, "too wide"},
 	} {
 		_, err := Compile(c.source)

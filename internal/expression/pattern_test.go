@@ -85,6 +85,8 @@ func TestFoldedRanges(t *testing.T) {
 		"(?i)[a-\\x{100000000000}]":   maxLetter,
 		"(?i)[a-\\x{41":               maxLetter,
 		"(?i)[}-\\x{1E921}]":          0x1E921,
+		// The range begins at the second }, not at the number before it.
+		"(?i)[\\x{1e943}}-\U0001E921]": 0x1E921,
 		// Not a number: a backslash, then x{1E000}.
 		"(?i)[\\\\x{1E000}-\\x{1E921}]": 0x1E921,
 		"(?s)a(?m-i:[B-\U0001E921])":    0x1E921 - 'B',

@@ -103,7 +103,7 @@ func hexAt(chars []rune) (r rune, written, ok bool) {
 	return rune(n), true, true
 }
 
-// hexBefore reads a \x{…} at the end of chars. After another backslash, as in
+// hexBefore reads a \x{…} that chars ends with. After another backslash, as in
 // \\x{41}, those are characters of their own.
 func hexBefore(chars []rune) (rune, bool) {
 	start := len(chars) - 1
@@ -115,6 +115,10 @@ func hexBefore(chars []rune) (rune, bool) {
 		slashes++
 	}
 	if slashes%2 == 0 {
+		return 0, false
+	}
+	// Its } is the last one: after \x{41}} a range begins at the second }.
+	if slices.Index(chars[start:], '}') != len(chars)-1-start {
 		return 0, false
 	}
 	r, _, ok := hexAt(chars[start:])

@@ -84,6 +84,10 @@ An expression is checked when it is saved, so that a saved one doesn't fail late
 
 There is no division and no remainder (they fail on zero), no ranges, variables, `if`, or functions beside those above. This keeps every expression short to run and safe to take from anyone: it can read the values above and nothing else.
 
+## In the conditions of an update
+
+The conditions of the frequent update can use every value above, reading numbers too. Only admins set them. In an update for everyone they are looked at for each person who has the work, with that person's own reading and only the works that person may see. The run's list shows the works that were picked, never whose reading picked them, so an admin who tries conditions can learn how far somebody has read a work, and roughly when, although no name is shown. Works a person may not see stay hidden from the conditions. Whoever runs the server can see the same in the database anyway.
+
 ## For clients
 
 Nearly everyone stays below the limit of requests: some tabs, a phone and a computer may open a view at the same moment. While somebody types, wait for a pause before asking, and cancel the request before. The server stops working on a request that is cancelled.

@@ -23,6 +23,8 @@ Admins turn each on or off, and choose whether the first two must **both** hold 
 
 Only admins are shown the expression. In `PUT /api/v1/system/updates/settings`, leaving `expression` out of the conditions keeps the stored one and an empty string removes it, so an app that doesn't know it can't delete it.
 
+The conditions can use every value of [expressions](expressions.md#in-the-conditions-of-an-update), reading numbers too, and they are looked at with each person's own reading, so an admin who tries conditions can learn how far somebody has read a work, and roughly when, although no name is shown.
+
 An expression is checked when it is saved. Should one still not work, because the server was replaced with one that reads it differently or it takes too long on a library, then a reading update isn't started: checking everything instead would surprise the sources. Starting one answers `409`, code `conditions_invalid`, with the message for admins. A scheduled one is listed as `skipped` with the message in `expression_error`, and is tried again at its next time. The settings show `expression_error` as well. Full updates don't look at the conditions and go on.
 
 ## Whose library

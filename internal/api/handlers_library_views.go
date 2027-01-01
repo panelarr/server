@@ -23,7 +23,7 @@ func viewError(err error) error {
 	case err == nil:
 		return nil
 	case errors.As(err, &bad):
-		return fieldProblem(bad.Field, bad.Reason)
+		return placedProblem(bad.Field, bad.Reason, bad.Position)
 	case errors.Is(err, library.ErrNotFound):
 		return NewProblem(http.StatusNotFound, CodeNotFound, "no such view")
 	case errors.Is(err, library.ErrViewNameTaken):

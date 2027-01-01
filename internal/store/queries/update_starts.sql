@@ -6,12 +6,13 @@ ON CONFLICT DO NOTHING
 RETURNING *;
 
 -- name: RecordSkippedUpdateRun :exec
-INSERT INTO update_runs (kind, trigger, state, finished_at) VALUES (@kind, 'schedule', 'skipped', now());
+INSERT INTO update_runs (kind, trigger, state, finished_at, conditions) VALUES (@kind, 'schedule', 'skipped', now(), @conditions);
 
 -- name: SelectUpdateItems :execrows
 -- The attached series of the works a run covers. The conditions are looked at
 -- for each person who has a work; one is enough. Without a user that is
--- everyone, else the user, and only these works of theirs (those they may see).
+-- everyone, else the user. With only_works it takes none but these works: those
+-- the user may see, or those that conditions with an expression chose.
 INSERT INTO update_run_items (run_id, series_id)
 SELECT @run_id, s.id FROM source_series s
 WHERE s.state = 'attached' AND EXISTS (
@@ -20,7 +21,8 @@ WHERE s.state = 'attached' AND EXISTS (
         @started::boolean AND EXISTS (SELECT 1 FROM progress p WHERE p.user_id = e.user_id AND p.work_id = e.work_id) AS started,
         @not_completed::boolean AND w.status NOT IN ('completed', 'cancelled') AS going_on) AS c
     WHERE e.work_id = s.work_id
-      AND (sqlc.narg(user_id)::uuid IS NULL OR (e.user_id = sqlc.narg(user_id)::uuid AND e.work_id = ANY(@work_ids::uuid[])))
+      AND (sqlc.narg(user_id)::uuid IS NULL OR e.user_id = sqlc.narg(user_id)::uuid)
+      AND (NOT @only_works::boolean OR e.work_id IN (SELECT unnest(@work_ids::uuid[])))
       AND (NOT @reading::boolean
         OR (@auto_download::boolean AND e.auto_download)
         OR (CASE WHEN @match_any::boolean OR NOT @started::boolean OR NOT @not_completed::boolean

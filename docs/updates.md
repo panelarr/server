@@ -17,14 +17,24 @@ Works that aren't being read rarely matter within hours, and each check costs th
 - **Not completed:** the publication isn't completed or cancelled. A status that isn't known, as with a work without a catalogue entry, counts as not completed: a wrong guess the other way would hide new chapters.
 - **Automatic download:** also the works whose new chapters the person has downloaded automatically, whatever the other two say. Without it those would be downloaded up to a day late.
 
-Admins turn each on or off, and choose whether the first two must **both** hold (`all`, the default) or **one** of them (`any`). At least one must be on.
+Admins turn each on or off, and choose whether the first two must **both** hold (`all`, the default) or **one** of them (`any`). At least one must be on, unless there is an expression.
+
+- **Expression:** a condition as text, such as `unread < 50 && !read_within(1)` (see [expressions](expressions.md)). It must hold together with the ones above, for the same person. That goes for works with automatic download too: one that it isn't true for isn't checked. With an expression, all the others may be off; then it decides alone.
+
+Only admins are shown the expression. In `PUT /api/v1/system/updates/settings`, leaving `expression` out of the conditions keeps the stored one and an empty string removes it, so an app that doesn't know it can't delete it.
+
+The conditions can use every value of [expressions](expressions.md#in-the-conditions-of-an-update), reading numbers too, and they are looked at with each person's own reading, so an admin who tries conditions can learn how far somebody has read a work, and roughly when, although no name is shown.
+
+An expression is checked when it is saved. Should one still not work, because the server was replaced with one that reads it differently or it takes too long on a library, then a reading update isn't started: checking everything instead would surprise the sources. Starting one answers `409`, code `conditions_invalid`, with the message for admins. A scheduled one is listed as `skipped` with the message in `expression_error`, and is tried again at its next time. The settings show `expression_error` as well. Full updates don't look at the conditions and go on.
 
 ## Whose library
 
 - **For everyone** (scheduled, or started by an admin): the conditions are looked at for each person who has the work in their library. One of them is enough, and the series is checked once.
 - **Your own** (`POST /api/v1/me/updates/refresh`): only the works in your library you may see, and only your own reading.
 
-What people read stays private. The list of a run for everyone is for admins and never says whose reading put a work there; everyone else only learns that such a run is going on. A person's own run is theirs alone, also towards admins, because its list would say what they read. Admins get `404` for it, no `updates.run` event, and nothing in their own status; and when a run for everyone counts on the same check, its lines and counts don't show that. The admins' task list does show which series are being checked, without saying for whom.
+An expression is looked at for each person by itself too, with their own numbers and only the works they may see. An error in it never says for whom it failed.
+
+Nobody is shown what somebody else reads, apart from what an admin can learn by trying conditions (above). The list of a run for everyone is for admins and never says whose reading put a work there; everyone else only learns that such a run is going on. A person's own run is theirs alone, also towards admins, because its list would say what they read. Admins get `404` for it, no `updates.run` event, and nothing in their own status; and when a run for everyone counts on the same check, its lines and counts don't show that. The admins' task list does show which series are being checked, without saying for whom.
 
 ## What a run shows
 
@@ -77,6 +87,8 @@ People cancel their own runs, admins those for everyone.
 
 Nothing of a run is only in memory. Its checks are tasks in the database and go on. What a check found is written down in the run together with the chapters themselves, so a stop in between neither loses nor repeats it. A run is created with all its checks or not at all.
 
-Going back to an older version of the server drops the records. The checks that are queued stay and run.
+Going back to a version without expressions leaves them stored but unused: views show more works, and the frequent update goes by the other conditions alone. If those are all off, it checks nothing until they are set; the full one goes on.
+
+Going back to a version without runs drops the records. The checks that are queued stay and run.
 
 Checks that an older version queued belong to no run. An update counts them, but cancelling it doesn't drop them.

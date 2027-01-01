@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/panelarr/server/internal/chapters"
+	"github.com/panelarr/server/internal/expression"
 	"github.com/panelarr/server/internal/store/db"
 )
 
@@ -33,6 +36,21 @@ const (
 type ActiveError struct{ Run db.UpdateRun }
 
 func (e *ActiveError) Error() string { return "updates: already running as " + e.Run.ID.String() }
+
+// ConditionsError: a reading update wasn't started, because the expression in
+// its conditions can't be used. Checking everything instead would be a surprise
+// for the sources.
+type ConditionsError struct{ Err *expression.Error }
+
+func (e *ConditionsError) Error() string { return "updates: the conditions: " + e.Err.Error() }
+
+// Matcher returns the works of a user's library that the user may see and for
+// which an expression is true. asker is the person who started the update, whose
+// requests are limited (limits.ErrCrowded); uuid.Nil for a scheduled one.
+type Matcher func(ctx context.Context, asker, user uuid.UUID, e *expression.Expression) ([]expression.Work, error)
+
+// SetMatcher connects the library, for conditions with an expression.
+func (s *Service) SetMatcher(m Matcher) { s.matcher = m }
 
 // errNotDue: another server started the scheduled run meanwhile.
 var errNotDue = errors.New("updates: not due any more")
@@ -61,8 +79,18 @@ func (s *Service) Start(ctx context.Context, o Start) (db.UpdateRun, error) {
 	if err != nil {
 		return db.UpdateRun{}, err
 	}
+	var chosen []uuid.UUID
+	if o.Kind == KindReading && set.Conditions.Expression != "" {
+		// A run that is in the way is the answer, without looking for works.
+		if err := s.inTheWay(ctx, o.User); err != nil {
+			return db.UpdateRun{}, err
+		}
+		if chosen, err = s.choose(ctx, o, set.Conditions); err != nil {
+			return db.UpdateRun{}, err
+		}
+	}
 	for try := 1; ; try++ {
-		run, err := s.start(ctx, o, set.Conditions)
+		run, err := s.start(ctx, o, set.Conditions, chosen)
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "40P01" && try < 3 {
 			continue // a deadlock with something that locks several checks
@@ -71,7 +99,71 @@ func (s *Service) Start(ctx context.Context, o Start) (db.UpdateRun, error) {
 	}
 }
 
-func (s *Service) start(ctx context.Context, o Start, cond Conditions) (db.UpdateRun, error) {
+// inTheWay returns an *ActiveError when a run for the same library is going on.
+// One whose last check just ended isn't.
+func (s *Service) inTheWay(ctx context.Context, user uuid.UUID) error {
+	active, err := s.Active(ctx, user)
+	if err != nil || active == nil {
+		return err
+	}
+	if err := s.settle(ctx); err != nil {
+		return err
+	}
+	if active, err = s.Active(ctx, user); err != nil || active == nil {
+		return err
+	}
+	return &ActiveError{Run: *active}
+}
+
+// choose returns the works of a reading update whose conditions have an
+// expression. They are looked at for each person by themselves: the expression
+// and the other conditions must hold for the same one.
+func (s *Service) choose(ctx context.Context, o Start, cond Conditions) ([]uuid.UUID, error) {
+	e, bad := s.stored(cond.Expression)
+	if bad != nil {
+		return nil, &ConditionsError{Err: bad}
+	}
+	var err error
+	users, asker := []uuid.UUID{o.User}, o.By
+	if asker == uuid.Nil {
+		asker = o.User
+	}
+	if o.User == uuid.Nil {
+		if users, err = s.st.LibraryUsers(ctx); err != nil {
+			return nil, err
+		}
+	}
+	chosen := map[uuid.UUID]bool{}
+	for _, u := range users {
+		works, err := s.matcher(ctx, asker, u, e)
+		if errors.As(err, &bad) {
+			return nil, &ConditionsError{Err: bad}
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // the user was deleted meanwhile
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range works {
+			if cond.hold(w) {
+				chosen[w.ID] = true
+			}
+		}
+	}
+	if o.User != uuid.Nil {
+		seen := make(map[uuid.UUID]bool, len(o.Works))
+		for _, id := range o.Works {
+			seen[id] = true
+		}
+		maps.DeleteFunc(chosen, func(id uuid.UUID, _ bool) bool { return !seen[id] })
+	}
+	return slices.AppendSeq(make([]uuid.UUID, 0, len(chosen)), maps.Keys(chosen)), nil
+}
+
+// start makes the run. chosen are the works of a reading update whose
+// conditions have an expression.
+func (s *Service) start(ctx context.Context, o Start, cond Conditions, chosen []uuid.UUID) (db.UpdateRun, error) {
 	owner := uuid.NullUUID{UUID: o.User, Valid: o.User != uuid.Nil}
 	p := db.InsertUpdateRunParams{Kind: o.Kind, UserID: owner, Trigger: TriggerManual, StartedBy: uuid.NullUUID{UUID: o.By, Valid: o.By != uuid.Nil}}
 	if o.scheduled {
@@ -115,10 +207,14 @@ func (s *Service) start(ctx context.Context, o Start, cond Conditions) (db.Updat
 		if err != nil {
 			return err
 		}
-		n, err := q.SelectUpdateItems(ctx, db.SelectUpdateItemsParams{
-			RunID: run.ID, UserID: owner, WorkIds: o.Works, Reading: o.Kind == KindReading,
+		sel := db.SelectUpdateItemsParams{
+			RunID: run.ID, UserID: owner, OnlyWorks: owner.Valid, WorkIds: o.Works, Reading: o.Kind == KindReading,
 			Started: cond.Started, NotCompleted: cond.NotCompleted, AutoDownload: cond.AutoDownload, MatchAny: cond.Match == MatchAny,
-		})
+		}
+		if sel.Reading && cond.Expression != "" {
+			sel.OnlyWorks, sel.WorkIds, sel.Reading = true, chosen, false
+		}
+		n, err := q.SelectUpdateItems(ctx, sel)
 		if err != nil {
 			return err
 		}
@@ -178,7 +274,8 @@ func (s *Service) queueItems(ctx context.Context, q *db.Queries, o Start, run uu
 
 // schedule starts what is due for everyone. While another run is going on, a
 // reading update is left out until its next time (the record says so), and a
-// full one waits, so that a day isn't lost.
+// full one waits, so that a day isn't lost. A reading update whose conditions
+// can't be used is left out like that too, with the reason.
 func (s *Service) schedule(ctx context.Context) error {
 	set, err := s.Settings(ctx)
 	if err != nil {
@@ -198,15 +295,25 @@ func (s *Service) schedule(ctx context.Context) error {
 		}
 		run, err := s.Start(ctx, Start{Kind: k.kind, scheduled: true, last: last[k.kind].ID})
 		var active *ActiveError
+		var bad *ConditionsError
 		switch {
 		case err == nil:
 			s.log.InfoContext(ctx, "library update started", "run", run.ID, "kind", k.kind, "series", CountsOf(run).Total)
 		case errors.Is(err, errNotDue):
 		case errors.As(err, &active):
 			if k.kind == KindReading {
-				if err := s.st.RecordSkippedUpdateRun(ctx, k.kind); err != nil {
+				if err := s.st.RecordSkippedUpdateRun(ctx, db.RecordSkippedUpdateRunParams{Kind: k.kind}); err != nil {
 					return err
 				}
+			}
+		case errors.As(err, &bad):
+			s.log.WarnContext(ctx, "library update left out: the expression in its conditions can't be used", "kind", k.kind, "err", bad.Err)
+			raw, err := json.Marshal(RunConditions{Conditions: set.Conditions, Error: bad.Err})
+			if err != nil {
+				return err
+			}
+			if err := s.st.RecordSkippedUpdateRun(ctx, db.RecordSkippedUpdateRunParams{Kind: k.kind, Conditions: raw}); err != nil {
+				return err
 			}
 		default:
 			return err

@@ -278,7 +278,7 @@ func TestUpdateSettings(t *testing.T) {
 	bad = set
 	bad.Reading.IntervalHours = 0
 	admin.expectProblem(http.MethodPut, "/api/v1/system/updates/settings", bad, 400, "invalid_request")
-	if err := h.updates.SetSettings(context.Background(), updates.DefaultSettings); err != nil {
+	if err := h.updates.SetSettings(context.Background(), uuid.Nil, updates.DefaultSettings); err != nil {
 		t.Fatal(err)
 	}
 }

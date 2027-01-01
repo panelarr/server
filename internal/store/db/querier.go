@@ -436,15 +436,40 @@ type Querier interface {
 	LastUpdateRuns(ctx context.Context) ([]UpdateRun, error)
 	// An attempt that joined nothing and isn't tried again.
 	LeaveJoin(ctx context.Context, arg LeaveJoinParams) error
+	// The available chapters of each work.
+	LibraryAvailable(ctx context.Context, userID uuid.UUID) ([]LibraryAvailableRow, error)
 	// The chapters of some works, with when their chosen copy was uploaded
 	// and when a later check found them.
 	LibraryChapters(ctx context.Context, workIds []uuid.UUID) ([]LibraryChaptersRow, error)
+	LibraryDownloaded(ctx context.Context, userID uuid.UUID) ([]LibraryDownloadedRow, error)
 	// Which of some catalogue entries have a work in the user's library. A work
 	// that waits to be joined with an entry's work counts too: its own entry was
 	// merged into that one. Works an admin keeps apart don't wait.
 	LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfParams) ([]string, error)
+	// What an expression can ask about each work of a user's library, with the
+	// numbers of GET /library (reader.LibraryStats, NewChaptersForUser,
+	// CountBookmarks): a change there belongs here too. library.Matches puts them
+	// together, in one snapshot, and asks only for what the expression names.
+	//
+	// Each query reads a table once for the whole library. They take the user and
+	// no list of works on purpose: with a list, a cached plan expects ten works and
+	// looks each up, which takes minutes for 10,000. One query for everything
+	// joins a million chapters with all else and takes seconds, as its hash tables
+	// don't fit in work_mem; raising that fails where /dev/shm is small.
+	// By title, as GET /library. Content filters run in Go.
+	LibraryFacts(ctx context.Context, userID uuid.UUID) ([]LibraryFactsRow, error)
 	LibraryProgress(ctx context.Context, arg LibraryProgressParams) ([]Progress, error)
+	// The works the user has started. A time that isn't known is the epoch, here
+	// and below.
+	LibraryReading(ctx context.Context, userID uuid.UUID) ([]LibraryReadingRow, error)
+	// LibraryReading, and how many of the finished chapters no source lists any
+	// more. Those are few, so taking them off is much faster than looking up every
+	// finished chapter.
+	LibraryReadingGone(ctx context.Context, userID uuid.UUID) ([]LibraryReadingGoneRow, error)
+	// When the newest available chapter of each work came out.
+	LibraryReleased(ctx context.Context, userID uuid.UUID) ([]LibraryReleasedRow, error)
 	LibraryUserIDs(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error)
+	LibraryUsers(ctx context.Context) ([]uuid.UUID, error)
 	// The work in the user's library that waits to be joined with a work.
 	LibraryWorkWaitingToJoin(ctx context.Context, arg LibraryWorkWaitingToJoinParams) (uuid.UUID, error)
 	// Every work in a user's library (content filters run in Go).
@@ -630,7 +655,7 @@ type Querier interface {
 	// kept one that they are combined with.
 	RecordJoinUsers(ctx context.Context, arg RecordJoinUsersParams) error
 	RecordJoinWork(ctx context.Context, arg RecordJoinWorkParams) error
-	RecordSkippedUpdateRun(ctx context.Context, kind string) error
+	RecordSkippedUpdateRun(ctx context.Context, arg RecordSkippedUpdateRunParams) error
 	// What a check found, in the transaction that stores it.
 	RecordUpdateResult(ctx context.Context, arg RecordUpdateResultParams) error
 	// Two works that are kept apart were found to be one again: only which of them
@@ -691,7 +716,8 @@ type Querier interface {
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
 	// The attached series of the works a run covers. The conditions are looked at
 	// for each person who has a work; one is enough. Without a user that is
-	// everyone, else the user, and only these works of theirs (those they may see).
+	// everyone, else the user. With only_works it takes none but these works: those
+	// the user may see, or those that conditions with an expression chose.
 	SelectUpdateItems(ctx context.Context, arg SelectUpdateItemsParams) (int64, error)
 	SetAsked(ctx context.Context, arg SetAskedParams) error
 	SetAutoDownload(ctx context.Context, arg SetAutoDownloadParams) (int64, error)

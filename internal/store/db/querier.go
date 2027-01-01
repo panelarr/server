@@ -561,7 +561,7 @@ type Querier interface {
 	// foreign key, and the caller looks the chapter up again.
 	LockJoinChapters(ctx context.Context, ids []uuid.UUID) ([]Chapter, error)
 	LockJoinEntries(ctx context.Context, ids []uuid.UUID) ([]LibraryEntry, error)
-	// Hiding a series again waits, then fails on the foreign key and is retried.
+	// Hiding a series again waits, then fails and is retried.
 	LockJoinHidden(ctx context.Context, ids []uuid.UUID) ([]HistoryHidden, error)
 	LockJoinItems(ctx context.Context, ids []uuid.UUID) ([]LockJoinItemsRow, error)
 	LockJoinProgress(ctx context.Context, ids []uuid.UUID) ([]Progress, error)
@@ -750,7 +750,8 @@ type Querier interface {
 	// while its import runs. Nor when things aren't as they were when the choice
 	// was checked: the series was chosen for otherwise, or the import was in
 	// preview and a whole apply went by (or the other way round), so that nothing
-	// would apply the entry chosen. Skipping needs no apply.
+	// would apply the entry chosen. Skipping needs no apply. An entry chosen
+	// after the apply is marked until it is applied or refused (chosen_at).
 	SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error)
 	SetImportItemMatch(ctx context.Context, arg SetImportItemMatchParams) error
 	SetImportItemPending(ctx context.Context, arg SetImportItemPendingParams) error
@@ -811,6 +812,13 @@ type Querier interface {
 	ShareWorkRow(ctx context.Context, id uuid.UUID) (Work, error)
 	// Closes the gap a deleted view left in the order.
 	ShiftLibraryViewsUp(ctx context.Context, arg ShiftLibraryViewsUpParams) error
+	// Skips the series whose choice was recorded and not applied (see chosen_at;
+	// its index holds just these). Another server may be applying one just now: the
+	// series then asks for a choice only until that one is applied. Not one of an
+	// import that applies, whose run takes it. A row that another transaction holds
+	// is passed over, so that a start never waits, and keeps its mark until a later
+	// start.
+	SkipStoppedChoices(ctx context.Context, message string) (int64, error)
 	// From preview, or again after a cancel or a failure (it resumes): once
 	// every series was matched.
 	StartImportApply(ctx context.Context, arg StartImportApplyParams) (Import, error)

@@ -437,7 +437,7 @@ deadline, here too.
 - After apply (`done`, `failed` or `cancelled`), it is applied at once, chapters and all, without uploading the
   backup again.
 - A choice that fails, or is refused, leaves the series as it was: not found, waiting for a choice or skipped. It can
-  be made again.
+  be made again. One that fails because a [join of works](joining.md) ran at the same time is made once more first.
 - A choice is refused when things changed while it was checked: an apply started, or even went by as a whole, or the
   series was chosen for otherwise. Recorded all the same, nothing would apply it. Skipping a series is fine after an apply.
 - An applied series can't be resolved again: what it imported is the user's own to change.
@@ -445,6 +445,19 @@ deadline, here too.
   while it isn't applied or skipped. Skipping it first would lose that work: no choice can name it. A refused choice
   (a busy or silent source, an entry the user may not add, an import that runs) leaves the series and its work as
   they were, also when the import was applied already and applying the choice is what failed.
+
+**A stop in between.** A choice made after the apply is recorded first and applied next. Until it is applied or
+refused, the series is marked (`chosen_at`). If the server stops in between, the next start marks the series skipped,
+with the message "the server stopped before this choice was applied: choose again", and choosing again applies it. The
+start applies nothing itself: what was read, marked unread or taken out of the library since stays as it is. Adding the
+work to the library or attaching its series may already have happened before the stop, and stays too.
+
+Another server that starts while a choice is being applied may show that message for a moment; the choice is applied
+all the same.
+
+Only marked series are skipped at a start. Versions before the mark could leave a choice recorded that looks the same,
+after a stop or an error, possibly long ago; those are never touched. Such a version can run on the newer database: it
+knows nothing of the mark, so one that is left over leads at most to being asked to choose again.
 
 ## Importing a list
 

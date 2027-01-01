@@ -84,7 +84,7 @@ SELECT * FROM progress WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, chapt
 SELECT * FROM bookmarks WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, chapter_id FOR UPDATE;
 
 -- name: LockJoinHidden :many
--- Hiding a series again waits, then fails on the foreign key and is retried.
+-- Hiding a series again waits, then fails and is retried.
 SELECT * FROM history_hidden WHERE work_id = ANY(@ids::uuid[]) ORDER BY user_id, work_id FOR UPDATE;
 
 -- name: JoinKnownChapters :many

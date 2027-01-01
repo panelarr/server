@@ -144,6 +144,7 @@ type ImportItem struct {
 	ReadNumbers     []float64
 	ReadMarked      bool
 	Attach          string
+	ChosenAt        *time.Time
 }
 
 type Invite struct {

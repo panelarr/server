@@ -407,7 +407,7 @@ const finishImportItem = `-- name: FinishImportItem :exec
 UPDATE import_items SET outcome = $1, result = $2, work_id = $3, entry_id = $4, source_id = $5,
     message = $6, placed = $7, unplaced = $8, pending = $9,
     pending_chapters = $10, pending_until = $11, added = $12,
-    read_numbers = $13, read_marked = $14, attach = $15, applied_at = now()
+    read_numbers = $13, read_marked = $14, attach = $15, applied_at = now(), chosen_at = NULL
 WHERE import_id = $16 AND idx = $17
 `
 
@@ -573,7 +573,7 @@ func (q *Queries) GetImportDraft(ctx context.Context, userID uuid.UUID) (Import,
 }
 
 const getImportItem = `-- name: GetImportItem :one
-SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list, added, read_numbers, read_marked, attach FROM import_items WHERE import_id = $1 AND idx = $2
+SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list, added, read_numbers, read_marked, attach, chosen_at FROM import_items WHERE import_id = $1 AND idx = $2
 `
 
 type GetImportItemParams struct {
@@ -618,6 +618,7 @@ func (q *Queries) GetImportItem(ctx context.Context, arg GetImportItemParams) (I
 		&i.ReadNumbers,
 		&i.ReadMarked,
 		&i.Attach,
+		&i.ChosenAt,
 	)
 	return i, err
 }
@@ -689,7 +690,7 @@ func (q *Queries) ImportHasPendingItems(ctx context.Context, importID uuid.UUID)
 }
 
 const importItemsToApply = `-- name: ImportItemsToApply :many
-SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list, added, read_numbers, read_marked, attach FROM import_items
+SELECT import_id, idx, title, author, artist, source_compat_id, source_name, series_key, added_at, categories, outcome, work_id, entry_id, source_id, source_state, candidates, chapters, chapters_read, bookmarks, pending, message, result, applied_at, placed, unplaced, pending_chapters, pending_until, ref, list, added, read_numbers, read_marked, attach, chosen_at FROM import_items
 WHERE import_id = $1 AND (attach = 'queued'
         OR (applied_at IS NULL AND result = '' AND outcome IN ('ready', 'in_library', 'source_missing')))
     AND idx > $2 AND (idx = ANY($3::int[])) = $4::boolean
@@ -755,6 +756,7 @@ func (q *Queries) ImportItemsToApply(ctx context.Context, arg ImportItemsToApply
 			&i.ReadNumbers,
 			&i.ReadMarked,
 			&i.Attach,
+			&i.ChosenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1521,7 +1523,7 @@ func (q *Queries) LockImport(ctx context.Context, arg LockImportParams) (Import,
 }
 
 const lockImportItem = `-- name: LockImportItem :one
-SELECT import_items.import_id, import_items.idx, import_items.title, import_items.author, import_items.artist, import_items.source_compat_id, import_items.source_name, import_items.series_key, import_items.added_at, import_items.categories, import_items.outcome, import_items.work_id, import_items.entry_id, import_items.source_id, import_items.source_state, import_items.candidates, import_items.chapters, import_items.chapters_read, import_items.bookmarks, import_items.pending, import_items.message, import_items.result, import_items.applied_at, import_items.placed, import_items.unplaced, import_items.pending_chapters, import_items.pending_until, import_items.ref, import_items.list, import_items.added, import_items.read_numbers, import_items.read_marked, import_items.attach, imports.user_id, imports.created_at AS import_created_at
+SELECT import_items.import_id, import_items.idx, import_items.title, import_items.author, import_items.artist, import_items.source_compat_id, import_items.source_name, import_items.series_key, import_items.added_at, import_items.categories, import_items.outcome, import_items.work_id, import_items.entry_id, import_items.source_id, import_items.source_state, import_items.candidates, import_items.chapters, import_items.chapters_read, import_items.bookmarks, import_items.pending, import_items.message, import_items.result, import_items.applied_at, import_items.placed, import_items.unplaced, import_items.pending_chapters, import_items.pending_until, import_items.ref, import_items.list, import_items.added, import_items.read_numbers, import_items.read_marked, import_items.attach, import_items.chosen_at, imports.user_id, imports.created_at AS import_created_at
 FROM import_items JOIN imports ON imports.id = import_items.import_id
 WHERE import_items.import_id = $1 AND import_items.idx = $2
 FOR UPDATE OF import_items
@@ -1576,6 +1578,7 @@ func (q *Queries) LockImportItem(ctx context.Context, arg LockImportItemParams) 
 		&i.ImportItem.ReadNumbers,
 		&i.ImportItem.ReadMarked,
 		&i.ImportItem.Attach,
+		&i.ImportItem.ChosenAt,
 		&i.UserID,
 		&i.ImportCreatedAt,
 	)
@@ -1905,7 +1908,7 @@ func (q *Queries) ResetImportItems(ctx context.Context, arg ResetImportItemsPara
 
 const restoreImportItem = `-- name: RestoreImportItem :exec
 UPDATE import_items SET outcome = $1, result = $2, work_id = $3, entry_id = $4, source_id = $5,
-    source_state = $6, message = $7, added = $8, applied_at = $9
+    source_state = $6, message = $7, added = $8, applied_at = $9, chosen_at = NULL
 WHERE import_id = $10 AND idx = $11 AND result = '' AND entry_id = $12
   AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE)
 `
@@ -2025,13 +2028,14 @@ func (q *Queries) SetImportItemAttach(ctx context.Context, arg SetImportItemAtta
 
 const setImportItemChoice = `-- name: SetImportItemChoice :execrows
 UPDATE import_items SET outcome = $1, result = $2, work_id = $3, entry_id = $4, source_id = $5,
-    source_state = $6, message = $7
-WHERE import_id = $8 AND idx = $9 AND result NOT IN ('applied', 'already_imported')
-  AND import_items.outcome = $10 AND import_items.result = $11 AND import_items.entry_id = $12
+    source_state = $6, message = $7,
+    chosen_at = CASE WHEN $2 = '' AND NOT $8::boolean THEN now() END
+WHERE import_id = $9 AND idx = $10 AND result NOT IN ('applied', 'already_imported')
+  AND import_items.outcome = $11 AND import_items.result = $12 AND import_items.entry_id = $13
   -- Locked, so that a choice and the start of an apply go one after the
   -- other: the apply sees the choice, or the choice sees the apply.
   AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying')
-      AND ($2 = 'skipped' OR (imports.state = 'preview') = $13::boolean) FOR SHARE)
+      AND ($2 = 'skipped' OR (imports.state = 'preview') = $8::boolean) FOR SHARE)
 `
 
 type SetImportItemChoiceParams struct {
@@ -2042,19 +2046,20 @@ type SetImportItemChoiceParams struct {
 	SourceID    string
 	SourceState string
 	Message     string
+	WasPreview  bool
 	ImportID    uuid.UUID
 	Idx         int32
 	WasOutcome  string
 	WasResult   string
 	WasEntryID  string
-	WasPreview  bool
 }
 
 // A series resolved by hand, or skipped: not once it was applied, nor
 // while its import runs. Nor when things aren't as they were when the choice
 // was checked: the series was chosen for otherwise, or the import was in
 // preview and a whole apply went by (or the other way round), so that nothing
-// would apply the entry chosen. Skipping needs no apply.
+// would apply the entry chosen. Skipping needs no apply. An entry chosen
+// after the apply is marked until it is applied or refused (chosen_at).
 func (q *Queries) SetImportItemChoice(ctx context.Context, arg SetImportItemChoiceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setImportItemChoice,
 		arg.Outcome,
@@ -2064,12 +2069,12 @@ func (q *Queries) SetImportItemChoice(ctx context.Context, arg SetImportItemChoi
 		arg.SourceID,
 		arg.SourceState,
 		arg.Message,
+		arg.WasPreview,
 		arg.ImportID,
 		arg.Idx,
 		arg.WasOutcome,
 		arg.WasResult,
 		arg.WasEntryID,
-		arg.WasPreview,
 	)
 	if err != nil {
 		return 0, err
@@ -2235,6 +2240,29 @@ func (q *Queries) ShareWork(ctx context.Context, id uuid.UUID) (uuid.UUID, error
 	var id_2 uuid.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const skipStoppedChoices = `-- name: SkipStoppedChoices :execrows
+UPDATE import_items SET result = 'skipped', message = $1, chosen_at = NULL
+WHERE (import_id, idx) IN (
+    SELECT i.import_id, i.idx FROM import_items i
+    WHERE i.chosen_at IS NOT NULL AND i.result = ''
+      AND NOT EXISTS (SELECT 1 FROM imports WHERE imports.id = i.import_id AND imports.state = 'applying')
+    FOR UPDATE OF i SKIP LOCKED)
+`
+
+// Skips the series whose choice was recorded and not applied (see chosen_at;
+// its index holds just these). Another server may be applying one just now: the
+// series then asks for a choice only until that one is applied. Not one of an
+// import that applies, whose run takes it. A row that another transaction holds
+// is passed over, so that a start never waits, and keeps its mark until a later
+// start.
+func (q *Queries) SkipStoppedChoices(ctx context.Context, message string) (int64, error) {
+	result, err := q.db.Exec(ctx, skipStoppedChoices, message)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const startImportApply = `-- name: StartImportApply :one

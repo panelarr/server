@@ -233,7 +233,7 @@ FOR UPDATE OF import_items;
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
     message = @message, placed = @placed, unplaced = @unplaced, pending = @pending,
     pending_chapters = @pending_chapters, pending_until = @pending_until, added = @added,
-    read_numbers = @read_numbers, read_marked = @read_marked, attach = @attach, applied_at = now()
+    read_numbers = @read_numbers, read_marked = @read_marked, attach = @attach, applied_at = now(), chosen_at = NULL
 WHERE import_id = @import_id AND idx = @idx;
 
 -- name: SetImportItemPending :exec
@@ -252,9 +252,11 @@ UPDATE import_items SET added = true WHERE import_id = @import_id AND idx = @idx
 -- while its import runs. Nor when things aren't as they were when the choice
 -- was checked: the series was chosen for otherwise, or the import was in
 -- preview and a whole apply went by (or the other way round), so that nothing
--- would apply the entry chosen. Skipping needs no apply.
+-- would apply the entry chosen. Skipping needs no apply. An entry chosen
+-- after the apply is marked until it is applied or refused (chosen_at).
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
-    source_state = @source_state, message = @message
+    source_state = @source_state, message = @message,
+    chosen_at = CASE WHEN @result = '' AND NOT @was_preview::boolean THEN now() END
 WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'already_imported')
   AND import_items.outcome = @was_outcome AND import_items.result = @was_result AND import_items.entry_id = @was_entry_id
   -- Locked, so that a choice and the start of an apply go one after the
@@ -266,9 +268,23 @@ WHERE import_id = @import_id AND idx = @idx AND result NOT IN ('applied', 'alrea
 -- Takes back a choice that couldn't be applied: the series is as before,
 -- unless it was applied or chosen otherwise meanwhile, or an apply has it.
 UPDATE import_items SET outcome = @outcome, result = @result, work_id = @work_id, entry_id = @entry_id, source_id = @source_id,
-    source_state = @source_state, message = @message, added = @added, applied_at = @applied_at
+    source_state = @source_state, message = @message, added = @added, applied_at = @applied_at, chosen_at = NULL
 WHERE import_id = @import_id AND idx = @idx AND result = '' AND entry_id = @chosen
   AND EXISTS (SELECT 1 FROM imports WHERE imports.id = import_items.import_id AND imports.state NOT IN ('previewing', 'applying') FOR SHARE);
+
+-- name: SkipStoppedChoices :execrows
+-- Skips the series whose choice was recorded and not applied (see chosen_at;
+-- its index holds just these). Another server may be applying one just now: the
+-- series then asks for a choice only until that one is applied. Not one of an
+-- import that applies, whose run takes it. A row that another transaction holds
+-- is passed over, so that a start never waits, and keeps its mark until a later
+-- start.
+UPDATE import_items SET result = 'skipped', message = @message, chosen_at = NULL
+WHERE (import_id, idx) IN (
+    SELECT i.import_id, i.idx FROM import_items i
+    WHERE i.chosen_at IS NOT NULL AND i.result = ''
+      AND NOT EXISTS (SELECT 1 FROM imports WHERE imports.id = i.import_id AND imports.state = 'applying')
+    FOR UPDATE OF i SKIP LOCKED);
 
 -- name: PlaceableImportItems :many
 -- The applied items with reading for this work's chapters. Runs after every

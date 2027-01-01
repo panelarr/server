@@ -1311,6 +1311,17 @@ func (s *Service) Resolve(ctx context.Context, userID, id uuid.UUID, idx int32, 
 func (s *Service) resolve(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution,
 	mayRead func(sourceID string) error, offered map[string]bool,
 ) (db.ImportItem, error) {
+	it, err := s.resolveOnce(ctx, userID, id, idx, r, mayRead, offered)
+	// A choice that failed changed nothing, so it can be made again.
+	if joinRan(err) && ctx.Err() == nil {
+		return s.resolveOnce(ctx, userID, id, idx, r, mayRead, offered)
+	}
+	return it, err
+}
+
+func (s *Service) resolveOnce(ctx context.Context, userID, id uuid.UUID, idx int32, r Resolution,
+	mayRead func(sourceID string) error, offered map[string]bool,
+) (db.ImportItem, error) {
 	// Read before the state: once nothing is pending, it stays so.
 	pending, err := s.st.ImportHasPendingItems(ctx, id)
 	if err != nil {
@@ -1494,7 +1505,7 @@ func (s *Service) keepOldChoice(ctx context.Context, before db.ImportItem, entry
 			return nil
 		}
 	}
-	if err := s.st.RestoreImportItem(ctx, db.RestoreImportItemParams{
+	if err := s.restoreItem(ctx, db.RestoreImportItemParams{
 		ImportID: before.ImportID, Idx: before.Idx, Chosen: entryID, Outcome: before.Outcome, Result: before.Result, WorkID: before.WorkID, EntryID: before.EntryID,
 		SourceID: before.SourceID, SourceState: before.SourceState, Message: before.Message, Added: before.Added, AppliedAt: before.AppliedAt,
 	}); err != nil {

@@ -79,7 +79,8 @@ func (s *Service) handlePreview(ctx context.Context, t *queue.Task) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	if imp.State != StatePreviewing {
+	// As in handleApply: only the task of the run under way carries it on.
+	if imp.State != StatePreviewing || imp.TaskID.UUID != t.ID {
 		return nil, nil
 	}
 	err = s.preview(ctx, t, imp)
@@ -181,7 +182,9 @@ func (s *Service) finish(ctx context.Context, imp db.Import, state string, hints
 		extra["package_hints"] = hints
 	}
 	raw, _ := json.Marshal(extra)
-	if _, err := s.st.FinishImportPreview(ctx, db.FinishImportPreviewParams{ID: imp.ID, State: state, Summary: raw, Message: message}); err != nil {
+	if err := s.endRun(ctx, func(q *db.Queries) (db.Import, error) {
+		return q.FinishImportPreview(ctx, db.FinishImportPreviewParams{ID: imp.ID, State: state, Summary: raw, Message: message})
+	}); err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			s.log.WarnContext(ctx, "finish import preview", "import", imp.ID, "err", err)
 		}

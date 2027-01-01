@@ -630,6 +630,8 @@ type Querier interface {
 	RejectEntry(ctx context.Context, arg RejectEntryParams) error
 	// The work as its source described it.
 	ReleaseEntry(ctx context.Context, arg ReleaseEntryParams) error
+	// Frees a task's dedupe key for the next request, before the task has ended.
+	ReleaseTaskKey(ctx context.Context, id uuid.UUID) error
 	RemoveLibraryEntry(ctx context.Context, arg RemoveLibraryEntryParams) (int64, error)
 	// A work that stays has moved on to a newer entry, so what was merged into
 	// the old one is merged into this one. Works kept apart stay so whichever of

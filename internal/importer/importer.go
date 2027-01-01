@@ -181,7 +181,10 @@ type Service struct {
 	beforeRead func()
 	// afterApplyItem runs after apply went through a series (tests).
 	afterApplyItem func(idx int32)
-	now            func() time.Time
+	// afterEnd runs once the end of a preview or an apply is recorded, while
+	// its task still runs (tests).
+	afterEnd func()
+	now      func() time.Time
 	// lookupTimeout is the constant of that name, shorter in tests.
 	lookupTimeout time.Duration
 	// failingFor is the constant of that name, shorter in tests.
@@ -442,6 +445,23 @@ func (s *Service) enqueuePreview(ctx context.Context, q *db.Queries, imp *db.Imp
 	}
 	imp.TaskID = uuid.NullUUID{UUID: t.ID, Valid: true}
 	return created, q.SetImportTask(ctx, db.SetImportTaskParams{ID: imp.ID, TaskID: imp.TaskID})
+}
+
+// endRun records the end of a preview or an apply, and frees the dedupe key of
+// its task with it: the task runs a moment longer, and the next run may be
+// asked for as soon as the end is seen.
+func (s *Service) endRun(ctx context.Context, end func(*db.Queries) (db.Import, error)) error {
+	err := s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		imp, err := end(q)
+		if err != nil {
+			return err
+		}
+		return s.queue.ReleaseKey(ctx, q, imp.TaskID.UUID)
+	})
+	if err == nil && s.afterEnd != nil {
+		s.afterEnd()
+	}
+	return err
 }
 
 // gcEvery is how many bytes of rows an upload builds between collections.

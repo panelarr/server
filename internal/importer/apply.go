@@ -222,7 +222,9 @@ func (s *Service) handleApply(ctx context.Context, t *queue.Task) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if imp.State != StateApplying {
+	// A task whose run has ended can come again, if the server stopped before
+	// the task was recorded as finished: a later run is not its to carry on.
+	if imp.State != StateApplying || imp.TaskID.UUID != t.ID {
 		return nil, nil
 	}
 	err = s.apply(ctx, t, imp)
@@ -312,7 +314,9 @@ func (s *Service) reporter(t *queue.Task, imp db.Import, phase string, done, tot
 
 // finishApply ends an apply and tells the user.
 func (s *Service) finishApply(ctx context.Context, imp db.Import, state, message string) {
-	if _, err := s.st.FinishImportApply(ctx, db.FinishImportApplyParams{ID: imp.ID, State: state, Message: message}); err != nil {
+	if err := s.endRun(ctx, func(q *db.Queries) (db.Import, error) {
+		return q.FinishImportApply(ctx, db.FinishImportApplyParams{ID: imp.ID, State: state, Message: message})
+	}); err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			s.log.WarnContext(ctx, "finish import apply", "import", imp.ID, "err", err)
 		}

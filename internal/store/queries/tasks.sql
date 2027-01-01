@@ -8,6 +8,10 @@ RETURNING *;
 -- name: GetLiveTaskByDedupeKey :one
 SELECT * FROM tasks WHERE dedupe_key = $1 AND state IN ('queued', 'running');
 
+-- name: ReleaseTaskKey :exec
+-- Frees a task's dedupe key for the next request, before the task has ended.
+UPDATE tasks SET dedupe_key = '' WHERE id = @id;
+
 -- name: GetTask :one
 SELECT * FROM tasks WHERE id = $1;
 

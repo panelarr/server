@@ -162,7 +162,7 @@ type Querier interface {
 	DeleteLibraryView(ctx context.Context, arg DeleteLibraryViewParams) (LibraryView, error)
 	DeletePlugin(ctx context.Context, id string) (int64, error)
 	DeleteProfile(ctx context.Context, id string) (int64, error)
-	DeleteProgress(ctx context.Context, arg DeleteProgressParams) error
+	DeleteProgress(ctx context.Context, arg DeleteProgressParams) (int64, error)
 	DeleteProxy(ctx context.Context, id string) (int64, error)
 	DeleteReaderSettings(ctx context.Context, arg DeleteReaderSettingsParams) (int64, error)
 	DeleteSeries(ctx context.Context, id uuid.UUID) error
@@ -226,6 +226,8 @@ type Querier interface {
 	// too while its line is open: it waits for a source that keeps failing. A
 	// run that is going on takes it first. Passing a check on isn't asking for it
 	// (updated_at), which would let it through at a source that rests.
+	// The check is looked at again in case it changed meanwhile, in words no
+	// index serves: both sides would be read by run, and joined line by line.
 	DropRunChecks(ctx context.Context, runID uuid.UUID) (int64, error)
 	// Those that weren't found again. What a person rejected stays.
 	DropSuggestions(ctx context.Context, arg DropSuggestionsParams) error
@@ -434,15 +436,40 @@ type Querier interface {
 	LastUpdateRuns(ctx context.Context) ([]UpdateRun, error)
 	// An attempt that joined nothing and isn't tried again.
 	LeaveJoin(ctx context.Context, arg LeaveJoinParams) error
+	// The available chapters of each work.
+	LibraryAvailable(ctx context.Context, userID uuid.UUID) ([]LibraryAvailableRow, error)
 	// The chapters of some works, with when their chosen copy was uploaded
 	// and when a later check found them.
 	LibraryChapters(ctx context.Context, workIds []uuid.UUID) ([]LibraryChaptersRow, error)
+	LibraryDownloaded(ctx context.Context, userID uuid.UUID) ([]LibraryDownloadedRow, error)
 	// Which of some catalogue entries have a work in the user's library. A work
 	// that waits to be joined with an entry's work counts too: its own entry was
 	// merged into that one. Works an admin keeps apart don't wait.
 	LibraryEntriesOf(ctx context.Context, arg LibraryEntriesOfParams) ([]string, error)
+	// What an expression can ask about each work of a user's library, with the
+	// numbers of GET /library (reader.LibraryStats, NewChaptersForUser,
+	// CountBookmarks): a change there belongs here too. library.Matches puts them
+	// together, in one snapshot, and asks only for what the expression names.
+	//
+	// Each query reads a table once for the whole library. They take the user and
+	// no list of works on purpose: with a list, a cached plan expects ten works and
+	// looks each up, which takes minutes for 10,000. One query for everything
+	// joins a million chapters with all else and takes seconds, as its hash tables
+	// don't fit in work_mem; raising that fails where /dev/shm is small.
+	// By title, as GET /library. Content filters run in Go.
+	LibraryFacts(ctx context.Context, userID uuid.UUID) ([]LibraryFactsRow, error)
 	LibraryProgress(ctx context.Context, arg LibraryProgressParams) ([]Progress, error)
+	// The works the user has started. A time that isn't known is the epoch, here
+	// and below.
+	LibraryReading(ctx context.Context, userID uuid.UUID) ([]LibraryReadingRow, error)
+	// LibraryReading, and how many of the finished chapters no source lists any
+	// more. Those are few, so taking them off is much faster than looking up every
+	// finished chapter.
+	LibraryReadingGone(ctx context.Context, userID uuid.UUID) ([]LibraryReadingGoneRow, error)
+	// When the newest available chapter of each work came out.
+	LibraryReleased(ctx context.Context, userID uuid.UUID) ([]LibraryReleasedRow, error)
 	LibraryUserIDs(ctx context.Context, workID uuid.UUID) ([]uuid.UUID, error)
+	LibraryUsers(ctx context.Context) ([]uuid.UUID, error)
 	// The work in the user's library that waits to be joined with a work.
 	LibraryWorkWaitingToJoin(ctx context.Context, arg LibraryWorkWaitingToJoinParams) (uuid.UUID, error)
 	// Every work in a user's library (content filters run in Go).
@@ -453,6 +480,11 @@ type Querier interface {
 	// already is brought forward as in HurryTask. It becomes this run's only if it
 	// belonged to a run that is over: one a person asked for, and the first check
 	// of a series, belong to none and stay so; another active run keeps its own.
+	//
+	// Every lookup is by a full unique key: PostgreSQL has no statistics about a
+	// run that is just being made, expects one item, and would otherwise read
+	// every live check for each. For the same reason the state is ruled out, not
+	// picked, which keeps the index of live keys out of the second lookup.
 	LinkUpdateItems(ctx context.Context, arg LinkUpdateItemsParams) (int64, error)
 	ListAPIKeysByUser(ctx context.Context, userID uuid.UUID) ([]ApiKey, error)
 	ListAssignments(ctx context.Context) ([]NetworkAssignment, error)
@@ -543,7 +575,9 @@ type Querier interface {
 	// Every transaction that writes a work's source_series (attach, demote,
 	// candidates) or its chapters takes this first, so that they queue on the
 	// work instead of deadlocking on each other's rows. Single-statement
-	// writes outside a transaction need not.
+	// writes outside a transaction need not, unless they can insert a row that
+	// refers to the work: the foreign key locks the work after the row is in,
+	// so such a statement locks it first (UpsertWorkSourceMatch).
 	LockWork(ctx context.Context, id uuid.UUID) error
 	// Matching a work without a metadata entry later (docs/matching.md). Whoever
 	// changes a work's entry, or what is open for it, holds the work's lock.
@@ -621,7 +655,7 @@ type Querier interface {
 	// kept one that they are combined with.
 	RecordJoinUsers(ctx context.Context, arg RecordJoinUsersParams) error
 	RecordJoinWork(ctx context.Context, arg RecordJoinWorkParams) error
-	RecordSkippedUpdateRun(ctx context.Context, kind string) error
+	RecordSkippedUpdateRun(ctx context.Context, arg RecordSkippedUpdateRunParams) error
 	// What a check found, in the transaction that stores it.
 	RecordUpdateResult(ctx context.Context, arg RecordUpdateResultParams) error
 	// Two works that are kept apart were found to be one again: only which of them
@@ -682,7 +716,8 @@ type Querier interface {
 	RunningImport(ctx context.Context, userID uuid.UUID) (Import, error)
 	// The attached series of the works a run covers. The conditions are looked at
 	// for each person who has a work; one is enough. Without a user that is
-	// everyone, else the user, and only these works of theirs (those they may see).
+	// everyone, else the user. With only_works it takes none but these works: those
+	// the user may see, or those that conditions with an expression chose.
 	SelectUpdateItems(ctx context.Context, arg SelectUpdateItemsParams) (int64, error)
 	SetAsked(ctx context.Context, arg SetAskedParams) error
 	SetAutoDownload(ctx context.Context, arg SetAutoDownloadParams) (int64, error)
@@ -830,6 +865,11 @@ type Querier interface {
 	// its state when matching finds it again.
 	UpsertSourceSeries(ctx context.Context, arg UpsertSourceSeriesParams) (SourceSeries, error)
 	UpsertWork(ctx context.Context, arg UpsertWorkParams) (UpsertWorkRow, error)
+	// The subquery locks the work before the row is written. The foreign key
+	// would lock it only afterwards, and a writer outside a transaction would
+	// then hold the row while waiting for whoever has the work (LockWork) and is
+	// about to write the same row: a deadlock. Of a work that is gone the
+	// subquery returns null, which the column refuses.
 	UpsertWorkSourceMatch(ctx context.Context, arg UpsertWorkSourceMatchParams) error
 	UsersByID(ctx context.Context, ids []uuid.UUID) ([]User, error)
 	// Which of the given users have a linked login.

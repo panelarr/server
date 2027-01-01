@@ -43,12 +43,13 @@ Users with `may_manage_matches` search one of a work's sources by hand with `POS
 
 ## Saved library views
 
-Each user keeps named views of their own library under `/me/library-views`: a name, and a `LibraryViewDefinition` with tri-state filters (`include` or `exclude` for `unread`, `started`, `downloaded`, `bookmarked` and `new`), work types and statuses, content ratings, `updated_within_days`, a sort, `reverse` and display settings. The server only stores and validates views; clients apply them to the library (`GET /library` is unchanged). Unknown keys and values are refused, so a new filter or sort needs a server that knows it.
+Each user keeps named views of their own library under `/me/library-views`: a name, and a `LibraryViewDefinition` with tri-state filters (`include` or `exclude` for `unread`, `started`, `downloaded`, `bookmarked` and `new`), work types and statuses, content ratings, `updated_within_days`, a sort, `reverse` and display settings. It can also have an `expression`, a condition as text such as `!(unread == 0 && started)` (see [expressions](expressions.md)). The server only stores and validates views; clients apply them to the library (`GET /library` is unchanged), and ask `POST /library/matches` which works the expression is true for. A work is shown when it passes the expression and all other filters. Unknown keys and values are refused, so a new filter or sort needs a server that knows it.
 
 - `GET /me/library-views` lists the caller's views in their order; `POST` adds one at the end (`201`); `GET`, `PATCH` and `DELETE /me/library-views/{id}` read, change and delete one; `PUT /me/library-views/order` takes all of the caller's view IDs in the new order.
 - Every user with views has exactly one default. The first view is the default; `default: true` on create or change moves the mark. Deleting the default passes it to the first remaining view.
 - Limits: 50 views, names of 1 to 60 characters (trimmed) unique per user ignoring case, definitions of at most 4 KiB, at most 20 types and 20 statuses of up to 40 characters each, `updated_within_days` from 1 to 365.
 - `content_ratings` keeps only works with those ratings (`work.content_rating`, the meta rating the ceiling also uses): any of `safe`, `suggestive`, `erotic`, `pornographic` and `unknown` (no rating in the metadata), each at most once. Empty or absent means any rating; an empty list is stored as absent, so definitions saved before the filter existed are unchanged. A view only narrows the library: `GET /library` never lists works above the caller's content-rating ceiling, so a view can't bring them back. Values above the ceiling are accepted (an admin may lower it later) and match nothing.
+- `expression` is checked when the view is saved; what can't be used answers `400` with a message and a position. Leaving the key out of a changed `definition` **keeps** the stored expression, and an empty string removes it. That is for apps that were open, or installed, before expressions existed: they send the definition back without the keys they don't know, and would otherwise delete the expression without anyone noticing. The 4 KiB are measured without it.
 - Error codes (all `409` except validation): `name_taken`, `view_limit`, `default_required` (`default: false` on the default view), `last_view` (deleting the only view), `order_mismatch` (the order doesn't list each view exactly once). Invalid names and definitions answer `400 invalid_request`.
 - Views are private: another user's view answers `404` on every call, like a missing one, and there is no admin API for them. Deleting a user deletes their views.
 - Changes publish `library_views.changed` on the owner's event streams only; other devices refetch the list.
@@ -117,7 +118,7 @@ Some sets of values may grow: an import's `format` and `state` got `list` and `d
 
 ## Validation
 
-Requests are checked against the spec before they reach a handler: wrong types, missing fields, unknown enum values, lengths and patterns answer `400 invalid_request` with one `errors` entry per field.
+Requests are checked against the spec before they reach a handler: wrong types, missing fields, unknown enum values, lengths and patterns answer `400 invalid_request` with one `errors` entry per field. An entry about a text with rules of its own, an [expression](expressions.md#when-something-is-wrong), also has the `position` of the character it is about, from 1.
 
 Text can't contain the NUL character (U+0000): PostgreSQL can't store it. A NUL in a path or query parameter, or in any string or key of a JSON body (`\u0000`), answers `400 invalid_request` naming the field (e.g. `definition.types.0`), for every operation, before the spec check. A JSON body over 1 MiB answers `413 too_large`.
 

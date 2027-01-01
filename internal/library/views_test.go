@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+func cleanViewDefinition(raw []byte) ([]byte, error) {
+	d, err := checkViewDefinition(raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.stored(nil)
+}
+
 func TestViewDefinitionContentRatings(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ in, want string }{

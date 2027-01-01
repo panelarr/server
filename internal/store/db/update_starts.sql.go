@@ -59,12 +59,16 @@ func (q *Queries) InsertUpdateRun(ctx context.Context, arg InsertUpdateRunParams
 }
 
 const linkUpdateItems = `-- name: LinkUpdateItems :execrows
-WITH live AS (
-    SELECT t.id, i.series_id,
-        t.run_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM update_runs r WHERE r.id = t.run_id AND r.state = 'running') AS take
+WITH found AS MATERIALIZED (
+    SELECT i.run_id, i.series_id, (SELECT x.id FROM tasks x
+        WHERE x.dedupe_key = 'update:' || i.series_id AND x.dedupe_key <> '' AND x.state IN ('queued', 'running')) AS task_id
     FROM update_run_items i
-    JOIN tasks t ON t.dedupe_key = 'update:' || i.series_id AND t.dedupe_key <> '' AND t.state IN ('queued', 'running')
     WHERE i.run_id = $1::uuid AND i.task_id IS NULL
+), live AS (
+    SELECT t.id, i.run_id, i.series_id,
+        t.run_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM update_runs r WHERE r.id = t.run_id AND r.state = 'running') AS take
+    FROM found i
+    JOIN tasks t ON t.id = i.task_id AND t.state NOT IN ('succeeded', 'failed', 'cancelled')
     ORDER BY t.id
     FOR UPDATE OF t
 ), hurried AS (
@@ -76,7 +80,7 @@ WITH live AS (
         payload = CASE WHEN live.take THEN t.payload - 'no_retry' ELSE t.payload END
     FROM live WHERE t.id = live.id AND t.run_id IS DISTINCT FROM $1::uuid
 )
-UPDATE update_run_items i SET task_id = live.id FROM live WHERE i.run_id = $1::uuid AND i.series_id = live.series_id
+UPDATE update_run_items i SET task_id = live.id FROM live WHERE i.run_id = live.run_id AND i.series_id = live.series_id
 `
 
 type LinkUpdateItemsParams struct {
@@ -89,6 +93,11 @@ type LinkUpdateItemsParams struct {
 // already is brought forward as in HurryTask. It becomes this run's only if it
 // belonged to a run that is over: one a person asked for, and the first check
 // of a series, belong to none and stay so; another active run keeps its own.
+//
+// Every lookup is by a full unique key: PostgreSQL has no statistics about a
+// run that is just being made, expects one item, and would otherwise read
+// every live check for each. For the same reason the state is ruled out, not
+// picked, which keeps the index of live keys out of the second lookup.
 func (q *Queries) LinkUpdateItems(ctx context.Context, arg LinkUpdateItemsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, linkUpdateItems, arg.RunID, arg.Spread, arg.Priority)
 	if err != nil {
@@ -127,11 +136,16 @@ func (q *Queries) QueueUpdateItems(ctx context.Context, arg QueueUpdateItemsPara
 }
 
 const recordSkippedUpdateRun = `-- name: RecordSkippedUpdateRun :exec
-INSERT INTO update_runs (kind, trigger, state, finished_at) VALUES ($1, 'schedule', 'skipped', now())
+INSERT INTO update_runs (kind, trigger, state, finished_at, conditions) VALUES ($1, 'schedule', 'skipped', now(), $2)
 `
 
-func (q *Queries) RecordSkippedUpdateRun(ctx context.Context, kind string) error {
-	_, err := q.db.Exec(ctx, recordSkippedUpdateRun, kind)
+type RecordSkippedUpdateRunParams struct {
+	Kind       string
+	Conditions []byte
+}
+
+func (q *Queries) RecordSkippedUpdateRun(ctx context.Context, arg RecordSkippedUpdateRunParams) error {
+	_, err := q.db.Exec(ctx, recordSkippedUpdateRun, arg.Kind, arg.Conditions)
 	return err
 }
 
@@ -144,10 +158,11 @@ WHERE s.state = 'attached' AND EXISTS (
         $2::boolean AND EXISTS (SELECT 1 FROM progress p WHERE p.user_id = e.user_id AND p.work_id = e.work_id) AS started,
         $3::boolean AND w.status NOT IN ('completed', 'cancelled') AS going_on) AS c
     WHERE e.work_id = s.work_id
-      AND ($4::uuid IS NULL OR (e.user_id = $4::uuid AND e.work_id = ANY($5::uuid[])))
-      AND (NOT $6::boolean
-        OR ($7::boolean AND e.auto_download)
-        OR (CASE WHEN $8::boolean OR NOT $2::boolean OR NOT $3::boolean
+      AND ($4::uuid IS NULL OR e.user_id = $4::uuid)
+      AND (NOT $5::boolean OR e.work_id IN (SELECT unnest($6::uuid[])))
+      AND (NOT $7::boolean
+        OR ($8::boolean AND e.auto_download)
+        OR (CASE WHEN $9::boolean OR NOT $2::boolean OR NOT $3::boolean
             THEN c.started OR c.going_on ELSE c.started AND c.going_on END)))
 `
 
@@ -156,6 +171,7 @@ type SelectUpdateItemsParams struct {
 	Started      bool
 	NotCompleted bool
 	UserID       uuid.NullUUID
+	OnlyWorks    bool
 	WorkIds      []uuid.UUID
 	Reading      bool
 	AutoDownload bool
@@ -164,13 +180,15 @@ type SelectUpdateItemsParams struct {
 
 // The attached series of the works a run covers. The conditions are looked at
 // for each person who has a work; one is enough. Without a user that is
-// everyone, else the user, and only these works of theirs (those they may see).
+// everyone, else the user. With only_works it takes none but these works: those
+// the user may see, or those that conditions with an expression chose.
 func (q *Queries) SelectUpdateItems(ctx context.Context, arg SelectUpdateItemsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, selectUpdateItems,
 		arg.RunID,
 		arg.Started,
 		arg.NotCompleted,
 		arg.UserID,
+		arg.OnlyWorks,
 		arg.WorkIds,
 		arg.Reading,
 		arg.AutoDownload,

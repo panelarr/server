@@ -132,6 +132,10 @@ func TestCancelledCheckCutOff(t *testing.T) {
 	g.entered(t)
 	f.cancel(f.alice, r.ID)
 	stop()
+	// A claim under way at the stop may take the check once more and hand it
+	// over already cancelled (see Queue.claim). Only what the next server
+	// checks is counted.
+	before := f.checks(s)
 	f.newServer()
 	f.settle()
 	wantItem(t, "after the stop", f.item(r.ID, s)[:8], "checking")
@@ -140,8 +144,8 @@ func TestCancelledCheckCutOff(t *testing.T) {
 	f.mu.Unlock()
 	f.start()
 	f.eventually("the failure", func() bool { return f.run(r.ID).Failed == 1 })
-	if n := f.checks(s); n != 2 {
-		t.Errorf("%d checks", n)
+	if st, _ := f.task(s); st != queue.StateFailed || f.checks(s)-before != 1 {
+		t.Errorf("%s after %d checks", st, f.checks(s)-before)
 	}
 }
 
@@ -387,6 +391,7 @@ func TestAskedAfterACutOff(t *testing.T) {
 	g.entered(t)
 	f.cancel(f.alice, r.ID)
 	stop()
+	before := f.checks(s) // see TestCancelledCheckCutOff
 	f.newServer()
 	f.ask(s, 20, false)
 	f.mu.Lock()
@@ -394,8 +399,8 @@ func TestAskedAfterACutOff(t *testing.T) {
 	f.mu.Unlock()
 	f.start()
 	f.eventually("the failure", func() bool { st, _ := f.task(s); return st == queue.StateFailed })
-	// The one that was cut off, and all of its tries.
-	if n := f.checks(s); n != 1+chapters.UpdateAttempts {
+	// All of its tries, after the one that was cut off.
+	if n := f.checks(s) - before; n != chapters.UpdateAttempts {
 		t.Errorf("%d checks", n)
 	}
 }

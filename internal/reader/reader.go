@@ -483,6 +483,8 @@ func (s *Service) MarkRead(ctx context.Context, v library.Viewer, workID uuid.UU
 			return fmt.Errorf("%w: chapter %s isn't part of the work", ErrNotFound, id)
 		}
 	}
+	// Marking read always writes; marking unread may find nothing to forget.
+	changed := read
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		if err := holdWork(ctx, q, workID); err != nil {
 			return err
@@ -491,7 +493,9 @@ func (s *Service) MarkRead(ctx context.Context, v library.Viewer, workID uuid.UU
 			return err
 		}
 		if !read {
-			return q.DeleteProgress(ctx, db.DeleteProgressParams{UserID: v.UserID, ChapterIds: chapterIDs})
+			n, err := q.DeleteProgress(ctx, db.DeleteProgressParams{UserID: v.UserID, ChapterIds: chapterIDs})
+			changed = n > 0
+			return err
 		}
 		for _, id := range chapterIDs {
 			cur, err := q.GetProgress(ctx, db.GetProgressParams{UserID: v.UserID, ChapterID: id})
@@ -512,7 +516,7 @@ func (s *Service) MarkRead(ctx context.Context, v library.Viewer, workID uuid.UU
 		}
 		return nil
 	})
-	if err != nil || !read {
+	if err != nil || !changed {
 		return err
 	}
 	s.hub.Publish("progress.synced", map[string]any{"work_id": workID}, events.Audience{Users: []uuid.UUID{v.UserID}})

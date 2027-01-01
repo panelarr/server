@@ -24,4 +24,6 @@ FROM (
             AND (r.state = 'running' OR (r.state = 'finished' AND i.state IN ('queued', 'checking', 'waiting')))
         ORDER BY r.state <> 'running', r.started_at LIMIT 1) heir ON true
     WHERE own.run_id = @run_id::uuid AND own.state IN ('queued', 'running')) o
-WHERE t.id = o.id AND t.run_id = @run_id::uuid AND t.state IN ('queued', 'running');
+-- The check is looked at again in case it changed meanwhile, in words no
+-- index serves: both sides would be read by run, and joined line by line.
+WHERE t.id = o.id AND t.run_id IS NOT DISTINCT FROM @run_id::uuid AND t.state NOT IN ('succeeded', 'failed', 'cancelled');

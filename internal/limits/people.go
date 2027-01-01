@@ -35,7 +35,6 @@ type person struct {
 	asking int // requests, waiting or not
 	inside bool
 	round  int // of their last request
-	taken  int // of their last request that was let in
 }
 
 // turn is a waiting request. The lowest round is next: a person's requests are
@@ -83,7 +82,7 @@ func (p *People) join(id uuid.UUID) (*turn, error) {
 	defer p.mu.Unlock()
 	who := p.people[id]
 	if who == nil {
-		who = &person{round: p.round - 1, taken: p.round - 1}
+		who = &person{round: p.round - 1}
 		p.people[id] = who
 	}
 	if who.asking >= p.each {
@@ -103,14 +102,18 @@ func (p *People) leave(t *turn) {
 	defer p.mu.Unlock()
 	if i := slices.Index(p.waiting, t); i >= 0 {
 		p.waiting = slices.Delete(p.waiting, i, i+1)
+		// A request that gave up took no turn: their later ones move up.
+		for _, w := range p.waiting {
+			if w.who == t.who && w.round > t.round {
+				w.round--
+			}
+		}
+		t.who.round--
 	} else {
 		t.who.inside = false
 		p.free++
 	}
-	if t.who.asking--; t.who.asking == 0 {
-		// A request that gave up took no turn.
-		t.who.round = t.who.taken
-	}
+	t.who.asking--
 	p.admit()
 	p.forget()
 }
@@ -141,7 +144,7 @@ func (p *People) admit() {
 		t := p.waiting[next]
 		p.waiting = slices.Delete(p.waiting, next, next+1)
 		p.free--
-		t.who.inside, t.who.taken, p.round = true, t.round, max(p.round, t.round)
+		t.who.inside, p.round = true, max(p.round, t.round)
 		close(t.ready)
 	}
 }

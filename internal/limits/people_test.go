@@ -5,6 +5,7 @@ package limits
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -30,13 +31,18 @@ type visitors struct {
 	at map[string]visit
 }
 
-func (v *visitors) ask(name string, who uuid.UUID) {
+func (v *visitors) ask(name string, who uuid.UUID) { v.askUntil(v.t.Context(), name, who) }
+
+// askUntil sends a request that gives up when ctx ends.
+func (v *visitors) askUntil(ctx context.Context, name string, who uuid.UUID) {
 	w := visit{name, make(chan struct{})}
 	v.at[name] = w
 	go func() {
-		leave, err := v.p.Enter(v.t.Context(), who)
+		leave, err := v.p.Enter(ctx, who)
 		if err != nil {
-			v.t.Errorf("%s: %v", name, err)
+			if ctx.Err() == nil {
+				v.t.Errorf("%s: %v", name, err)
+			}
 			return
 		}
 		v.in = append(v.in, name)
@@ -150,6 +156,52 @@ func TestPeopleGaveUp(t *testing.T) {
 			t.Errorf("left behind: %+v", v.p)
 		}
 	})
+}
+
+// TestPeopleReplaced: a person who gives up one request after the other for a
+// new one, while another of theirs waits, waits no longer for the last one than
+// had they sent only that.
+func TestPeopleReplaced(t *testing.T) {
+	order := func(t *testing.T, replaced int) (in []string) {
+		synctest.Test(t, func(t *testing.T) {
+			v := &visitors{t: t, p: NewPeople(1, 3, time.Hour), at: map[string]visit{}}
+			v.ask("b1", bob)
+			v.ask("stays", alice)
+			v.ask("c1", carol)
+			var giveUp context.CancelFunc
+			send := func(name string) {
+				ctx, cancel := context.WithCancel(t.Context())
+				v.askUntil(ctx, name, alice)
+				if giveUp != nil {
+					giveUp() // the one before, once the new one is there
+					synctest.Wait()
+				}
+				giveUp = cancel
+			}
+			for i := range replaced {
+				send(fmt.Sprint("replaced", i))
+			}
+			send("last")
+			defer giveUp()
+			v.ask("b2", bob)
+			v.ask("c2", carol)
+			for i := 0; i < len(v.in); i++ {
+				v.end(v.in[i])
+			}
+			if v.p.free != 1 || len(v.p.people) != 0 || len(v.p.waiting) != 0 {
+				t.Errorf("left behind: %+v", v.p)
+			}
+			in = v.in
+		})
+		return in
+	}
+	want := order(t, 0)
+	if len(want) != 6 {
+		t.Fatalf("in: %v", want)
+	}
+	if got := order(t, 10); !slices.Equal(got, want) {
+		t.Errorf("in: %v, want %v", got, want)
+	}
 }
 
 // TestPeopleCrowded: what is over a person's number is refused at once, and

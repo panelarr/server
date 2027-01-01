@@ -196,8 +196,10 @@ func (s *Service) Cancel(ctx context.Context, userID, id uuid.UUID) (db.Import, 
 	if err != nil {
 		return db.Import{}, err
 	}
-	if imp.TaskID.Valid {
-		if _, err := s.queue.Cancel(ctx, imp.TaskID.UUID); err != nil && !errors.Is(err, queue.ErrFinished) && !errors.Is(err, queue.ErrNotFound) {
+	// The task of the run that was cancelled: one may have ended and the next
+	// begun since imp was read.
+	if out.TaskID.Valid {
+		if _, err := s.queue.Cancel(ctx, out.TaskID.UUID); err != nil && !errors.Is(err, queue.ErrFinished) && !errors.Is(err, queue.ErrNotFound) {
 			s.log.WarnContext(ctx, "cancel import task", "import", id, "err", err)
 		}
 	}

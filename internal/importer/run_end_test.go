@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -112,4 +113,64 @@ func TestNextRunAsSoonAsTheLastIsOver(t *testing.T) {
 		return f.n.imp.Attach(ctx, f.user, id)
 	})
 	waitState(t, f.n.imp, f.user, id, is(StateDone))
+}
+
+// Cancel and delete stop the task of the run they end, also when that run
+// began after they had read the import.
+func TestStoppingARunStartedMeanwhile(t *testing.T) {
+	t.Parallel()
+	for name, stop := range map[string]func(listFixture, uuid.UUID) error{
+		"cancel": func(f listFixture, id uuid.UUID) error {
+			_, err := f.n.imp.Cancel(context.Background(), f.user, id)
+			return err
+		},
+		"delete": func(f listFixture, id uuid.UUID) error {
+			_, err := f.n.imp.Delete(context.Background(), f.user, id)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newListFixture(t, listCatalogue(t))
+			if err := f.n.q.SetPaused(KindPreviewList, true); err != nil {
+				t.Fatal(err)
+			}
+			id := f.draft(ListItem{Title: "No Such Work"})
+			next, _, err := f.n.q.Enqueue(ctx, queue.NewTask{Kind: KindPreviewList, Payload: payload{ImportID: id}, RunAfter: time.Now().Add(time.Hour)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The import is held: it can be read, ending its run waits.
+			lock, err := f.st.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Rollback(ctx) }()
+			if _, err := lock.Exec(ctx, "SELECT 1 FROM imports WHERE id = $1 FOR UPDATE", id); err != nil {
+				t.Fatal(err)
+			}
+			stopped := make(chan error, 1)
+			go func() { stopped <- stop(f, id) }()
+			waitFor(t, "the run to be stopped", func() bool {
+				var n int
+				err := f.st.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+					WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n)
+				return err == nil && n == 1
+			})
+			// Meanwhile the run ends and the next one begins.
+			if _, err := lock.Exec(ctx, "UPDATE imports SET task_id = $1 WHERE id = $2", next.ID, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := lock.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-stopped; err != nil {
+				t.Fatal(err)
+			}
+			if tk, err := f.n.q.Get(ctx, next.ID); err != nil || tk.State != queue.StateCancelled {
+				t.Fatalf("the task of the next run is %s %v", tk.State, err)
+			}
+		})
+	}
 }

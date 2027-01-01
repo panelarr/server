@@ -794,12 +794,13 @@ func (s *Service) Delete(ctx context.Context, userID, id uuid.UUID) (db.ImportWa
 			return lost, err
 		}
 	}
+	var deleted db.Import
 	err = s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		var err error
 		if lost, err = q.ImportWaiting(ctx, id); err != nil {
 			return err
 		}
-		_, err = q.DeleteImport(ctx, db.DeleteImportParams{ID: id, UserID: userID})
+		deleted, err = q.DeleteImport(ctx, db.DeleteImportParams{ID: id, UserID: userID})
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -807,6 +808,12 @@ func (s *Service) Delete(ctx context.Context, userID, id uuid.UUID) (db.ImportWa
 	}
 	if err != nil {
 		return lost, err
+	}
+	// A run may have begun since imp was read: its task is stopped too.
+	if deleted.TaskID.Valid && deleted.TaskID != imp.TaskID {
+		if _, err := s.queue.Cancel(ctx, deleted.TaskID.UUID); err != nil && !errors.Is(err, queue.ErrFinished) && !errors.Is(err, queue.ErrNotFound) {
+			s.log.WarnContext(ctx, "cancel import task", "import", id, "err", err)
+		}
 	}
 	s.log.InfoContext(ctx, "import deleted", "component", "audit", "actor", userID, "import", id, "series_waiting", lost.Series)
 	return lost, nil

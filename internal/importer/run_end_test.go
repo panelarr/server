@@ -55,17 +55,11 @@ func TestNextRunAsSoonAsTheLastIsOver(t *testing.T) {
 	}
 	over := func(id uuid.UUID) {
 		t.Helper()
-		waitFor(t, "the task of the run before", func() bool { return task(id).State == queue.StateSucceeded })
-	}
-	pause := func(kind string, on bool) {
-		t.Helper()
-		if err := f.n.q.SetPaused(kind, on); err != nil {
-			t.Fatal(err)
-		}
+		waitFor(t, "a run's task to finish", func() bool { return task(id).State == queue.StateSucceeded })
 	}
 	// next asks for a run while the task of the one before, which is seen to
 	// have ended in state, is still running.
-	next := func(id uuid.UUID, state, kind string, release func(), ask func() (db.Import, error)) {
+	next := func(id uuid.UUID, state string, release func(), ask func() (db.Import, error)) {
 		t.Helper()
 		imp := waitState(t, f.n.imp, f.user, id, is(state))
 		<-held
@@ -73,7 +67,6 @@ func TestNextRunAsSoonAsTheLastIsOver(t *testing.T) {
 		if before.State != queue.StateRunning {
 			t.Fatalf("the task is %s", before.State)
 		}
-		pause(kind, true)
 		started, err := ask()
 		if errors.Is(err, ErrRunning) {
 			t.Fatalf("refused as running, right after the run was seen %s", state)
@@ -86,21 +79,23 @@ func TestNextRunAsSoonAsTheLastIsOver(t *testing.T) {
 		}
 		release()
 		over(before.ID)
+		over(started.TaskID.UUID)
 		// It comes again, as after a server that stopped before recording it,
-		// and runs before the new one is due.
-		exec("UPDATE tasks SET run_after = now() + interval '1 hour' WHERE id = $1", started.TaskID.UUID)
+		// while the new run waits for its turn.
+		exec("UPDATE tasks SET state = 'queued', finished_at = NULL, run_after = now() + interval '1 hour' WHERE id = $1", started.TaskID.UUID)
+		exec("UPDATE imports SET state = '"+started.State+"' WHERE id = $1", id)
 		exec("UPDATE tasks SET state = 'queued', finished_at = NULL WHERE id = $1", before.ID)
-		pause(kind, false)
 		over(before.ID)
 		if cur, err := f.n.imp.Get(ctx, f.user, id); err != nil || cur.State != started.State {
 			t.Fatalf("after the task of the run before came again: %s %v, want %s", cur.State, err, started.State)
 		}
 		exec("UPDATE tasks SET run_after = now() WHERE id = $1", started.TaskID.UUID)
+		over(started.TaskID.UUID) // past afterEnd, so it can't take the next hold
 	}
 
 	release := hold()
 	id := f.draft(ListItem{Title: "No Such Work"})
-	next(id, StatePreview, KindPreviewList, release, func() (db.Import, error) {
+	next(id, StatePreview, release, func() (db.Import, error) {
 		return f.n.imp.Rematch(ctx, f.user, id, []string{OutcomeNotFound})
 	})
 	waitState(t, f.n.imp, f.user, id, is(StatePreview))
@@ -113,7 +108,7 @@ func TestNextRunAsSoonAsTheLastIsOver(t *testing.T) {
 	if _, err := f.st.Pool.Exec(ctx, "UPDATE import_items SET attach = 'wanted'"); err != nil {
 		t.Fatal(err)
 	}
-	next(id, StateDone, KindApply, release, func() (db.Import, error) {
+	next(id, StateDone, release, func() (db.Import, error) {
 		return f.n.imp.Attach(ctx, f.user, id)
 	})
 	waitState(t, f.n.imp, f.user, id, is(StateDone))

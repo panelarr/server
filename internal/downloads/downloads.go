@@ -592,6 +592,16 @@ func (s *Service) handleMove(ctx context.Context, t *queue.Task) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// What the run before this one moved, when the move was asked for again
+	// while it ran: the task's result counts both.
+	var before struct {
+		Moved int64 `json:"moved"`
+	}
+	if t.Result != nil {
+		if err := json.Unmarshal(t.Result, &before); err != nil {
+			return nil, queue.Permanent(err)
+		}
+	}
 	moved := int64(0)
 	if err := os.MkdirAll(s.tmpDir, 0o750); err != nil {
 		return nil, err
@@ -613,7 +623,7 @@ func (s *Service) handleMove(ctx context.Context, t *queue.Task) (any, error) {
 		}
 	}
 	s.log.InfoContext(ctx, "files moved", "component", "audit", "from", p.From, "to", p.To, "files", moved)
-	return map[string]int64{"moved": moved}, nil
+	return map[string]int64{"moved": before.Moved + moved}, nil
 }
 
 // moveOne copies a file through a local temporary copy, points its record

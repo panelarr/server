@@ -145,6 +145,10 @@ DELETE FROM work_source_matches m WHERE m.work_id = @work_id AND m.checked_at >=
   AND NOT EXISTS (SELECT 1 FROM source_series s WHERE s.work_id = m.work_id AND s.source_id = m.source_id);
 
 -- name: CancelWorkMatching :exec
+-- Locked in ID order first, as by everything that locks several tasks.
 UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
-WHERE state = 'queued' AND kind IN ('match.work', 'match.source')
-  AND (dedupe_key = 'match:' || @work_id::uuid OR starts_with(dedupe_key, 'match:' || @work_id::uuid || ':'));
+WHERE id = ANY(ARRAY(
+    SELECT t.id FROM tasks t
+    WHERE t.state = 'queued' AND t.kind IN ('match.work', 'match.source')
+      AND (t.dedupe_key = 'match:' || @work_id::uuid OR starts_with(t.dedupe_key, 'match:' || @work_id::uuid || ':'))
+    ORDER BY t.id FOR NO KEY UPDATE));

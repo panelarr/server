@@ -123,12 +123,16 @@ WHERE state = 'queued' AND run_after <= now() AND kind = @kind AND limit_key = @
 -- queue, or fail when that was their last attempt: a task that takes the
 -- server down must not come back for ever. Never those the caller holds,
 -- however late its lease renewals are.
+-- They are locked in ID order first, as by everything that locks several tasks.
 UPDATE tasks SET state = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
     last_error = CASE WHEN attempts >= max_attempts THEN @gave_up::text ELSE @interrupted::text END,
     finished_at = CASE WHEN attempts >= max_attempts THEN now() END,
     lease_until = NULL, progress = NULL, updated_at = now()
-WHERE state = 'running' AND (lease_until IS NULL OR lease_until < now())
-    AND id <> ALL(coalesce(@held::uuid[], '{}'))
+WHERE id = ANY(ARRAY(
+    SELECT t.id FROM tasks t
+    WHERE t.state = 'running' AND (t.lease_until IS NULL OR t.lease_until < now())
+        AND t.id <> ALL(coalesce(@held::uuid[], '{}'))
+    ORDER BY t.id FOR NO KEY UPDATE))
 RETURNING *;
 
 -- name: RequeueTask :one
@@ -207,15 +211,20 @@ ORDER BY created_at;
 -- the new priority on to what it queues. A check is a first one when the
 -- attach that queued it said so: a later, scheduled check of a series that
 -- was never listed isn't.
+-- The tasks are locked in ID order first, as by everything that locks
+-- several of them: a join or a cancel must not deadlock with this.
 UPDATE tasks SET priority = greatest(priority, CASE WHEN kind = 'update.series' THEN 15 ELSE 10 END),
     run_after = CASE WHEN state = 'queued' THEN least(run_after, now()) ELSE run_after END, updated_at = now()
-WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
-        SELECT 'match:' || sqlc.arg(work_id)::uuid
-        UNION ALL
-        SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = sqlc.arg(work_id)::uuid
-        UNION ALL
-        SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = sqlc.arg(work_id)::uuid))
-    AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+WHERE id = ANY(ARRAY(
+    SELECT t.id FROM tasks t
+    WHERE t.dedupe_key <> '' AND t.state IN ('queued', 'running') AND t.dedupe_key = ANY(ARRAY(
+            SELECT 'match:' || sqlc.arg(work_id)::uuid
+            UNION ALL
+            SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = sqlc.arg(work_id)::uuid
+            UNION ALL
+            SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = sqlc.arg(work_id)::uuid))
+        AND (t.kind <> 'update.series' OR t.payload ->> 'first' = 'true')
+    ORDER BY t.id FOR NO KEY UPDATE))
 RETURNING kind;
 
 -- name: WorkStartTasks :many

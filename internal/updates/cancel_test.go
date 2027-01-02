@@ -446,6 +446,56 @@ func TestStartAfterADeadlock(t *testing.T) {
 	}
 }
 
+// TestCancelLocksChecksInIDOrder: as everything that locks several tasks, or a
+// cancel could deadlock with a join or a person asking for a work.
+func TestCancelLocksChecksInIDOrder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, name := range []string{"A", "B"} {
+		f.work(name, "releasing", f.alice)
+	}
+	run := f.own(f.alice, KindFull)
+	// The one the cancel would meet first, being first in the table, gets the
+	// higher ID.
+	first, second := one[uuid.UUID](f, `SELECT id FROM tasks ORDER BY ctid LIMIT 1`), one[uuid.UUID](f, `SELECT id FROM tasks ORDER BY ctid DESC LIMIT 1`)
+	low := uuid.MustParse("00000000-0000-4000-8000-000000000001")
+	high := uuid.MustParse("ffffffff-ffff-4fff-bfff-ffffffffffff")
+	for _, c := range [][2]uuid.UUID{{first, high}, {second, low}} {
+		series := one[uuid.UUID](f, `SELECT series_id FROM update_run_items WHERE task_id = $1`, c[0])
+		// The item lets go of the check while its ID changes.
+		f.exec(`UPDATE update_run_items SET task_id = NULL WHERE series_id = $1`, series)
+		f.exec(`UPDATE tasks SET id = $2 WHERE id = $1`, c[0], c[1])
+		f.exec(`UPDATE update_run_items SET task_id = $2 WHERE series_id = $1`, series, c[1])
+	}
+	ctx := context.Background()
+	tx, err := f.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const lock = `SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE`
+	if _, err := tx.Exec(ctx, lock, low); err != nil {
+		t.Fatal(err)
+	}
+	cancelled := make(chan error, 1)
+	go func() {
+		_, err := f.s.Cancel(ctx, Viewer{UserID: f.alice}, run.ID)
+		cancelled <- err
+	}()
+	f.eventually("the cancel to wait", func() bool {
+		return one[int](f, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0
+	})
+	if _, err := tx.Exec(ctx, lock+` NOWAIT`, high); err != nil {
+		t.Errorf("the check with the higher ID was locked first: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-cancelled; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestWhoMaySeeARun, and so cancel it.
 func TestWhoMaySeeARun(t *testing.T) {
 	t.Parallel()

@@ -32,10 +32,14 @@ func (q *Queries) AllowEntry(ctx context.Context, arg AllowEntryParams) (int64, 
 
 const cancelWorkMatching = `-- name: CancelWorkMatching :exec
 UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
-WHERE state = 'queued' AND kind IN ('match.work', 'match.source')
-  AND (dedupe_key = 'match:' || $1::uuid OR starts_with(dedupe_key, 'match:' || $1::uuid || ':'))
+WHERE id = ANY(ARRAY(
+    SELECT t.id FROM tasks t
+    WHERE t.state = 'queued' AND t.kind IN ('match.work', 'match.source')
+      AND (t.dedupe_key = 'match:' || $1::uuid OR starts_with(t.dedupe_key, 'match:' || $1::uuid || ':'))
+    ORDER BY t.id FOR NO KEY UPDATE))
 `
 
+// Locked in ID order first, as by everything that locks several tasks.
 func (q *Queries) CancelWorkMatching(ctx context.Context, workID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, cancelWorkMatching, workID)
 	return err

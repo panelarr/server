@@ -69,6 +69,7 @@ type Querier interface {
 	// would look at the works as they were when it began, and cancel a task that
 	// was asked for while it worked its way there.
 	CancelRetriedTasks(ctx context.Context, ids []uuid.UUID) error
+	// Locked in ID order first, as by everything that locks several tasks.
 	CancelWorkMatching(ctx context.Context, workID uuid.UUID) error
 	ChapterFileByKey(ctx context.Context, arg ChapterFileByKeyParams) (ChapterFile, error)
 	ChapterNumbers(ctx context.Context, workID uuid.UUID) ([]ChapterNumbersRow, error)
@@ -354,6 +355,8 @@ type Querier interface {
 	// the new priority on to what it queues. A check is a first one when the
 	// attach that queued it said so: a later, scheduled check of a series that
 	// was never listed isn't.
+	// The tasks are locked in ID order first, as by everything that locks
+	// several of them: a join or a cancel must not deadlock with this.
 	HurryWorkStart(ctx context.Context, workID uuid.UUID) ([]string, error)
 	// A source's own setting and its package's.
 	ImageRetrySettingsFor(ctx context.Context, arg ImageRetrySettingsForParams) ([]ImageRetrySetting, error)
@@ -587,6 +590,9 @@ type Querier interface {
 	// A run's queued tasks, locked before CancelRetriedTasks looks at their works,
 	// in the order a join locks tasks.
 	LockRetriedTasks(ctx context.Context, retry string) ([]uuid.UUID, error)
+	// The live checks of a run, locked before DropRunChecks changes them, in ID
+	// order, as by everything that locks several tasks.
+	LockRunChecks(ctx context.Context, runID uuid.UUID) error
 	// Whoever adds a series of a source as a work of its own holds this, so that
 	// two people adding it at once share one work.
 	LockSeriesAdd(ctx context.Context, arg LockSeriesAddParams) error
@@ -710,6 +716,7 @@ type Querier interface {
 	// queue, or fail when that was their last attempt: a task that takes the
 	// server down must not come back for ever. Never those the caller holds,
 	// however late its lease renewals are.
+	// They are locked in ID order first, as by everything that locks several tasks.
 	RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error)
 	// Retry by hand: a failed or cancelled task runs again with fresh attempts,
 	// as something a person asked for, and not as a check of a run.

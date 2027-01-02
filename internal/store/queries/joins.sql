@@ -360,6 +360,14 @@ UPDATE tasks SET dedupe_key = @dedupe_key, payload = tasks.payload || @payload::
 WHERE tasks.id = @id AND NOT EXISTS (
     SELECT 1 FROM tasks o WHERE o.dedupe_key = @dedupe_key AND o.state IN ('queued', 'running') AND o.id <> tasks.id);
 
+-- name: LockOldDownloads :exec
+-- What RepointOldDownloads changes, locked first in ID order, as by
+-- everything that locks several tasks: finished ones may be pruned meanwhile.
+SELECT id FROM tasks
+WHERE kind = 'download.chapter' AND (state NOT IN ('queued', 'running') OR dedupe_key = '')
+    AND payload->>'chapter_id' = ANY((@old_ids::uuid[])::text[])
+ORDER BY id FOR UPDATE;
+
 -- name: RepointOldDownloads :exec
 -- Finished and failed downloads, so they stay listed and can be retried. Also
 -- those that have freed their key and are about to end; they stay without one.

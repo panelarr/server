@@ -37,6 +37,9 @@ func (s *Service) Cancel(ctx context.Context, v Viewer, id uuid.UUID) (db.Update
 		} else if err != nil {
 			return err
 		}
+		if err := q.LockRunChecks(ctx, id); err != nil {
+			return err
+		}
 		if _, err := q.DropRunChecks(ctx, id); err != nil {
 			return err
 		}

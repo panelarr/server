@@ -437,13 +437,16 @@ func (q *Queries) HurryTask(ctx context.Context, arg HurryTaskParams) (Task, err
 const hurryWorkStart = `-- name: HurryWorkStart :many
 UPDATE tasks SET priority = greatest(priority, CASE WHEN kind = 'update.series' THEN 15 ELSE 10 END),
     run_after = CASE WHEN state = 'queued' THEN least(run_after, now()) ELSE run_after END, updated_at = now()
-WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
-        SELECT 'match:' || $1::uuid
-        UNION ALL
-        SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = $1::uuid
-        UNION ALL
-        SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = $1::uuid))
-    AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+WHERE id = ANY(ARRAY(
+    SELECT t.id FROM tasks t
+    WHERE t.dedupe_key <> '' AND t.state IN ('queued', 'running') AND t.dedupe_key = ANY(ARRAY(
+            SELECT 'match:' || $1::uuid
+            UNION ALL
+            SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = $1::uuid
+            UNION ALL
+            SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = $1::uuid))
+        AND (t.kind <> 'update.series' OR t.payload ->> 'first' = 'true')
+    ORDER BY t.id FOR NO KEY UPDATE))
 RETURNING kind
 `
 
@@ -455,6 +458,8 @@ RETURNING kind
 // the new priority on to what it queues. A check is a first one when the
 // attach that queued it said so: a later, scheduled check of a series that
 // was never listed isn't.
+// The tasks are locked in ID order first, as by everything that locks
+// several of them: a join or a cancel must not deadlock with this.
 func (q *Queries) HurryWorkStart(ctx context.Context, workID uuid.UUID) ([]string, error) {
 	rows, err := q.db.Query(ctx, hurryWorkStart, workID)
 	if err != nil {
@@ -597,9 +602,14 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 }
 
 const pruneFinishedTasks = `-- name: PruneFinishedTasks :execrows
-DELETE FROM tasks WHERE state IN ('succeeded', 'cancelled') AND finished_at < $1
+DELETE FROM tasks WHERE id IN (
+    SELECT t.id FROM tasks t
+    WHERE t.state IN ('succeeded', 'cancelled') AND t.finished_at < $1
+    ORDER BY t.id FOR UPDATE)
 `
 
+// Locked in ID order as they are deleted, as by everything that locks
+// several tasks: a join rewrites finished downloads meanwhile.
 func (q *Queries) PruneFinishedTasks(ctx context.Context, before *time.Time) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneFinishedTasks, before)
 	if err != nil {
@@ -623,8 +633,11 @@ UPDATE tasks SET state = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE '
     last_error = CASE WHEN attempts >= max_attempts THEN $1::text ELSE $2::text END,
     finished_at = CASE WHEN attempts >= max_attempts THEN now() END,
     lease_until = NULL, progress = NULL, updated_at = now()
-WHERE state = 'running' AND (lease_until IS NULL OR lease_until < now())
-    AND id <> ALL(coalesce($3::uuid[], '{}'))
+WHERE id = ANY(ARRAY(
+    SELECT t.id FROM tasks t
+    WHERE t.state = 'running' AND (t.lease_until IS NULL OR t.lease_until < now())
+        AND t.id <> ALL(coalesce($3::uuid[], '{}'))
+    ORDER BY t.id FOR NO KEY UPDATE))
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
@@ -638,6 +651,7 @@ type RequeueExpiredTasksParams struct {
 // queue, or fail when that was their last attempt: a task that takes the
 // server down must not come back for ever. Never those the caller holds,
 // however late its lease renewals are.
+// They are locked in ID order first, as by everything that locks several tasks.
 func (q *Queries) RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error) {
 	rows, err := q.db.Query(ctx, requeueExpiredTasks, arg.GaveUp, arg.Interrupted, arg.Held)
 	if err != nil {
@@ -680,14 +694,16 @@ func (q *Queries) RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTas
 }
 
 const requeueTask = `-- name: RequeueTask :one
-UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
+UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry' - 'retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = $1 AND state IN ('failed', 'cancelled')
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 // Retry by hand: a failed or cancelled task runs again with fresh attempts,
-// as something a person asked for, and not as a check of a run.
+// as something a person asked for, and not as a check of a run or a search of
+// one that asks failed matches again ('retry'), which a later run would take
+// over and cancel.
 func (q *Queries) RequeueTask(ctx context.Context, id uuid.UUID) (Task, error) {
 	row := q.db.QueryRow(ctx, requeueTask, id)
 	var i Task

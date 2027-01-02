@@ -29,6 +29,9 @@ type Querier interface {
 	// added_at defaults to now (an import passes the date from its backup).
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
 	AddWorkAlias(ctx context.Context, arg AddWorkAliasParams) error
+	// The searches that earlier runs left queued or running at the sources, which
+	// the run named @retry takes over. Locked in the order a join locks tasks.
+	AdoptRetriedTasks(ctx context.Context, arg AdoptRetriedTasksParams) ([]string, error)
 	AllowEntry(ctx context.Context, arg AllowEntryParams) (int64, error)
 	// TryCandidate for a source with no slot free: nothing can start, so the
 	// first one found stands in line for a slot and the rest aren't read.
@@ -60,9 +63,13 @@ type Querier interface {
 	BackdateChapter(ctx context.Context, id uuid.UUID) error
 	CancelImport(ctx context.Context, arg CancelImportParams) (Import, error)
 	CancelQueuedTask(ctx context.Context, id uuid.UUID) (Task, error)
-	// Not the tasks of "pending" works: somebody asked to match those again and
-	// joined the task, which is theirs too now.
-	CancelRetriedTasks(ctx context.Context, retry string) error
+	// Of the tasks LockRetriedTasks returned, not those of "pending" works:
+	// somebody asked to match those again and joins the task, which is theirs too
+	// now. It has to be a statement of its own, after the lock: a single UPDATE
+	// would look at the works as they were when it began, and cancel a task that
+	// was asked for while it worked its way there.
+	CancelRetriedTasks(ctx context.Context, ids []uuid.UUID) error
+	// Locked in ID order first, as by everything that locks several tasks.
 	CancelWorkMatching(ctx context.Context, workID uuid.UUID) error
 	ChapterFileByKey(ctx context.Context, arg ChapterFileByKeyParams) (ChapterFile, error)
 	ChapterNumbers(ctx context.Context, workID uuid.UUID) ([]ChapterNumbersRow, error)
@@ -115,8 +122,9 @@ type Querier interface {
 	CountUpdateRuns(ctx context.Context, ids []uuid.UUID) ([]UpdateRun, error)
 	CountUserIdentitiesAtIssuer(ctx context.Context, arg CountUserIdentitiesAtIssuerParams) (int64, error)
 	CountUsers(ctx context.Context) (int64, error)
-	// Failed works at the sources whose match task waits or runs already.
-	CountWaitingMatches(ctx context.Context, sourceIds []string) (int64, error)
+	// Failed works at the sources whose match task waits or runs already, other
+	// than for the run named @retry.
+	CountWaitingMatches(ctx context.Context, arg CountWaitingMatchesParams) (int64, error)
 	// Finding pairs and asking for joins. A pair is "current" while both works
 	// are there with the entries it was found with; a work without an entry, which
 	// a person matched to the other one's, has '' there. An "asked" pair whose task
@@ -347,6 +355,8 @@ type Querier interface {
 	// the new priority on to what it queues. A check is a first one when the
 	// attach that queued it said so: a later, scheduled check of a series that
 	// was never listed isn't.
+	// The tasks are locked in ID order first, as by everything that locks
+	// several of them: a join or a cancel must not deadlock with this.
 	HurryWorkStart(ctx context.Context, workID uuid.UUID) ([]string, error)
 	// A source's own setting and its package's.
 	ImageRetrySettingsFor(ctx context.Context, arg ImageRetrySettingsForParams) ([]ImageRetrySetting, error)
@@ -573,10 +583,19 @@ type Querier interface {
 	// Serialises changes to one user's views, so the limit, the single
 	// default and the order hold under concurrent requests.
 	LockLibraryViews(ctx context.Context, userID uuid.UUID) error
+	// What RepointOldDownloads changes, locked first in ID order, as by
+	// everything that locks several tasks: finished ones may be pruned meanwhile.
+	LockOldDownloads(ctx context.Context, oldIds []uuid.UUID) error
 	// Serialises changes to many of a user's chapters of one work (marking
 	// them, placing imported reading), which would otherwise lock the same
 	// rows in different orders.
 	LockReading(ctx context.Context, arg LockReadingParams) error
+	// A run's queued tasks, locked before CancelRetriedTasks looks at their works,
+	// in the order a join locks tasks.
+	LockRetriedTasks(ctx context.Context, retry string) ([]uuid.UUID, error)
+	// The live checks of a run, locked before DropRunChecks changes them, in ID
+	// order, as by everything that locks several tasks.
+	LockRunChecks(ctx context.Context, runID uuid.UUID) error
 	// Whoever adds a series of a source as a work of its own holds this, so that
 	// two people adding it at once share one work.
 	LockSeriesAdd(ctx context.Context, arg LockSeriesAddParams) error
@@ -640,6 +659,8 @@ type Querier interface {
 	// After a chapter's file was deleted: a file kept from a joined work (see
 	// docs/joining.md) takes over.
 	PromoteSpareFile(ctx context.Context, chapterID uuid.UUID) (int64, error)
+	// Locked in ID order as they are deleted, as by everything that locks
+	// several tasks: a join rewrites finished downloads meanwhile.
 	PruneFinishedTasks(ctx context.Context, before *time.Time) (int64, error)
 	PruneJobRuns(ctx context.Context, arg PruneJobRunsParams) (int64, error)
 	// The counts of their runs stay as they were last.
@@ -700,9 +721,12 @@ type Querier interface {
 	// queue, or fail when that was their last attempt: a task that takes the
 	// server down must not come back for ever. Never those the caller holds,
 	// however late its lease renewals are.
+	// They are locked in ID order first, as by everything that locks several tasks.
 	RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error)
 	// Retry by hand: a failed or cancelled task runs again with fresh attempts,
-	// as something a person asked for, and not as a check of a run.
+	// as something a person asked for, and not as a check of a run or a search of
+	// one that asks failed matches again ('retry'), which a later run would take
+	// over and cancel.
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
 	// Items to match again: only those nothing was decided for. With
 	// unanswered, needs_choice takes those with one of these messages only.

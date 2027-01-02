@@ -1582,6 +1582,20 @@ func (q *Queries) LockJoinWorks(ctx context.Context, ids []uuid.UUID) ([]Work, e
 	return items, nil
 }
 
+const lockOldDownloads = `-- name: LockOldDownloads :exec
+SELECT id FROM tasks
+WHERE kind = 'download.chapter' AND (state NOT IN ('queued', 'running') OR dedupe_key = '')
+    AND payload->>'chapter_id' = ANY(($1::uuid[])::text[])
+ORDER BY id FOR UPDATE
+`
+
+// What RepointOldDownloads changes, locked first in ID order, as by
+// everything that locks several tasks: finished ones may be pruned meanwhile.
+func (q *Queries) LockOldDownloads(ctx context.Context, oldIds []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockOldDownloads, oldIds)
+	return err
+}
+
 const matchAttached = `-- name: MatchAttached :exec
 UPDATE work_source_matches m SET status = 'matched', message = 'attached ' || s.title
 FROM source_series s

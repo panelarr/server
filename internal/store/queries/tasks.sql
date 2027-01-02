@@ -123,18 +123,24 @@ WHERE state = 'queued' AND run_after <= now() AND kind = @kind AND limit_key = @
 -- queue, or fail when that was their last attempt: a task that takes the
 -- server down must not come back for ever. Never those the caller holds,
 -- however late its lease renewals are.
+-- They are locked in ID order first, as by everything that locks several tasks.
 UPDATE tasks SET state = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
     last_error = CASE WHEN attempts >= max_attempts THEN @gave_up::text ELSE @interrupted::text END,
     finished_at = CASE WHEN attempts >= max_attempts THEN now() END,
     lease_until = NULL, progress = NULL, updated_at = now()
-WHERE state = 'running' AND (lease_until IS NULL OR lease_until < now())
-    AND id <> ALL(coalesce(@held::uuid[], '{}'))
+WHERE id = ANY(ARRAY(
+    SELECT t.id FROM tasks t
+    WHERE t.state = 'running' AND (t.lease_until IS NULL OR t.lease_until < now())
+        AND t.id <> ALL(coalesce(@held::uuid[], '{}'))
+    ORDER BY t.id FOR NO KEY UPDATE))
 RETURNING *;
 
 -- name: RequeueTask :one
 -- Retry by hand: a failed or cancelled task runs again with fresh attempts,
--- as something a person asked for, and not as a check of a run.
-UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
+-- as something a person asked for, and not as a check of a run or a search of
+-- one that asks failed matches again ('retry'), which a later run would take
+-- over and cancel.
+UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry' - 'retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = @id AND state IN ('failed', 'cancelled')
 RETURNING *;
@@ -157,7 +163,12 @@ LIMIT @lim;
 SELECT kind, state, count(*) AS n FROM tasks GROUP BY kind, state;
 
 -- name: PruneFinishedTasks :execrows
-DELETE FROM tasks WHERE state IN ('succeeded', 'cancelled') AND finished_at < @before;
+-- Locked in ID order as they are deleted, as by everything that locks
+-- several tasks: a join rewrites finished downloads meanwhile.
+DELETE FROM tasks WHERE id IN (
+    SELECT t.id FROM tasks t
+    WHERE t.state IN ('succeeded', 'cancelled') AND t.finished_at < @before
+    ORDER BY t.id FOR UPDATE);
 
 -- name: UnclaimTask :one
 -- Back to the queue without counting the attempt (the server stopped).
@@ -207,15 +218,20 @@ ORDER BY created_at;
 -- the new priority on to what it queues. A check is a first one when the
 -- attach that queued it said so: a later, scheduled check of a series that
 -- was never listed isn't.
+-- The tasks are locked in ID order first, as by everything that locks
+-- several of them: a join or a cancel must not deadlock with this.
 UPDATE tasks SET priority = greatest(priority, CASE WHEN kind = 'update.series' THEN 15 ELSE 10 END),
     run_after = CASE WHEN state = 'queued' THEN least(run_after, now()) ELSE run_after END, updated_at = now()
-WHERE dedupe_key <> '' AND state IN ('queued', 'running') AND dedupe_key = ANY(ARRAY(
-        SELECT 'match:' || sqlc.arg(work_id)::uuid
-        UNION ALL
-        SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = sqlc.arg(work_id)::uuid
-        UNION ALL
-        SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = sqlc.arg(work_id)::uuid))
-    AND (kind <> 'update.series' OR payload ->> 'first' = 'true')
+WHERE id = ANY(ARRAY(
+    SELECT t.id FROM tasks t
+    WHERE t.dedupe_key <> '' AND t.state IN ('queued', 'running') AND t.dedupe_key = ANY(ARRAY(
+            SELECT 'match:' || sqlc.arg(work_id)::uuid
+            UNION ALL
+            SELECT 'match:' || m.work_id || ':' || m.source_id FROM work_source_matches m WHERE m.work_id = sqlc.arg(work_id)::uuid
+            UNION ALL
+            SELECT 'update:' || s.id FROM source_series s WHERE s.work_id = sqlc.arg(work_id)::uuid))
+        AND (t.kind <> 'update.series' OR t.payload ->> 'first' = 'true')
+    ORDER BY t.id FOR NO KEY UPDATE))
 RETURNING kind;
 
 -- name: WorkStartTasks :many

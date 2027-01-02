@@ -75,3 +75,16 @@ func (q *Queries) EndCancelledUpdateRun(ctx context.Context, id uuid.UUID) (Upda
 	)
 	return i, err
 }
+
+const lockRunChecks = `-- name: LockRunChecks :exec
+SELECT id FROM tasks
+WHERE run_id = $1::uuid AND state IN ('queued', 'running')
+ORDER BY id FOR NO KEY UPDATE
+`
+
+// The live checks of a run, locked before DropRunChecks changes them, in ID
+// order, as by everything that locks several tasks.
+func (q *Queries) LockRunChecks(ctx context.Context, runID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockRunChecks, runID)
+	return err
+}

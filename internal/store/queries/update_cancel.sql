@@ -2,6 +2,13 @@
 UPDATE update_runs SET state = 'cancelled', finished_at = now() WHERE id = @id AND state = 'running'
 RETURNING *;
 
+-- name: LockRunChecks :exec
+-- The live checks of a run, locked before DropRunChecks changes them, in ID
+-- order, as by everything that locks several tasks.
+SELECT id FROM tasks
+WHERE run_id = @run_id::uuid AND state IN ('queued', 'running')
+ORDER BY id FOR NO KEY UPDATE;
+
 -- name: DropRunChecks :execrows
 -- The checks of a cancelled run: those another run counts on pass to that run,
 -- queued ones are cancelled, and a running one isn't tried again when it

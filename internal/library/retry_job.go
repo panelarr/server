@@ -15,7 +15,7 @@ import (
 func (s *Service) RetryFailedJob(every time.Duration) jobs.Definition {
 	return jobs.Definition{
 		ID: "works.rematch-failed", Name: "Match again where a source failed", Group: "Library",
-		Description:    "Searches sources again for the works whose matching failed there, behind people's own actions and downloads. Where a source keeps failing, the run ends and the other works wait until it answers. Cancelling drops the searches that haven't started.",
+		Description:    "Searches sources again for the works whose matching failed there, behind people's own actions and downloads. Where a source keeps failing, the run ends and the other works wait until it answers. A run takes over what an earlier one left queued. Cancelling drops the searches that haven't started.",
 		ScheduleSource: "run by hand", Cancellable: true, Now: s.FailedMatchSummary,
 		Params: []jobs.Param{{Name: "source", Type: jobs.ParamString, Description: "ID of the one source to ask again; empty asks all of them."}},
 		Run: func(ctx context.Context, r *jobs.Run) error {

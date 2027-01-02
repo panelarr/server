@@ -70,7 +70,7 @@ Every line carries `time`, `level`, `msg`, `service` (`server`) and, where it ap
 
 ## The metadata service
 
-Panelarr's library needs the metadata service: every work is created from one of its entries. The server talks to it over gRPC with an admin-scoped key (stored encrypted). Until the service is reachable and has a provider with entries, the server reports `degraded` (still ready) and catalogue calls answer `503 meta_unavailable`; reading what's already downloaded keeps working. Admins see what's missing at `GET /api/v1/system/meta`.
+Panelarr's library needs the metadata service: every work is created from one of its entries. The server talks to it over gRPC with an admin-scoped key (stored encrypted). Until the service is reachable and has a provider with entries, the server reports `degraded` (still ready) and catalogue calls answer `503 meta_unavailable`; reading what's already downloaded keeps working. While a person waits, one call to the service is given up after 30 seconds, with the same answer; background work has limits of its own. Admins see what's missing at `GET /api/v1/system/meta`.
 
 ### Content limit
 

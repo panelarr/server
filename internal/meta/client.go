@@ -9,6 +9,8 @@ package meta
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -27,6 +29,48 @@ type Conn struct {
 	URL string
 	// APIKey is a key with the admin scope.
 	APIKey string
+}
+
+// personWait is how long one call may take while a person waits for its
+// answer: generous, for a service that is slow but working.
+const personWait = 30 * time.Second
+
+// ErrSlow: a call a person waited for was given up.
+var ErrSlow = errors.New("meta: the service didn't answer in time")
+
+type personKey struct{}
+
+// PersonWaits marks ctx as one a person waits on: each call to the metadata
+// service made with it gets a time limit (see ErrSlow). Background work isn't
+// marked, and keeps the limits of its own.
+func PersonWaits(ctx context.Context) context.Context {
+	return context.WithValue(ctx, personKey{}, true)
+}
+
+// bound puts the time limit on one call.
+type bound func(context.Context) (context.Context, context.CancelFunc)
+
+func personBound(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, personWait, ErrSlow)
+}
+
+// limitPersons limits the calls made while a person waits.
+func limitPersons(limit bound) connect.UnaryInterceptorFunc {
+	return func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			if ctx.Value(personKey{}) == nil {
+				return next(ctx, req)
+			}
+			lctx, cancel := limit(ctx)
+			defer cancel()
+			res, err := next(lctx, req)
+			// Only this limit: a shorter one of the caller's says so itself.
+			if err != nil && errors.Is(context.Cause(lctx), ErrSlow) {
+				err = fmt.Errorf("%w: %w", ErrSlow, err)
+			}
+			return res, err
+		}
+	}
 }
 
 // Client talks to one metadata service over gRPC, the canonical wire for
@@ -61,10 +105,14 @@ func newHTTPClient() *http.Client {
 
 // NewClient builds a client for conn using hc.
 func NewClient(conn Conn, hc *http.Client) *Client {
+	return newClient(conn, hc, personBound)
+}
+
+func newClient(conn Conn, hc *http.Client, limit bound) *Client {
 	base := strings.TrimRight(conn.URL, "/")
 	opts := []connect.ClientOption{
 		connect.WithGRPC(),
-		connect.WithInterceptors(bearer(conn.APIKey)),
+		connect.WithInterceptors(limitPersons(limit), bearer(conn.APIKey)),
 	}
 	return &Client{
 		Meta:         metav1connect.NewMetaServiceClient(hc, base, opts...),

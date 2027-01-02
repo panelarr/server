@@ -338,7 +338,7 @@ func (s *Service) LookupExternal(ctx context.Context, provider, id string, v Vie
 // failure at the site) with whatever code they have, so any answer but a
 // refusal of our key is the provider's.
 func lookupError(err error, provider string) error {
-	if !connect.IsWireError(err) {
+	if errors.Is(err, ErrSlow) || !connect.IsWireError(err) {
 		return err
 	}
 	switch connect.CodeOf(err) {

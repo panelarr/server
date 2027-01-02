@@ -34,14 +34,16 @@ func insertWaiting(t *testing.T, f *fixture, kind, limitKey string, n int) {
 func TestClaimsOverManyBatches(t *testing.T) {
 	t.Parallel()
 	for _, claimers := range []int{1, 3} {
-		t.Run(fmt.Sprintf("claimers=%d", claimers), func(t *testing.T) {
-			t.Parallel()
-			claimAll(t, claimers)
-		})
+		for _, inTurns := range []bool{false, true} {
+			t.Run(fmt.Sprintf("claimers=%d, in turns=%v", claimers, inTurns), func(t *testing.T) {
+				t.Parallel()
+				claimAll(t, claimers, inTurns)
+			})
+		}
 	}
 }
 
-func claimAll(t *testing.T, claimers int) {
+func claimAll(t *testing.T, claimers int, inTurns bool) {
 	t.Helper()
 	ctx := context.Background()
 	f := newFixture(t)
@@ -80,7 +82,7 @@ func claimAll(t *testing.T, claimers int) {
 		queues = append(queues, q)
 	}
 	for _, q := range queues {
-		q.Register("demo.ordered", queue.Kind{Concurrency: 8, Handler: handler})
+		q.Register("demo.ordered", queue.Kind{Concurrency: 8, InTurns: inTurns, Handler: handler})
 	}
 	// N is the place in the queue's order: priority first, then age.
 	want := make([]int, perSource)

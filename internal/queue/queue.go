@@ -8,6 +8,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,6 +79,12 @@ type Kind struct {
 	Concurrency int
 	// MaxAttempts before a task fails. Default 5.
 	MaxAttempts int
+	// InTurns has the limit keys (sources) take turns where tasks of this kind
+	// have the same priority, instead of the oldest task going first: a few
+	// sources with a long backlog would otherwise hold every place of the kind
+	// until it is done. Each key's own tasks keep their order, also towards
+	// those of other kinds.
+	InTurns bool
 	// LogAttrs gives extra fields for the "task failed" log line, from the
 	// task's payload. Keep them to identifiers: no URLs, titles or secrets.
 	LogAttrs func(payload []byte) []any
@@ -197,6 +204,8 @@ type Queue struct {
 	atKey    map[string]int       // running tasks per limit key, also those that gave their slot back
 	kept     []*limits.Key        // with a slot kept for a task (see claimIn); only Run uses it
 	half     map[string]halfPlace // of those, the ones within the half, by limit key; only Run uses it
+	turns    map[restKey]uint64   // when a key last had its turn in a kind that takes turns; only Run uses it
+	turn     uint64               // counts those turns; only Run uses it
 	wake     chan struct{}
 	wg       sync.WaitGroup
 	runCtx   context.Context //nolint:containedctx // the queue's lifetime
@@ -220,7 +229,7 @@ func New(st *store.Store, hub *events.Hub, lim *limits.Registry, m *metrics.Metr
 		st: st, hub: hub, limits: lim, metrics: m, log: log,
 		Workers: 8, Lease: 5 * time.Minute, Poll: 2 * time.Second, Backoff: DefaultBackoff, Rest: DefaultRest,
 		kinds: map[string]Kind{}, paused: map[string]bool{}, running: map[uuid.UUID]*running{}, held: map[uuid.UUID]bool{},
-		byKind: map[string]int{}, atKey: map[string]int{}, rests: map[restKey]*rest{}, wake: make(chan struct{}, 1),
+		byKind: map[string]int{}, atKey: map[string]int{}, rests: map[restKey]*rest{}, turns: map[restKey]uint64{}, wake: make(chan struct{}, 1),
 	}
 	lim.OnQueued(q.poke)
 	return q
@@ -592,6 +601,9 @@ func (q *Queue) keep(keys []*limits.Key) {
 // so they take nothing from the others. When a try is due, one of them
 // (TryCandidate) joins the candidates at its priority, and the rest stay out.
 //
+// In a kind that takes turns (Kind.InTurns), the candidates of a priority are
+// put in another order first (see takeTurns).
+//
 // It also returns the keys with a slot kept, and puts those within the half
 // into half. On an error it still returns both, to let go of them.
 func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, free int, busy map[string]int, half map[string]halfPlace) (started []claimed, kept []*limits.Key, err error) {
@@ -698,6 +710,11 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			return started, kept, err
 		}
 		more = len(cands) == claimBatch
+		if err := q.takeTurns(ctx, dbq, cands, kinds, keys, rests, func(kind string) int {
+			return q.kinds[kind].Concurrency - busy[kind] - perKind[kind]
+		}); err != nil {
+			return started, kept, err
+		}
 		// Behind what a person asked for, ahead of the other work of its
 		// priority.
 		for _, t := range tries {
@@ -749,6 +766,11 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			}
 			perKind[c.Kind]++
 			startedAt[c.LimitKey]++
+			if q.kinds[c.Kind].InTurns {
+				// Also when the claim fails after all: then the others go first.
+				q.turn++
+				q.turns[restKey{c.Kind, c.LimitKey}] = q.turn
+			}
 			started = append(started, claimed{task: t, key: key, try: try})
 		}
 	}
@@ -758,6 +780,103 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 		}
 	}
 	return started, kept, nil
+}
+
+// takeTurns changes the order of the candidates whose kind takes turns. Of those
+// with the same priority, the first is one of the key whose last turn is
+// longest ago, and so on; a key comes a second time after all others came once.
+// A turn is a task that started. Keys that had none since the server started go
+// first, the one with the oldest task before the others.
+//
+// The tasks of such a kind and priority only change places among themselves, so
+// one whose turn it is goes where the oldest of them stood. That can be before
+// an older task of another key and kind, and the oldest keeps its place for
+// later. It is never before an older task of its own key and priority that may
+// run, such as a check at the same source: where the key has one slot, each of
+// its downloads would take it first. Such a key has its turn behind that task,
+// and until then the next key has it.
+//
+// The places in a full batch may all be one key's, so the first tasks of each
+// key are looked up, as many as could start now. The candidates after them keep
+// their order.
+func (q *Queue) takeTurns(ctx context.Context, dbq *db.Queries, cands []db.Task, kinds, full []string, rests *restView, places func(kind string) int) error {
+	type group struct {
+		kind     string
+		priority int32
+	}
+	at := map[group][]int{}            // the places in cands
+	priorities := map[string][]int32{} // of each kind that takes turns
+	for i, c := range cands {
+		if !q.kinds[c.Kind].InTurns {
+			continue
+		}
+		g := group{c.Kind, c.Priority}
+		if at[g] == nil {
+			priorities[c.Kind] = append(priorities[c.Kind], c.Priority)
+		}
+		at[g] = append(at[g], i)
+	}
+	seen := make([]uuid.UUID, len(cands))
+	for i, c := range cands {
+		seen[i] = c.ID
+	}
+	for kind, ps := range priorities {
+		others := slices.DeleteFunc(slices.Clone(kinds), func(k string) bool { return k == kind })
+		first, err := dbq.FirstOfEachSource(ctx, db.FirstOfEachSourceParams{
+			Kind: kind, Priorities: ps, FullKeys: full, Each: int64(places(kind)), OtherKinds: others, Seen: seen,
+			RestKinds: rests.kinds, RestKeys: rests.keys, RestAsked: rests.asked,
+		})
+		if err != nil {
+			return err
+		}
+		for _, p := range ps {
+			type inLine struct {
+				task  db.Task
+				nth   int // of its key
+				after int // the place in cands of the last task it may not pass, or -1
+			}
+			var line []inLine
+			of, known := map[string]int{}, map[uuid.UUID]bool{}
+			// A task that isn't among the candidates comes after all of them.
+			after := func(t *db.Task) int {
+				last := -1
+				for i, c := range cands {
+					if c.ID == t.ID {
+						break
+					}
+					if c.LimitKey == t.LimitKey && c.LimitKey != "" && c.Kind != kind {
+						last = i
+					}
+				}
+				return last
+			}
+			for _, t := range first {
+				if t.Priority == p {
+					line = append(line, inLine{t, of[t.LimitKey], after(&t)})
+					of[t.LimitKey]++
+					known[t.ID] = true
+				}
+			}
+			slices.SortStableFunc(line, func(a, b inLine) int {
+				return cmp.Or(cmp.Compare(a.nth, b.nth),
+					cmp.Compare(q.turns[restKey{kind, a.task.LimitKey}], q.turns[restKey{kind, b.task.LimitKey}]))
+			})
+			places := at[group{kind, p}]
+			for _, i := range places {
+				if !known[cands[i].ID] {
+					line = append(line, inLine{task: cands[i], after: after(&cands[i])})
+				}
+			}
+			for _, i := range places {
+				// There always is one: of the tasks that stood at this place and
+				// before it, which may all come here, one is left.
+				n := slices.IndexFunc(line, func(l inLine) bool { return l.after < i })
+				cands[i] = line[n].task
+				line = slices.Delete(line, n, n+1)
+			}
+		}
+	}
+	return nil
 }
 
 func (q *Queue) start(c claimed) {

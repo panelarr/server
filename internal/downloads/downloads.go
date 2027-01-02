@@ -91,7 +91,7 @@ func NewService(st *store.Store, host *plugins.Host, storages *storage.Manager, 
 	}
 	s := &Service{st: st, host: host, storages: storages, meta: m, queue: q, limits: lim, hub: hub, log: log, tmpDir: tmpDir,
 		announce: func(uuid.UUID, ...events.Notice) {}}
-	q.Register(KindDownload, queue.Kind{Handler: s.handleDownload, Concurrency: 4, MaxAttempts: 5})
+	q.Register(KindDownload, queue.Kind{Handler: s.handleDownload, Concurrency: 4, MaxAttempts: 5, InTurns: true})
 	q.Register(KindMove, queue.Kind{Handler: s.handleMove, Concurrency: 1, MaxAttempts: 3})
 	return s
 }

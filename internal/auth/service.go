@@ -109,7 +109,7 @@ func NewService(st *store.Store, hasher *Hasher, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	s := &Service{
+	return &Service{
 		st: st, hasher: hasher, log: log, now: time.Now, sessionTTL: DefaultSessionTTL,
 		userFails:  NewFailureLimiter(userFailures, failWindow),
 		ipFails:    NewFailureLimiter(ipFailures, failWindow),
@@ -117,10 +117,6 @@ func NewService(st *store.Store, hasher *Hasher, log *slog.Logger) *Service {
 		WatchEvery: defaultWatchEvery,
 		watches:    watches{open: map[*Watch]struct{}{}, wake: make(chan struct{}, 1)},
 	}
-	if st != nil {
-		st.OnAccountsChanged(s.watches.check)
-	}
-	return s
 }
 
 // Hasher returns the password hasher.
@@ -377,6 +373,7 @@ func (s *Service) Logout(ctx context.Context, p *Principal) error {
 	if err := s.st.DeleteSession(ctx, p.SessionID); err != nil {
 		return err
 	}
+	s.RightsChanged()
 	s.audit(ctx, "logout", "user_id", p.User.ID)
 	return nil
 }
@@ -395,6 +392,7 @@ func (s *Service) DeleteSession(ctx context.Context, userID, id uuid.UUID) error
 	if n == 0 {
 		return ErrNotFound
 	}
+	s.RightsChanged()
 	return nil
 }
 
@@ -428,6 +426,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, current, nex
 	if err != nil {
 		return err
 	}
+	s.RightsChanged()
 	s.audit(ctx, "password changed", "user_id", u.ID)
 	return nil
 }
@@ -473,6 +472,7 @@ func (s *Service) DeleteAPIKey(ctx context.Context, userID, id uuid.UUID) error 
 	if n == 0 {
 		return ErrNotFound
 	}
+	s.RightsChanged()
 	s.audit(ctx, "api key revoked", "user_id", userID, "api_key_id", id)
 	return nil
 }

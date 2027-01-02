@@ -123,6 +123,7 @@ func TestEventStreamEndsWithRights(t *testing.T) {
 		if _, err := h.st.Pool.Exec(context.Background(), query, args...); err != nil {
 			h.t.Fatal(err)
 		}
+		h.auth.RightsChanged()
 	}
 	const password = "user password 1"
 	patch := func(u apigen.User, body map[string]any) {

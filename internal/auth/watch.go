@@ -22,11 +22,10 @@ import (
 //
 // One reader looks after all of them. It reads what their sessions, keys and
 // users are now, in at most two queries whatever their number, and decides by
-// the same functions as a new request. It reads at once after every change to
-// those tables in this process (store.OnAccountsChanged) and after a connection
-// was opened, when one of them runs out, and otherwise every WatchEvery. So
-// nothing that takes a right away has to know about open connections, and a
-// change nobody told of (made by another process, say) is found as well.
+// the same functions as a new request. It reads at once after
+// RightsChanged and after a connection was opened, when one of them runs out,
+// and otherwise every WatchEvery. The regular look finds a change nobody told
+// of (made by another process, say).
 
 const (
 	// defaultWatchEvery bounds how long a change nobody told of stays
@@ -89,6 +88,11 @@ func (w *Watch) end() {
 	w.all.mu.Unlock()
 	close(w.ended)
 }
+
+// RightsChanged has the rights of open connections read at once. Code that takes
+// a right away, or changes one, calls it after the commit; a forgotten call
+// leaves the connections open for up to WatchEvery (10 s).
+func (s *Service) RightsChanged() { s.watches.check() }
 
 // check has the reader read once more, also when it is reading right now. It
 // never blocks.

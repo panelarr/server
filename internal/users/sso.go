@@ -189,6 +189,7 @@ func (s *Service) SignInSSO(ctx context.Context, in SSOLogin, ci auth.ClientInfo
 		s.audit(ctx, "identity linked", "user_id", out.User.ID, "identity_id", identity, "issuer", in.Identity.Issuer, "ip", ci.IP)
 	case out.Session != nil:
 		if synced != "" {
+			s.auth.RightsChanged()
 			s.audit(ctx, "role synced from groups", "user_id", out.User.ID, "from", synced, "to", out.User.Role)
 		}
 		s.audit(ctx, "login", "method", auth.SessionOIDC, "user_id", out.User.ID, "identity_id", identity, "ip", ci.IP)
@@ -407,6 +408,7 @@ func (s *Service) Unlink(ctx context.Context, actor, userID, identityID uuid.UUI
 	if err != nil {
 		return err
 	}
+	s.auth.RightsChanged()
 	s.audit(ctx, "identity unlinked", "actor", actor, "user_id", userID, "identity_id", identityID)
 	return nil
 }

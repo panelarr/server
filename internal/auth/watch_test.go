@@ -101,11 +101,9 @@ func TestWatchFindsUntoldChange(t *testing.T) {
 	t.Parallel()
 	f := newWatchFixture(t)
 	f.svc.WatchEvery = 5 * time.Millisecond
-	told := make(chan struct{}, 1)
 	w, k := f.svc.Watch(f.session()), f.svc.Watch(f.key(nil))
 	defer w.Close()
 	defer k.Close()
-	f.st.OnAccountsChanged(func() { told <- struct{}{} })
 
 	other := f.elsewhere()
 	if err := other.DeleteSession(context.Background(), w.opened.SessionID); err != nil {
@@ -119,9 +117,6 @@ func TestWatchFindsUntoldChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.ends(k)
-	if len(told) != 0 {
-		t.Fatal("told of the other process' change: the test shows nothing")
-	}
 }
 
 // What changed between signing in and watching counts.
@@ -251,7 +246,7 @@ func TestWatchReaderStops(t *testing.T) {
 		p := f.session()
 		a, b := f.svc.Watch(p), f.svc.Watch(p)
 		a.Close()
-		if err := f.st.DeleteSession(context.Background(), p.SessionID); err != nil {
+		if err := f.svc.DeleteSession(context.Background(), p.User.ID, p.SessionID); err != nil {
 			t.Fatal(err)
 		}
 		f.ends(b)

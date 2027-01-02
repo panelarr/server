@@ -24,6 +24,7 @@ func TestTasksAreLockedInIDOrder(t *testing.T) {
 	work := uuid.New()
 	low := uuid.MustParse("00000000-0000-4000-8000-000000000001")
 	high := uuid.MustParse("ffffffff-ffff-4fff-bfff-ffffffffffff")
+	chapter := uuid.New()
 	for _, c := range []struct {
 		name, state string
 		run         func(context.Context, *store.Store) error
@@ -38,6 +39,14 @@ func TestTasksAreLockedInIDOrder(t *testing.T) {
 		{"RequeueExpiredTasks", "running", func(ctx context.Context, s *store.Store) error {
 			_, err := s.RequeueExpiredTasks(ctx, db.RequeueExpiredTasksParams{})
 			return err
+		}},
+		{"PruneFinishedTasks", "succeeded", func(ctx context.Context, s *store.Store) error {
+			ended := time.Now()
+			_, err := s.PruneFinishedTasks(ctx, &ended)
+			return err
+		}},
+		{"LockOldDownloads", "failed", func(ctx context.Context, s *store.Store) error {
+			return s.LockOldDownloads(ctx, []uuid.UUID{chapter})
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -62,12 +71,23 @@ func TestTasksAreLockedInIDOrder(t *testing.T) {
 				source string
 				age    int
 			}{{high, "p:1", 1}, {low, "p:2", 2}} {
-				// The index on kinds gives the newest first.
-				exec(`INSERT INTO tasks (id, kind, dedupe_key, state, created_at)
-					VALUES ($1, 'match.source', 'match:' || $2::text || ':' || $3::text, $4, now() - make_interval(hours => $5::int))`,
-					task.id, work, task.source, c.state, task.age)
+				// The index on kinds gives the newest first. The state and what
+				// the task is about make it one the statement takes.
+				kind := "match.source"
+				if c.name == "LockOldDownloads" {
+					kind = "download.chapter"
+				}
+				exec(`INSERT INTO tasks (id, kind, dedupe_key, payload, state, finished_at, created_at)
+					VALUES ($1, $2, 'match:' || $3::text || ':' || $4::text, jsonb_build_object('chapter_id', $5::text), $6,
+						CASE WHEN $6 IN ('succeeded', 'failed') THEN now() - interval '1 minute' END,
+						now() - make_interval(hours => $7::int))`,
+					task.id, kind, work, task.source, chapter.String(), c.state, task.age)
 			}
 
+			var began time.Time
+			if err := s.Pool.QueryRow(ctx, `SELECT now()`).Scan(&began); err != nil {
+				t.Fatal(err)
+			}
 			held, err := s.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -94,9 +114,19 @@ func TestTasksAreLockedInIDOrder(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			var changed int
-			if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE updated_at > created_at`).Scan(&changed); err != nil || changed != 2 {
-				t.Errorf("%d tasks changed %v", changed, err)
+			// Both were the statement's to take; LockOldDownloads only locks.
+			untouched := map[string]int{"LockOldDownloads": 2}[c.name]
+			var left int
+			if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE updated_at < $1`, began).Scan(&left); err != nil {
+				t.Fatal(err)
+			}
+			if c.name == "PruneFinishedTasks" {
+				if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM tasks`).Scan(&left); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if left != untouched {
+				t.Errorf("%d tasks untouched, want %d", left, untouched)
 			}
 		})
 	}

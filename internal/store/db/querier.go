@@ -583,6 +583,9 @@ type Querier interface {
 	// Serialises changes to one user's views, so the limit, the single
 	// default and the order hold under concurrent requests.
 	LockLibraryViews(ctx context.Context, userID uuid.UUID) error
+	// What RepointOldDownloads changes, locked first in ID order, as by
+	// everything that locks several tasks: finished ones may be pruned meanwhile.
+	LockOldDownloads(ctx context.Context, oldIds []uuid.UUID) error
 	// Serialises changes to many of a user's chapters of one work (marking
 	// them, placing imported reading), which would otherwise lock the same
 	// rows in different orders.
@@ -656,6 +659,8 @@ type Querier interface {
 	// After a chapter's file was deleted: a file kept from a joined work (see
 	// docs/joining.md) takes over.
 	PromoteSpareFile(ctx context.Context, chapterID uuid.UUID) (int64, error)
+	// Locked in ID order as they are deleted, as by everything that locks
+	// several tasks: a join rewrites finished downloads meanwhile.
 	PruneFinishedTasks(ctx context.Context, before *time.Time) (int64, error)
 	PruneJobRuns(ctx context.Context, arg PruneJobRunsParams) (int64, error)
 	// The counts of their runs stay as they were last.

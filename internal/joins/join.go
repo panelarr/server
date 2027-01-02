@@ -544,6 +544,7 @@ func (p *plan) joinChapters(ctx context.Context, q *db.Queries) error {
 				return q.RepointChapterAliases(ctx, db.RepointChapterAliasesParams{OldIds: olds, NewIds: news})
 			},
 			func() error { return q.AddChapterAliases(ctx, db.AddChapterAliasesParams{OldIds: olds, NewIds: news}) },
+			func() error { return q.LockOldDownloads(ctx, olds) },
 			func() error {
 				return q.RepointOldDownloads(ctx, db.RepointOldDownloadsParams{OldIds: olds, NewIds: news})
 			},

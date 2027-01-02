@@ -602,9 +602,14 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 }
 
 const pruneFinishedTasks = `-- name: PruneFinishedTasks :execrows
-DELETE FROM tasks WHERE state IN ('succeeded', 'cancelled') AND finished_at < $1
+DELETE FROM tasks WHERE id IN (
+    SELECT t.id FROM tasks t
+    WHERE t.state IN ('succeeded', 'cancelled') AND t.finished_at < $1
+    ORDER BY t.id FOR UPDATE)
 `
 
+// Locked in ID order as they are deleted, as by everything that locks
+// several tasks: a join rewrites finished downloads meanwhile.
 func (q *Queries) PruneFinishedTasks(ctx context.Context, before *time.Time) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneFinishedTasks, before)
 	if err != nil {

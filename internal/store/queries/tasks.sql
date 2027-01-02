@@ -163,7 +163,12 @@ LIMIT @lim;
 SELECT kind, state, count(*) AS n FROM tasks GROUP BY kind, state;
 
 -- name: PruneFinishedTasks :execrows
-DELETE FROM tasks WHERE state IN ('succeeded', 'cancelled') AND finished_at < @before;
+-- Locked in ID order as they are deleted, as by everything that locks
+-- several tasks: a join rewrites finished downloads meanwhile.
+DELETE FROM tasks WHERE id IN (
+    SELECT t.id FROM tasks t
+    WHERE t.state IN ('succeeded', 'cancelled') AND t.finished_at < @before
+    ORDER BY t.id FOR UPDATE);
 
 -- name: UnclaimTask :one
 -- Back to the queue without counting the attempt (the server stopped).

@@ -214,6 +214,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	dl := downloads.NewService(st, host, storages, metaSvc, q, lim, hub, filepath.Join(cfg.DataDir, ".tmp"), logging.Component(log, "downloads"))
 	rdr.SetFiles(dl)
 	chs.OnNewChapters(dl.NewChapters)
+	dl.SetAnnouncer(lib.Announce)
 	imp := importer.NewService(st, lib, metaSvc, host, q, hub, importer.Options{TempDir: filepath.Join(cfg.DataDir, ".tmp")}, logging.Component(log, "importer"))
 	// Imported reading that waited for a work's chapters is placed when
 	// they are rebuilt.
@@ -233,6 +234,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	jn := joins.NewService(st, chs, hub, metaSvc.HideUnknown, logging.Component(log, "joins"))
 	jn.SetCatalog(lib)
 	jn.SetQueue(q)
+	jn.SetAnnouncer(lib.Announce)
 	lib.OnMerged(jn.Merged)
 	lib.SetJoiner(jn)
 	// Finish joins that a stopped process left without their last step.

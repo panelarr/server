@@ -3761,11 +3761,11 @@ paths:
         | `job.started`, `job.progress`, `job.done`, `job.failed` | admins | `JobEvent` |
         | `plugin.health` | admins | `PluginEvent` (after each check of a plugin; refetch it for its sources) |
         | `work.updated` | everyone who may see the work (role, rating ceiling, allowed sources and the instance's limits, as they are when it is sent) | `WorkEvent` |
-        | `chapters.new` | admins, the work's followers | `WorkEvent` (`new`) |
-        | `chapter.downloaded` | admins, the work's followers | `WorkEvent` (`chapter_id`) |
+        | `chapters.new` | admins and the work's followers, each only while they may see the work | `WorkEvent` (`new`) |
+        | `chapter.downloaded` | admins and the work's followers, each only while they may see the work | `WorkEvent` (`chapter_id`) |
         | `updates.run` | the user whose library the run updates; admins, when it is for everyone | `UpdateRunEvent` (at most once a second for each run) |
         | `library.changed` | the user | `WorkEvent` |
-        | `work.joined` | admins, the followers of either work, and who asked for it | `WorkJoinedEvent` (`work_id` is now `into`) |
+        | `work.joined` | admins, the followers of either work, and who asked for it, each only while they may see the work that stayed | `WorkJoinedEvent` (`work_id` is now `into`) |
         | `progress.synced` | the user (all devices) | `WorkEvent` (`chapter_id`, `page`, `completed` when a place was saved; only `work_id` after chapters were marked read or unread, also a single one, and after an import placed reading that waited: fetch the work's progress again) |
         | `bookmarks.changed` | the user (all devices) | `WorkEvent` |
         | `library_views.changed` | the user (all devices) | `LibraryViewsEvent` |

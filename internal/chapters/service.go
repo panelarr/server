@@ -581,15 +581,16 @@ func (s *Service) unify(ctx context.Context, workID uuid.UUID, quiet bool, recor
 }
 
 func (s *Service) publish(ctx context.Context, workID uuid.UUID, added int) {
-	ids, err := s.st.LibraryUserIDs(ctx, workID)
-	if err != nil {
-		s.log.WarnContext(ctx, "library users", "work", workID, "err", err)
-	}
-	to := events.Audience{Admins: true, Users: ids}
+	var notices []events.Notice
 	if added > 0 {
-		s.hub.Publish("chapters.new", map[string]any{"work_id": workID, "new": added}, to)
+		ids, err := s.st.LibraryUserIDs(ctx, workID)
+		if err != nil {
+			s.log.WarnContext(ctx, "library users", "work", workID, "err", err)
+		}
+		notices = append(notices, events.Notice{Type: "chapters.new", Data: map[string]any{"work_id": workID, "new": added},
+			To: events.Audience{Admins: true, Users: ids}})
 	}
-	s.announce(workID, events.Notice{Type: "work.updated", Data: map[string]any{"work_id": workID}, To: events.Audience{All: true}})
+	s.announce(workID, append(notices, events.Notice{Type: "work.updated", Data: map[string]any{"work_id": workID}, To: events.Audience{All: true}})...)
 }
 
 // Pin forces a variant for a chapter (nil unpins), then re-chooses.

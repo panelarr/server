@@ -60,6 +60,7 @@ type harness struct {
 	metrics *metrics.Metrics
 	queue   *queue.Queue
 	chs     *chapters.Service
+	lib     *library.Service
 	jobs    *jobs.Manager
 	updates *updates.Service
 	hub     *events.Hub
@@ -156,6 +157,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	dl := downloads.NewService(st, host, storages, m, q, lim, hub, filepath.Join(dataDir, ".tmp"), nil)
 	rdr.SetFiles(dl)
 	chs.OnNewChapters(dl.NewChapters)
+	dl.SetAnnouncer(lib.Announce)
 	// A read gate of its own: tests in parallel don't wait on each other.
 	gate := importer.NewReadGate()
 	imp := importer.NewService(st, lib, m, host, q, hub, importer.Options{TempDir: t.TempDir(), Gate: gate, GateWait: 50 * time.Millisecond}, nil)
@@ -163,6 +165,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	jn := joins.NewService(st, chs, hub, m.HideUnknown, nil)
 	jn.SetCatalog(lib)
 	jn.SetQueue(q)
+	jn.SetAnnouncer(lib.Announce)
 	lib.OnMerged(jn.Merged)
 	lib.SetJoiner(jn)
 	jm := jobs.NewManager(st, hub, nil, nil)
@@ -234,7 +237,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &harness{t: t, st: st, auth: a, users: u, meta: m, metrics: deps.Metrics, queue: q, chs: chs, jobs: jm, updates: up, hub: hub, srv: srv, release: release, dataDir: dataDir, gate: gate, limits: lim}
+	return &harness{t: t, st: st, auth: a, users: u, meta: m, metrics: deps.Metrics, queue: q, chs: chs, lib: lib, jobs: jm, updates: up, hub: hub, srv: srv, release: release, dataDir: dataDir, gate: gate, limits: lim}
 }
 
 // client is an API client that keeps cookies, sends the CSRF token it was

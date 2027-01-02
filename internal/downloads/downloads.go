@@ -69,6 +69,14 @@ type Service struct {
 	log      *slog.Logger
 	// tmpDir holds archives while they are built.
 	tmpDir string
+	// announce sends events about a work to those who may see it.
+	announce func(workID uuid.UUID, notices ...events.Notice)
+}
+
+// SetAnnouncer sets how events about a work reach those who may see it; until
+// then they are sent to nobody.
+func (s *Service) SetAnnouncer(f func(workID uuid.UUID, notices ...events.Notice)) {
+	s.announce = f
 }
 
 // NewService returns the service and registers its task kinds on q.
@@ -81,7 +89,8 @@ func NewService(st *store.Store, host *plugins.Host, storages *storage.Manager, 
 	if lim == nil {
 		lim = limits.NewRegistry()
 	}
-	s := &Service{st: st, host: host, storages: storages, meta: m, queue: q, limits: lim, hub: hub, log: log, tmpDir: tmpDir}
+	s := &Service{st: st, host: host, storages: storages, meta: m, queue: q, limits: lim, hub: hub, log: log, tmpDir: tmpDir,
+		announce: func(uuid.UUID, ...events.Notice) {}}
 	q.Register(KindDownload, queue.Kind{Handler: s.handleDownload, Concurrency: 4, MaxAttempts: 5})
 	q.Register(KindMove, queue.Kind{Handler: s.handleMove, Concurrency: 1, MaxAttempts: 3})
 	return s
@@ -371,8 +380,8 @@ func (s *Service) publishDownloaded(ctx context.Context, workID, chapterID uuid.
 	if err != nil {
 		s.log.WarnContext(ctx, "library users", "work", workID, "err", err)
 	}
-	s.hub.Publish("chapter.downloaded", map[string]any{"work_id": workID, "chapter_id": chapterID},
-		events.Audience{Admins: true, Users: ids})
+	s.announce(workID, events.Notice{Type: "chapter.downloaded", Data: map[string]any{"work_id": workID, "chapter_id": chapterID},
+		To: events.Audience{Admins: true, Users: ids}})
 }
 
 var ageRatings = map[string]string{

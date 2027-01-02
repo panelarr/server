@@ -166,6 +166,12 @@ func TestAutomatic(t *testing.T) {
 	run(t, f.q)
 	sub := f.svc.hub.Subscribe(events.Viewer{Admin: true})
 	defer sub.Close()
+	// Who may see the work is judged by the library, which this test has not.
+	f.svc.SetAnnouncer(func(_ uuid.UUID, notices ...events.Notice) {
+		for _, n := range notices {
+			f.svc.hub.Publish(n.Type, n.Data, n.To)
+		}
+	})
 	if err := f.svc.SetAutomatic(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}

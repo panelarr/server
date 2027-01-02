@@ -37,6 +37,7 @@ func newPairFixture(t *testing.T) *pairFixture {
 	t.Helper()
 	f := &pairFixture{libraryFixture: newLibraryFixture(t)}
 	f.svc = joins.NewService(f.h.st, f.h.chs, f.h.hub, func(context.Context) bool { return false }, nil)
+	f.svc.SetAnnouncer(f.h.lib.Announce)
 	add := func(c *client, entry string) uuid.UUID {
 		return call[apigen.LibraryEntry](c, http.MethodPost, "/api/v1/library", map[string]string{"entry_id": entry}, 201).Work.Id
 	}

@@ -106,7 +106,7 @@ For users with `may_manage_matches` ([matching.md](matching.md#matching-it-later
 
 ## Events about works
 
-`GET /events` sends `work.updated` to everyone connected who may see the work, by the rule `GET /works/{id}` answers with, followers or not. Who that is, is read when the event is sent, so a lowered limit or a disabled account counts from the next event on; if it can't be read, nobody is told. The events go out just after the change, without holding it up, and they aren't replayed: on reconnecting, refetch what you show.
+`GET /events` sends `work.updated` to everyone connected who may see the work, by the rule `GET /works/{id}` answers with, followers or not. `chapters.new`, `chapter.downloaded` and `work.joined` go to those listed for them in the API description, also only while they may see the work. Who that is, is read when the event is sent, so a lowered limit or a disabled account counts from the next event on; if it can't be read, nobody is told. The events go out just after the change, without holding it up, and they aren't replayed: on reconnecting, refetch what you show.
 
 The cost grows with the people connected, not with the accounts: nothing is read while no stream is open, and otherwise each event takes the same few queries, returning a row for each connected person. A client that refetches its lists on `work.updated`, as the web app does, refetches for every work that changes which its user may see, so a check of many works keeps every open page busy.
 

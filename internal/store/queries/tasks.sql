@@ -34,6 +34,30 @@ ORDER BY priority DESC, run_after, created_at
 LIMIT @lim
 FOR UPDATE SKIP LOCKED;
 
+-- name: FirstOfEachSource :many
+-- The first few due tasks of a kind at each limit key and priority, in the
+-- order of ClaimCandidates and with the same ones left out, for the keys to
+-- take turns. It reads and sorts every due task of the kind once, by the bytes
+-- of the key, as comparing by a language's rules takes longer. Like the other queries
+-- of a claim it waits for no lock, so it may lock in any order: a task that is
+-- locked or taken meanwhile is missing from the answer.
+SELECT * FROM tasks
+WHERE id = ANY(ARRAY(
+        SELECT ranked.id FROM (
+            SELECT t.id, row_number() OVER (PARTITION BY t.priority, t.limit_key COLLATE "C" ORDER BY t.run_after, t.created_at) AS place
+            FROM tasks t
+            WHERE t.state = 'queued' AND t.run_after <= now() AND t.kind = @kind AND t.priority = ANY(@priorities::integer[])
+                AND t.limit_key <> ALL(coalesce(@full_keys::text[], '{}'))
+                AND NOT EXISTS (
+                    SELECT 1 FROM (SELECT unnest(@rest_kinds::text[]) AS kind, unnest(@rest_keys::text[]) AS limit_key,
+                                          unnest(@rest_asked::timestamptz[]) AS asked) AS rests
+                    WHERE rests.kind = t.kind AND rests.limit_key = t.limit_key
+                        AND (t.priority <= 0 OR t.updated_at <= rests.asked))) AS ranked
+        WHERE ranked.place <= @each::bigint))
+    AND state = 'queued' AND run_after <= now()
+ORDER BY priority DESC, run_after, created_at
+FOR UPDATE SKIP LOCKED;
+
 -- name: TryCandidate :one
 -- The task that tries whether a source at rest answers again: any waiting one
 -- that hasn't failed, or any of those that have when all did. Not the first

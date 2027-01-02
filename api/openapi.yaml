@@ -3760,7 +3760,7 @@ paths:
         | `task.queued`, `task.started`, `task.progress`, `task.updated` | admins, the task's requester | `TaskEvent` |
         | `job.started`, `job.progress`, `job.done`, `job.failed` | admins | `JobEvent` |
         | `plugin.health` | admins | `PluginEvent` (after each check of a plugin; refetch it for its sources) |
-        | `work.updated` | admins, the work's followers, and who changed its match to the catalogue | `WorkEvent` |
+        | `work.updated` | everyone who may see the work (role, rating ceiling, allowed sources and the instance's limits, as they are when it is sent) | `WorkEvent` |
         | `chapters.new` | admins, the work's followers | `WorkEvent` (`new`) |
         | `chapter.downloaded` | admins, the work's followers | `WorkEvent` (`chapter_id`) |
         | `updates.run` | the user whose library the run updates; admins, when it is for everyone | `UpdateRunEvent` (at most once a second for each run) |

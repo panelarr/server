@@ -450,7 +450,8 @@ func TestUnmatchedIsLikeUnrated(t *testing.T) {
 			}
 			settings("pornographic", false)
 
-			// Events of a work go to those who follow it, and to admins.
+			// New chapters are told to those who follow the work, and to
+			// admins; that it changed, to everyone who may see it.
 			for which, s := range subjects {
 				release(s.se, 5)
 				trigger := func() {
@@ -461,7 +462,7 @@ func TestUnmatchedIsLikeUnrated(t *testing.T) {
 				}
 				waitQuiet(t, f.h)
 				release(s.se, 6)
-				if got := readEventsUntil(t, users["safe"], func([]string) bool { return false }, trigger); len(got) != 1 {
+				if got := readEventsUntil(t, users["safe"], func(types []string) bool { return types[len(types)-1] == "work.updated" }, trigger); !slices.Equal(got, []string{"ready", "work.updated"}) {
 					t.Errorf("%s: a stranger's events %v", which, got)
 				}
 				waitQuiet(t, f.h)

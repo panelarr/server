@@ -192,6 +192,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer, getenv 
 	lib := library.NewService(st, metaSvc, host, q, lim, hub, logging.Component(log, "library"))
 	chs := chapters.NewService(st, host, q, lim, hub, logging.Component(log, "chapters"))
 	lib.SetChapterHooks(chs)
+	chs.SetAnnouncer(lib.Announce)
 	host.SetSourcesChanged(chs.SourcesChanged)
 	host.RegisterPackageTasks(q)
 	netSvc := network.New(st, box, logging.Component(log, "network"))

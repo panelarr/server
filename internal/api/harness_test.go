@@ -139,6 +139,7 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	lib := library.NewService(st, m, host, q, lim, hub, nil)
 	chs := chapters.NewService(st, host, q, lim, hub, nil)
 	lib.SetChapterHooks(chs)
+	chs.SetAnnouncer(lib.Announce)
 	host.SetSourcesChanged(chs.SourcesChanged)
 	host.RegisterPackageTasks(q)
 	netSvc := network.New(st, box, nil)

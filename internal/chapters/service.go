@@ -66,6 +66,14 @@ type Service struct {
 	onNew  func(ctx context.Context, workID uuid.UUID, chapterIDs []uuid.UUID)
 	// unified run after a work's chapters were rebuilt.
 	unified []func(ctx context.Context, workID uuid.UUID)
+	// announce sends events about a work to those who may see it.
+	announce func(workID uuid.UUID, notices ...events.Notice)
+}
+
+// SetAnnouncer sets how events about a work reach those who may see it; until
+// then they are sent to nobody.
+func (s *Service) SetAnnouncer(f func(workID uuid.UUID, notices ...events.Notice)) {
+	s.announce = f
 }
 
 // OnUnified adds what happens after a work's chapters were rebuilt (from
@@ -89,7 +97,8 @@ func NewService(st *store.Store, host *plugins.Host, q *queue.Queue, lim *limits
 	if lim == nil {
 		lim = limits.NewRegistry()
 	}
-	s := &Service{st: st, host: host, queue: q, limits: lim, hub: hub, log: log}
+	s := &Service{st: st, host: host, queue: q, limits: lim, hub: hub, log: log,
+		announce: func(uuid.UUID, ...events.Notice) {}}
 	q.Register(KindUpdateSeries, queue.Kind{Handler: s.handleUpdateSeries, Concurrency: updateConcurrency, MaxAttempts: UpdateAttempts, LogAttrs: updateLogAttrs})
 	return s
 }
@@ -580,7 +589,7 @@ func (s *Service) publish(ctx context.Context, workID uuid.UUID, added int) {
 	if added > 0 {
 		s.hub.Publish("chapters.new", map[string]any{"work_id": workID, "new": added}, to)
 	}
-	s.hub.Publish("work.updated", map[string]any{"work_id": workID}, to)
+	s.announce(workID, events.Notice{Type: "work.updated", Data: map[string]any{"work_id": workID}, To: events.Audience{All: true}})
 }
 
 // Pin forces a variant for a chapter (nil unpins), then re-chooses.

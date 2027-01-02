@@ -98,6 +98,12 @@ var (
 	mailHost = regexp.MustCompile(`^[\p{L}\p{N}.-]+\.\p{L}{2,}[.:]*$`)
 )
 
+// keys and headers find the matches of keyPattern and headerPattern.
+var (
+	keys    = newAfterNames(keyPattern, nameRunes{brackets: true}, '=')
+	headers = newAfterNames(headerPattern, nameRunes{}, ':')
+)
+
 // secretWords are what the name of a parameter or a quoted key holds when its
 // value is a secret.
 const secretWords = `token|key|secret|pass|pwd|auth|sig|session|cookie|credential`
@@ -107,6 +113,10 @@ var (
 	// authPattern looks for.
 	namingWords = strings.Split(secretWords, "|")
 	authSchemes = []string{"bearer", "basic"}
+	// cookieWords and shortWords are what the names that cookiePattern and
+	// shortPattern find hold.
+	cookieWords = []string{"cookie"}
+	shortWords  = []string{"key", "pass", "pwd", "credentials"}
 	// harmlessNames hold one of secretWords and name no secret.
 	harmlessNames = []string{"author", "authors", "keyword", "keywords", "monkey", "monkeys"}
 	secretName    = regexp.MustCompile(`(?i)` + secretWords)
@@ -152,16 +162,18 @@ func Clean(msg string) string {
 	// Credentials go before URLs: a password may look like the start of one.
 	// They need an "@", and URLs two slashes, either perhaps percent-encoded.
 	if strings.ContainsAny(msg, "@%") {
-		msg = credentialPattern.ReplaceAllStringFunc(msg, hideCredential)
+		msg = replaceInWords(msg, credentialPattern, mayHoldCredential, hideCredential)
 	}
 	if strings.ContainsAny(msg, "/%") {
-		msg = urlPattern.ReplaceAllStringFunc(msg, hideURL)
+		msg = replaceInWords(msg, urlPattern, mayHoldURL, hideURL)
 	}
 	// Before keys: in "auth=Bearer x" the value is "x".
 	msg = hideAfter(msg, authSchemes, authPattern, authValue)
-	msg = hideAfter(msg, namingWords, keyPattern, keyValue)
-	msg = hideAfter(msg, namingWords, headerPattern, headerValue)
-	msg = hideAfter(msg, namingWords, shortPattern, shortValue)
+	msg = hideAfter(msg, namingWords, keys, keyValue)
+	msg = hideAfter(msg, namingWords, headers, headerValue)
+	if named(msg, shortWords) {
+		msg = hideAfter(msg, shortWords, shortPattern, shortValue)
+	}
 	// Last: a value found here may end where one of the rules above still
 	// needs to read on.
 	msg = hideAfter(msg, namingWords, encodedKeyPattern, encodedKeyValue)
@@ -170,7 +182,7 @@ func Clean(msg string) string {
 
 // hideCookies hides all that follows the first cookie header.
 func hideCookies(msg string) string {
-	if !holds(msg, namingWords) {
+	if !named(msg, cookieWords) {
 		return msg
 	}
 	for _, m := range cookiePattern.FindAllStringSubmatchIndex(msg, -1) {
@@ -229,12 +241,17 @@ func reach(rest string, from, to int) int {
 	return to
 }
 
+// finder finds the matches of a pattern, as a *regexp.Regexp does.
+type finder interface {
+	FindAllStringSubmatchIndex(msg string, n int) [][]int
+}
+
 // hideAfter hides a part of what follows each match of pattern. Every match
 // holds one of words. value is given the name the pattern's group found, if it
 // has one, and what stands before and after the match; it returns where in the
 // latter the secret starts and ends, an empty span for none. A match inside
 // what is already hidden is passed over, so this reads msg once.
-func hideAfter(msg string, words []string, pattern *regexp.Regexp, value func(name, before, rest string) (int, int)) string {
+func hideAfter(msg string, words []string, pattern finder, value func(name, before, rest string) (int, int)) string {
 	if !holds(msg, words) {
 		return msg
 	}

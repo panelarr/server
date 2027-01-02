@@ -60,9 +60,12 @@ type Querier interface {
 	BackdateChapter(ctx context.Context, id uuid.UUID) error
 	CancelImport(ctx context.Context, arg CancelImportParams) (Import, error)
 	CancelQueuedTask(ctx context.Context, id uuid.UUID) (Task, error)
-	// Not the tasks of "pending" works: somebody asked to match those again and
-	// joined the task, which is theirs too now.
-	CancelRetriedTasks(ctx context.Context, retry string) error
+	// Of the tasks LockRetriedTasks returned, not those of "pending" works:
+	// somebody asked to match those again and joins the task, which is theirs too
+	// now. It has to be a statement of its own, after the lock: a single UPDATE
+	// would look at the works as they were when it began, and cancel a task that
+	// was asked for while it worked its way there.
+	CancelRetriedTasks(ctx context.Context, ids []uuid.UUID) error
 	CancelWorkMatching(ctx context.Context, workID uuid.UUID) error
 	ChapterFileByKey(ctx context.Context, arg ChapterFileByKeyParams) (ChapterFile, error)
 	ChapterNumbers(ctx context.Context, workID uuid.UUID) ([]ChapterNumbersRow, error)
@@ -577,6 +580,9 @@ type Querier interface {
 	// them, placing imported reading), which would otherwise lock the same
 	// rows in different orders.
 	LockReading(ctx context.Context, arg LockReadingParams) error
+	// A run's queued tasks, locked before CancelRetriedTasks looks at their works,
+	// in the order a join locks tasks.
+	LockRetriedTasks(ctx context.Context, retry string) ([]uuid.UUID, error)
 	// Whoever adds a series of a source as a work of its own holds this, so that
 	// two people adding it at once share one work.
 	LockSeriesAdd(ctx context.Context, arg LockSeriesAddParams) error

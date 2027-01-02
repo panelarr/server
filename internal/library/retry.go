@@ -121,7 +121,7 @@ func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.D
 	asked := map[string]int{}
 	cancelled := func() {
 		if stop != nil && errors.Is(context.Cause(ctx), stop) {
-			if err := s.st.CancelRetriedTasks(context.WithoutCancel(ctx), retry); err != nil {
+			if err := s.cancelRetried(context.WithoutCancel(ctx), retry); err != nil {
 				s.log.Warn("cancel asking again", "err", err)
 			}
 		}
@@ -175,6 +175,19 @@ func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.D
 		case <-tick.C:
 		}
 	}
+}
+
+// cancelRetried cancels a run's queued searches, except those a person has
+// asked for since. The tasks are locked first: who asks for one of them from
+// then on waits, finds it cancelled and queues another.
+func (s *Service) cancelRetried(ctx context.Context, retry string) error {
+	return s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		ids, err := q.LockRetriedTasks(ctx, retry)
+		if err != nil {
+			return err
+		}
+		return q.CancelRetriedTasks(ctx, ids)
+	})
 }
 
 // retryProgress counts a run's tasks; a source without any is left out.

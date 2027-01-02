@@ -51,10 +51,20 @@ SELECT (payload->>'source_id')::text AS source_id, state,
 FROM tasks WHERE kind = 'match.source' AND payload->>'retry' = @retry::text
 GROUP BY 1, 2, 3;
 
--- name: CancelRetriedTasks :exec
--- Not the tasks of "pending" works: somebody asked to match those again and
--- joined the task, which is theirs too now.
-UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
+-- name: LockRetriedTasks :many
+-- A run's queued tasks, locked before CancelRetriedTasks looks at their works,
+-- in the order a join locks tasks.
+SELECT id FROM tasks
 WHERE kind = 'match.source' AND state = 'queued' AND payload->>'retry' = @retry::text
+ORDER BY id FOR NO KEY UPDATE;
+
+-- name: CancelRetriedTasks :exec
+-- Of the tasks LockRetriedTasks returned, not those of "pending" works:
+-- somebody asked to match those again and joins the task, which is theirs too
+-- now. It has to be a statement of its own, after the lock: a single UPDATE
+-- would look at the works as they were when it began, and cancel a task that
+-- was asked for while it worked its way there.
+UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
+WHERE id = ANY(@ids::uuid[])
     AND NOT EXISTS (SELECT 1 FROM work_source_matches m WHERE m.status = 'pending'
         AND m.work_id = (payload->>'work_id')::uuid AND m.source_id = payload->>'source_id');

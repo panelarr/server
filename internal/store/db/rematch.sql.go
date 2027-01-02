@@ -14,15 +14,18 @@ import (
 
 const cancelRetriedTasks = `-- name: CancelRetriedTasks :exec
 UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
-WHERE kind = 'match.source' AND state = 'queued' AND payload->>'retry' = $1::text
+WHERE id = ANY($1::uuid[])
     AND NOT EXISTS (SELECT 1 FROM work_source_matches m WHERE m.status = 'pending'
         AND m.work_id = (payload->>'work_id')::uuid AND m.source_id = payload->>'source_id')
 `
 
-// Not the tasks of "pending" works: somebody asked to match those again and
-// joined the task, which is theirs too now.
-func (q *Queries) CancelRetriedTasks(ctx context.Context, retry string) error {
-	_, err := q.db.Exec(ctx, cancelRetriedTasks, retry)
+// Of the tasks LockRetriedTasks returned, not those of "pending" works:
+// somebody asked to match those again and joins the task, which is theirs too
+// now. It has to be a statement of its own, after the lock: a single UPDATE
+// would look at the works as they were when it began, and cancel a task that
+// was asked for while it worked its way there.
+func (q *Queries) CancelRetriedTasks(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, cancelRetriedTasks, ids)
 	return err
 }
 
@@ -145,6 +148,34 @@ func (q *Queries) FailedMatches(ctx context.Context, sourceIds []string) ([]Fail
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockRetriedTasks = `-- name: LockRetriedTasks :many
+SELECT id FROM tasks
+WHERE kind = 'match.source' AND state = 'queued' AND payload->>'retry' = $1::text
+ORDER BY id FOR NO KEY UPDATE
+`
+
+// A run's queued tasks, locked before CancelRetriedTasks looks at their works,
+// in the order a join locks tasks.
+func (q *Queries) LockRetriedTasks(ctx context.Context, retry string) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockRetriedTasks, retry)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

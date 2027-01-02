@@ -420,6 +420,111 @@ func TestRetryCancelKeepsRematch(t *testing.T) {
 	}
 }
 
+// TestRetryCancelKeepsAPressDuringIt: a person's "match again" that arrives
+// while the run is cancelling its searches keeps theirs, or queues it anew.
+func TestRetryCancelKeepsAPressDuringIt(t *testing.T) {
+	t.Parallel()
+	f, _ := newOutage(t)
+	ctx := context.Background()
+	failedWorks(t, f, 2, upSource)
+	theirs := f.numbered(t, 1)
+	if err := f.q.SetPaused(library.KindMatchSource, true); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	done := startRetry(runCtx, f, upSource)
+	eventually(t, "the searches to be queued", func() bool { return f.count(t, liveSearches) == 2 })
+
+	// Holds the cancel after it has begun, and so after what it sees of the
+	// works is settled.
+	gate, err := f.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gate.Rollback(ctx) })
+	if _, err := gate.Exec(ctx, `SELECT pg_advisory_xact_lock(1)`); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `CREATE FUNCTION hold_cancel() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN
+			IF current_query() LIKE '-- name: CancelRetriedTasks %' THEN PERFORM pg_advisory_xact_lock(1); END IF;
+			RETURN NULL;
+		END $$`)
+	f.exec(t, `CREATE TRIGGER hold_cancel BEFORE UPDATE ON tasks FOR EACH STATEMENT EXECUTE FUNCTION hold_cancel()`)
+	waits := func(query string) bool {
+		return f.count(t, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND query LIKE '-- name: ' || $1 || ' %'`, query) > 0
+	}
+	cancel(jobs.ErrCancelled)
+	eventually(t, "the cancel to wait", func() bool { return waits("CancelRetriedTasks") })
+
+	press, err := f.lib.Rematch(ctx, theirs, f.admin(t).UserID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pressed := func() bool {
+		return f.count(t, `SELECT count(*) FROM tasks WHERE id = $1 AND state = 'succeeded'`, press.ID) == 1
+	}
+	// It has asked for the run's search: done, or waiting for the cancel.
+	eventually(t, "the press to reach the run's search", func() bool { return pressed() || waits("HurryTask") })
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("%+v %v", r.out, r.err)
+	}
+	eventually(t, "the press to be done", pressed)
+	if n := f.count(t, liveSearches+` AND payload->>'work_id' = $1 AND limit_key = $2`, theirs.String(), "source:"+upSource); n != 1 {
+		t.Errorf("%d searches for what the person asked for", n)
+	}
+	if n := f.count(t, liveSearches+` AND payload->>'work_id' = $1`, f.numbered(t, 2).String()); n != 0 {
+		t.Errorf("%d of the run's own searches were kept", n)
+	}
+}
+
+// TestRetryOneSource: asked about one source, a run leaves the others alone,
+// also those that are on.
+func TestRetryOneSource(t *testing.T) {
+	t.Parallel()
+	f, o := newOutage(t)
+	failedWorks(t, f, 4, upSource, downSource)
+	r := <-startRetry(context.Background(), f, upSource)
+	if got := bySource(t, r.out, upSource); r.err != nil || len(r.out) != 1 || got.Asked != 2 {
+		t.Errorf("%+v %v", r.out, r.err)
+	}
+	if n := f.count(t, failedAt, downSource); n != 2 || len(o.searches("2001")) != 0 {
+		t.Errorf("the other source was asked: %d still failed there", n)
+	}
+}
+
+// TestRetrySourceTurnedOff: searches whose source is turned off while they
+// wait have asked nothing: skipped, not failed.
+func TestRetrySourceTurnedOff(t *testing.T) {
+	t.Parallel()
+	f, o := newOutage(t)
+	ctx := context.Background()
+	failedWorks(t, f, 2, upSource)
+	if err := f.q.SetPaused(library.KindMatchSource, true); err != nil {
+		t.Fatal(err)
+	}
+	done := startRetry(ctx, f, upSource)
+	eventually(t, "the searches to be queued", func() bool { return f.count(t, liveSearches) == 2 })
+	if _, err := f.host.SetSourceEnabled(ctx, upSource, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.SetPaused(library.KindMatchSource, false); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if got := bySource(t, r.out, upSource); r.err != nil || got.Skipped != 2 || got.Failed != 0 {
+		t.Errorf("%+v %v", got, r.err)
+	}
+	if len(o.searches("1001")) != 0 {
+		t.Error("a source that is off was searched")
+	}
+}
+
 // TestRetryDeletedWork: a work deleted while it waits didn't fail.
 func TestRetryDeletedWork(t *testing.T) {
 	t.Parallel()

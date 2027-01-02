@@ -137,8 +137,10 @@ RETURNING *;
 
 -- name: RequeueTask :one
 -- Retry by hand: a failed or cancelled task runs again with fresh attempts,
--- as something a person asked for, and not as a check of a run.
-UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
+-- as something a person asked for, and not as a check of a run or a search of
+-- one that asks failed matches again ('retry'), which a later run would take
+-- over and cancel.
+UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry' - 'retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = @id AND state IN ('failed', 'cancelled')
 RETURNING *;

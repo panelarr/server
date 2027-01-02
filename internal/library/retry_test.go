@@ -550,12 +550,46 @@ func TestRetryLeavesMatching(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r := <-startRetry(ctx, f, "")
+	// A run that took the search over would wait for it, which is paused.
+	limited, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	r := <-startRetry(limited, f, "")
 	if r.err != nil || len(r.out) != 0 || r.waiting != 1 {
 		t.Errorf("%+v", r)
 	}
 	if n := f.count(t, liveSearches+` AND NOT payload ? 'retry'`); n != 1 {
 		t.Errorf("%d searches left as they were", n)
+	}
+}
+
+// TestRetryLeavesWhatWasRetriedByHand: a run's search that failed and that
+// somebody retried from the task list is theirs: a later run leaves it.
+func TestRetryLeavesWhatWasRetriedByHand(t *testing.T) {
+	t.Parallel()
+	f, _ := newOutage(t)
+	ctx := context.Background()
+	failedWorks(t, f, 1, upSource)
+	if err := f.q.SetPaused(library.KindMatchSource, true); err != nil {
+		t.Fatal(err)
+	}
+	first, stop := context.WithCancel(ctx)
+	done := startRetry(first, f, "")
+	eventually(t, "the search to be queued", func() bool { return f.count(t, liveSearches) == 1 })
+	stop()
+	<-done
+	id := uuid.MustParse(f.one(t, `SELECT id::text FROM tasks WHERE kind = 'match.source'`))
+	f.exec(t, `UPDATE tasks SET state = 'failed', finished_at = now() WHERE id = $1`, id)
+	if _, err := f.q.Retry(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	limited, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	r := <-startRetry(limited, f, "")
+	if r.err != nil || len(r.out) != 0 || r.waiting != 1 {
+		t.Errorf("%+v", r)
+	}
+	if n := f.count(t, liveSearches+` AND NOT payload ? 'retry'`); n != 1 {
+		t.Errorf("%d searches left to whoever retried it", n)
 	}
 }
 

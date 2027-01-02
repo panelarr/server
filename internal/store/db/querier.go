@@ -719,7 +719,9 @@ type Querier interface {
 	// They are locked in ID order first, as by everything that locks several tasks.
 	RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTasksParams) ([]Task, error)
 	// Retry by hand: a failed or cancelled task runs again with fresh attempts,
-	// as something a person asked for, and not as a check of a run.
+	// as something a person asked for, and not as a check of a run or a search of
+	// one that asks failed matches again ('retry'), which a later run would take
+	// over and cancel.
 	RequeueTask(ctx context.Context, id uuid.UUID) (Task, error)
 	// Items to match again: only those nothing was decided for. With
 	// unanswered, needs_choice takes those with one of these messages only.

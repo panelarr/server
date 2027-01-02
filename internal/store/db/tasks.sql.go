@@ -689,14 +689,16 @@ func (q *Queries) RequeueExpiredTasks(ctx context.Context, arg RequeueExpiredTas
 }
 
 const requeueTask = `-- name: RequeueTask :one
-UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
+UPDATE tasks SET state = 'queued', run_id = NULL, payload = payload - 'no_retry' - 'retry', attempts = 0, priority = greatest(priority, 1), run_after = now(), last_error = '', progress = NULL,
     result = NULL, finished_at = NULL, updated_at = now()
 WHERE id = $1 AND state IN ('failed', 'cancelled')
 RETURNING id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id
 `
 
 // Retry by hand: a failed or cancelled task runs again with fresh attempts,
-// as something a person asked for, and not as a check of a run.
+// as something a person asked for, and not as a check of a run or a search of
+// one that asks failed matches again ('retry'), which a later run would take
+// over and cancel.
 func (q *Queries) RequeueTask(ctx context.Context, id uuid.UUID) (Task, error) {
 	row := q.db.QueryRow(ctx, requeueTask, id)
 	var i Task

@@ -233,6 +233,11 @@ func (h *Host) handlePackage(ctx context.Context, t *queue.Task) (any, error) {
 	if err := h.withPackages(ctx, p.PluginID); err != nil {
 		return nil, queue.Permanent(err)
 	}
+	if t.DedupeKey == "" {
+		// The plugin had answered; the server stopped before recording the end.
+		h.packageChanged(ctx, p.PluginID, p.PackageID)
+		return nil, nil
+	}
 	t.SetProgress(queue.Progress{Phase: p.Action})
 	var (
 		pkg *sourcev1.Package
@@ -268,6 +273,11 @@ func (h *Host) handlePackage(ctx context.Context, t *queue.Task) (any, error) {
 	}
 	h.log.InfoContext(ctx, "package changed", "component", "audit", "action", p.Action, "plugin", p.PluginID, "package", p.PackageID,
 		"version", pkg.GetInstalledVersion())
+	// The change is made. Free the key before the sync below shows it: whoever
+	// sees it and asks again gets a new task, not this one.
+	if err := h.queue.ReleaseKey(ctx, h.st.Queries, t.ID); err != nil {
+		h.log.WarnContext(ctx, "free a package task's key", "task", t.ID, "err", err)
+	}
 	h.packageChanged(ctx, p.PluginID, p.PackageID)
 	out := map[string]string{"plugin_id": p.PluginID, "package_id": p.PackageID, "action": p.Action}
 	if v := pkg.GetInstalledVersion(); v != "" {

@@ -689,7 +689,8 @@ type Querier interface {
 	RepointCopiesOfChapters(ctx context.Context, arg RepointCopiesOfChaptersParams) error
 	RepointCopyAliases(ctx context.Context, arg RepointCopyAliasesParams) error
 	RepointFileCopies(ctx context.Context, arg RepointFileCopiesParams) error
-	// Finished and failed downloads, so they stay listed and can be retried.
+	// Finished and failed downloads, so they stay listed and can be retried. Also
+	// those that have freed their key and are about to end; they stay without one.
 	RepointOldDownloads(ctx context.Context, arg RepointOldDownloadsParams) error
 	// A live task about what was joined, now about what stayed. Nothing when
 	// the same task is live there already.
@@ -803,6 +804,8 @@ type Querier interface {
 	// still writes nothing. Items that a check is writing to at this moment are
 	// left for the next time.
 	SettleUpdateItems(ctx context.Context, arg SettleUpdateItemsParams) ([]uuid.UUID, error)
+	// The chapter's file, which can't be deleted until the transaction ends.
+	ShareChapterFile(ctx context.Context, chapterID uuid.UUID) (ChapterFile, error)
 	// Keeps a work and its list of chapters as they are until the transaction
 	// ends: rebuilding the chapters (LockWork) and deleting the work wait.
 	// Taken before the import's item, as deleting a work locks them in that

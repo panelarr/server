@@ -403,6 +403,8 @@ func (s *Service) takeEntry(ctx context.Context, q *db.Queries, w db.Work, e *me
 	// The entry's titles may find the work on more sources.
 	_, _, err := s.queue.EnqueueWith(ctx, q, queue.NewTask{
 		Kind: KindMatchWork, Payload: matchWorkPayload{WorkID: w.ID}, DedupeKey: "match:" + w.ID.String(), CreatedBy: by, Priority: priority,
+		// A running one may have been through the sources already.
+		Again: true,
 	})
 	return err
 }

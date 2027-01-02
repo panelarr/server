@@ -195,14 +195,12 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 	if err := t.Decode(&p); err != nil {
 		return nil, queue.Permanent(err)
 	}
+	if t.DedupeKey == "" {
+		return nil, nil // it had ended; the server stopped before recording that
+	}
 	// Queued with the ID of a chapter that a join made another one's.
 	if id, err := s.st.ResolveChapter(ctx, p.ChapterID); err == nil {
 		p.ChapterID = id
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	if f, err := s.st.GetChapterFile(ctx, p.ChapterID); err == nil {
-		return map[string]string{"skipped": "downloaded", "key": f.Key}, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -211,6 +209,11 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 		return nil, queue.Permanent(ErrNotFound)
 	}
 	if err != nil {
+		return nil, err
+	}
+	if f, err := s.endStored(ctx, t, ch); err == nil {
+		return map[string]string{"skipped": "downloaded", "key": f.Key}, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	if !ch.Available || !ch.PreferredVariantID.Valid {
@@ -306,9 +309,13 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 	if err := backend.Put(ctx, fileKey, tmp); err != nil {
 		return nil, fmt.Errorf("store the file: %w", err)
 	}
-	file, err := s.st.InsertChapterFile(ctx, db.InsertChapterFileParams{
-		ChapterID: ch.ID, StorageID: stRow.ID, Key: fileKey, Pages: int32(res.Pages), Bytes: res.Bytes, //nolint:gosec // page counts are small
-		Sha256: res.SHA256, FromVariantID: uuid.NullUUID{UUID: v.SourceChapter.ID, Valid: true},
+	var file db.ChapterFile
+	err = s.end(ctx, t, ch.WorkID, func(q *db.Queries) (err error) {
+		file, err = q.InsertChapterFile(ctx, db.InsertChapterFileParams{
+			ChapterID: ch.ID, StorageID: stRow.ID, Key: fileKey, Pages: int32(res.Pages), Bytes: res.Bytes, //nolint:gosec // page counts are small
+			Sha256: res.SHA256, FromVariantID: uuid.NullUUID{UUID: v.SourceChapter.ID, Valid: true},
+		})
+		return err
 	})
 	if err != nil {
 		var pg *pgconn.PgError
@@ -318,7 +325,7 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 			if _, gerr := s.st.ChapterFileByKey(ctx, db.ChapterFileByKeyParams{StorageID: stRow.ID, Key: fileKey}); errors.Is(gerr, pgx.ErrNoRows) {
 				_ = backend.Delete(ctx, fileKey)
 			}
-			if _, gerr := s.st.GetChapterFile(ctx, ch.ID); gerr == nil {
+			if _, gerr := s.endStored(ctx, t, ch); gerr == nil {
 				return map[string]string{"skipped": "downloaded"}, nil
 			}
 			return nil, err
@@ -328,6 +335,35 @@ func (s *Service) handleDownload(ctx context.Context, t *queue.Task) (any, error
 	}
 	s.publishDownloaded(ctx, w.ID, ch.ID)
 	return map[string]any{"key": file.Key, "pages": res.Pages, "bytes": res.Bytes}, nil
+}
+
+// end records that the task's chapter is stored and frees the task's key in
+// one transaction: once the file can be seen, and so deleted, asking for the
+// chapter again queues a new task, not this one, which only has to return.
+// Nothing is freed when record fails.
+func (s *Service) end(ctx context.Context, t *queue.Task, workID uuid.UUID, record func(*db.Queries) error) error {
+	return s.st.InTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		// The work first, as a join takes it: writing a file or holding one
+		// while it waits for the task's row could deadlock with a join. A
+		// work that is gone has nothing left to wait for.
+		if _, err := q.ShareWorkRow(ctx, workID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err := record(q); err != nil {
+			return err
+		}
+		return s.queue.ReleaseKey(ctx, q, t.ID)
+	})
+}
+
+// endStored ends the task of a chapter that has a file already, and returns
+// it; pgx.ErrNoRows when it has none.
+func (s *Service) endStored(ctx context.Context, t *queue.Task, ch db.Chapter) (f db.ChapterFile, err error) {
+	err = s.end(ctx, t, ch.WorkID, func(q *db.Queries) (err error) {
+		f, err = q.ShareChapterFile(ctx, ch.ID)
+		return err
+	})
+	return f, err
 }
 
 func (s *Service) publishDownloaded(ctx context.Context, workID, chapterID uuid.UUID) {
@@ -500,7 +536,7 @@ func (e *MovePendingError) Error() string {
 }
 
 // Move queues moving every file from one storage to another. Asking again for
-// the same target returns the task there is.
+// the same target returns the task there is; one that runs runs once more.
 func (s *Service) Move(ctx context.Context, by uuid.UUID, from, to string) (db.Task, error) {
 	if from == to {
 		return db.Task{}, ErrSameTarget
@@ -512,6 +548,9 @@ func (s *Service) Move(ctx context.Context, by uuid.UUID, from, to string) (db.T
 	}
 	t, err := s.queue.EnqueueSame(ctx, queue.NewTask{
 		Kind: KindMove, Payload: movePayload{From: from, To: to}, DedupeKey: "move:" + from, CreatedBy: by,
+		// A running one may have looked for the last time, before files
+		// that are there now.
+		Again: true,
 	}, func(live *queue.Task) bool {
 		var p movePayload
 		return live.Decode(&p) == nil && p.To == to

@@ -497,6 +497,29 @@ func (q *Queries) SetDefaultStorage(ctx context.Context, id string) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const shareChapterFile = `-- name: ShareChapterFile :one
+SELECT id, chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id, created_at, spare FROM chapter_files WHERE chapter_id = $1 AND NOT spare FOR SHARE
+`
+
+// The chapter's file, which can't be deleted until the transaction ends.
+func (q *Queries) ShareChapterFile(ctx context.Context, chapterID uuid.UUID) (ChapterFile, error) {
+	row := q.db.QueryRow(ctx, shareChapterFile, chapterID)
+	var i ChapterFile
+	err := row.Scan(
+		&i.ID,
+		&i.ChapterID,
+		&i.StorageID,
+		&i.Key,
+		&i.Pages,
+		&i.Bytes,
+		&i.Sha256,
+		&i.FromVariantID,
+		&i.CreatedAt,
+		&i.Spare,
+	)
+	return i, err
+}
+
 const updateStorage = `-- name: UpdateStorage :one
 UPDATE storages SET name = $1, config = $2, secret = $3, updated_at = now()
 WHERE id = $4

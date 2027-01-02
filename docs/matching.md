@@ -20,7 +20,7 @@ Users with the `may_manage_matches` grant (and admins) can:
 - attach a candidate, or another series by source and key, or by pasting its URL (see below);
 - detach a series: it is remembered as rejected and never attached automatically again;
 - set a series' priority (used when the same chapter is on several sources);
-- run matching again (optionally including sources that already have a series; attached series stay).
+- run matching again (optionally including sources that already have a series; attached series stay). A source that is being searched for the work then is searched once more when that search ends.
 
 Attaching another series on a source replaces the one attached there (it becomes a candidate). The work's chapters are rebuilt: chapters only the old series had go, except those someone's progress or bookmark, a downloaded file, a pin or a pending download points at (see [Chapters](#chapters)).
 

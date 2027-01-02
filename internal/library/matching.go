@@ -178,6 +178,9 @@ func (s *Service) handleMatchWork(ctx context.Context, t *queue.Task) (any, erro
 		if _, _, err := s.queue.Enqueue(ctx, queue.NewTask{
 			Kind: KindMatchSource, Payload: matchSourcePayload{WorkID: p.WorkID, SourceID: src.ID},
 			DedupeKey: matchSourceKey(p.WorkID, src.ID), LimitKey: "source:" + src.ID, CreatedBy: by, Priority: s.priorityNow(ctx, t),
+			// A running one may have recorded its answer already, and the
+			// work now waits for another.
+			Again: true,
 		}); err != nil {
 			return nil, err
 		}

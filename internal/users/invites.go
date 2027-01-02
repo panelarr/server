@@ -98,7 +98,9 @@ func (s *Service) CheckInvite(ctx context.Context, token string) (db.Invite, err
 
 // AcceptInvite creates the account an invite allows, uses the invite up
 // and signs the new user in. n's role and grants are ignored: they come
-// from the invite.
+// from the invite. With password login for admins only, an invite for anyone
+// else is refused and stays open for single sign-on: the account could never
+// be signed in to.
 func (s *Service) AcceptInvite(ctx context.Context, token string, n NewUser, ci auth.ClientInfo) (db.User, auth.NewSession, error) {
 	var (
 		u    db.User
@@ -111,6 +113,9 @@ func (s *Service) AcceptInvite(ctx context.Context, token string, n NewUser, ci 
 		}
 		if err != nil {
 			return err
+		}
+		if inv.Role != auth.RoleAdmin && s.auth.PasswordAdminsOnly() {
+			return ErrPasswordAdminsOnly
 		}
 		g, err := InviteGrants(inv)
 		if err != nil {

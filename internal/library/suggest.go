@@ -268,7 +268,7 @@ func (s *Service) matchByItself(ctx context.Context, workID uuid.UUID, e *metav1
 		return false, err
 	}
 	s.log.InfoContext(ctx, "work matched to an entry by itself", "component", "audit", "work", workID, "entry", e.GetId())
-	s.entryChanged(ctx, true, uuid.Nil, workID)
+	s.entryChanged(ctx, true, workID)
 	return true, nil
 }
 
@@ -336,7 +336,7 @@ func (s *Service) saveSuggestions(ctx context.Context, workID uuid.UUID, asks in
 		return false, err
 	}
 	if changed {
-		s.entryChanged(ctx, false, uuid.Nil, workID)
+		s.entryChanged(ctx, false, workID)
 	}
 	return added, nil
 }

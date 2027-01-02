@@ -98,6 +98,8 @@ type Service struct {
 	hideUnknown func(ctx context.Context) bool
 	catalog     Catalog
 	queue       *queue.Queue
+	// announce sends events about a work to those who may see it.
+	announce func(workID uuid.UUID, notices ...events.Notice)
 	// entryTimeout is a constant but for tests.
 	entryTimeout time.Duration
 	// step, when set, runs before each step of a join; an error ends it
@@ -111,7 +113,14 @@ func NewService(st *store.Store, chs Chapters, hub *events.Hub, hideUnknown func
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{st: st, chapters: chs, hub: hub, hideUnknown: hideUnknown, log: log, entryTimeout: entryTimeout}
+	return &Service{st: st, chapters: chs, hub: hub, hideUnknown: hideUnknown, log: log, entryTimeout: entryTimeout,
+		announce: func(uuid.UUID, ...events.Notice) {}}
+}
+
+// SetAnnouncer sets how events about a work reach those who may see it; until
+// then they are sent to nobody.
+func (s *Service) SetAnnouncer(f func(workID uuid.UUID, notices ...events.Notice)) {
+	s.announce = f
 }
 
 // Found records that joined's entry was merged into kept's. Two works that are
@@ -319,7 +328,8 @@ func (s *Service) settle(ctx context.Context, j db.WorkJoin) error {
 	if by := j.DecidedBy; by.Valid && !slices.Contains(ids, by.UUID) {
 		to.Users = append(slices.Clone(ids), by.UUID)
 	}
-	s.hub.Publish(EventJoined, JoinedEvent{WorkID: j.JoinedWorkID, Into: into}, to)
+	// Who may see the work that stayed; the joined one is gone.
+	s.announce(into, events.Notice{Type: EventJoined, Data: JoinedEvent{WorkID: j.JoinedWorkID, Into: into}, To: to})
 	s.hub.Publish("library.changed", map[string]any{"work_id": into}, events.Audience{Users: ids})
 	return s.st.SettleJoin(ctx, j.ID)
 }

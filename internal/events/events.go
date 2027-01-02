@@ -6,6 +6,7 @@
 package events
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -37,16 +38,20 @@ type Viewer struct {
 	Admin  bool
 }
 
-func (a Audience) allows(v Viewer) bool {
+// Notice is an event and who it is for, before that audience is narrowed to
+// those who may see what it is about.
+type Notice struct {
+	Type string
+	Data any
+	To   Audience
+}
+
+// Allows reports whether the audience includes v.
+func (a Audience) Allows(v Viewer) bool {
 	if a.All || (a.Admins && v.Admin) {
 		return true
 	}
-	for _, u := range a.Users {
-		if u == v.UserID {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(a.Users, v.UserID)
 }
 
 // Hub fans events out. Publishing never blocks: a subscriber that falls
@@ -71,6 +76,9 @@ type Subscription struct {
 
 // subscriberBuffer is how many events a subscriber may fall behind.
 const subscriberBuffer = 256
+
+// manyUsers is the audience size from which Publish looks users up in a set.
+const manyUsers = 16
 
 // Subscribe starts receiving events for v. Call Close when done.
 func (h *Hub) Subscribe(v Viewer) *Subscription {
@@ -98,10 +106,19 @@ func (h *Hub) Publish(typ string, data any, to Audience) {
 		return
 	}
 	e := Event{ID: h.seq.Add(1), Type: typ, Data: data, To: to}
+	allows := to.Allows
+	if len(to.Users) > manyUsers {
+		users := make(map[uuid.UUID]bool, len(to.Users))
+		for _, u := range to.Users {
+			users[u] = true
+		}
+		rest := Audience{All: to.All, Admins: to.Admins}
+		allows = func(v Viewer) bool { return users[v.UserID] || rest.Allows(v) }
+	}
 	h.mu.RLock()
 	var slow []*Subscription
 	for s := range h.subs {
-		if !to.allows(s.viewer) {
+		if !allows(s.viewer) {
 			continue
 		}
 		select {
@@ -114,6 +131,21 @@ func (h *Hub) Publish(typ string, data any, to Audience) {
 	for _, s := range slow {
 		s.Close()
 	}
+}
+
+// Users returns the users with a live subscription, each once.
+func (h *Hub) Users() []uuid.UUID {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	seen := make(map[uuid.UUID]bool, len(h.subs))
+	var out []uuid.UUID
+	for s := range h.subs {
+		if id := s.viewer.UserID; id != uuid.Nil && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // Subscribers counts live subscriptions.

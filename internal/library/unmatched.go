@@ -193,7 +193,7 @@ func (s *Service) addUnmatched(ctx context.Context, v Viewer, sourceID string, s
 	}
 	s.hooks.SeriesAttached(ctx, series, false)
 	s.hooks.WorkChanged(ctx, out.Work.ID)
-	s.notify(ctx, out.Work.ID)
+	s.notify(out.Work.ID)
 	return out, nil
 }
 

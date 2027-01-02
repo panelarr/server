@@ -397,7 +397,9 @@ func (s *Service) MatchEntry(ctx context.Context, v Viewer, names, people []stri
 	for i, id := range order {
 		c := seen[id]
 		titles := []string{c.Entry.GetTitle()}
-		if i < 5 { // full titles and people for the first few
+		// Full titles and people for the first few; no more once one was too
+		// slow, or a person would wait for each in turn.
+		if i < 5 && !errors.Is(out.Missed, meta.ErrSlow) {
 			if e, err := s.meta.GetEntry(ctx, id, "", v.meta()); err == nil {
 				c.Full = e
 				titles = entryTitles(e, "")

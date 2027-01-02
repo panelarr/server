@@ -81,8 +81,6 @@ func TestUploadIsJudgedAgainWhenTheFileHasArrived(t *testing.T) {
 			t.Run(kind.name+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
 				f := newImportFixture(t, false)
-				// A second client, so that logging out doesn't touch the
-				// one the upload is sent with.
 				uploader := f.user
 				if tc.key {
 					uploader = f.h.keyClient(f.user.newAPIKey("read", "write"))

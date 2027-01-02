@@ -91,6 +91,8 @@ type Service struct {
 	hc  *http.Client
 	env Conn
 	now func() time.Time
+	// limit is personBound, replaced in tests.
+	limit bound
 
 	mu     sync.RWMutex
 	conn   Conn
@@ -107,11 +109,22 @@ func NewService(st *store.Store, box *secret.Box, env Conn, log *slog.Logger) *S
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{st: st, box: box, env: env, log: log, hc: newHTTPClient(), now: time.Now}
+	return &Service{st: st, box: box, env: env, log: log, hc: newHTTPClient(), now: time.Now, limit: personBound}
 }
 
 // SetHTTPClient replaces the HTTP client (tests).
 func (s *Service) SetHTTPClient(hc *http.Client) { s.hc = hc }
+
+// SetPersonLimit replaces the time limit of the calls a person waits for, so
+// that tests needn't wait for it (tests). Call before use.
+func (s *Service) SetPersonLimit(limit func(context.Context) (context.Context, context.CancelFunc)) {
+	s.limit = limit
+}
+
+func (s *Service) newClient(c Conn) *Client {
+	// Read at each call, not now: a test may set it after connecting.
+	return newClient(c, s.hc, func(ctx context.Context) (context.Context, context.CancelFunc) { return s.limit(ctx) })
+}
 
 // Load reads the connection from the environment or the database.
 func (s *Service) Load(ctx context.Context) error {
@@ -145,7 +158,7 @@ func (s *Service) use(c Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.conn = c
-	s.client = NewClient(c, s.hc)
+	s.client = s.newClient(c)
 	s.last = Check{}
 }
 
@@ -276,7 +289,7 @@ func (s *Service) Save(ctx context.Context, conn Conn) (Check, error) {
 		conn.APIKey = s.conn.APIKey
 		s.mu.RUnlock()
 	}
-	c := s.check(ctx, NewClient(conn, s.hc))
+	c := s.check(ctx, s.newClient(conn))
 	if !c.AdminScope {
 		return c, ErrCheckFailed
 	}

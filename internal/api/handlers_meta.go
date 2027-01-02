@@ -33,6 +33,8 @@ func metaError(ctx context.Context, err error) error {
 		return NewProblem(http.StatusConflict, "managed_by_env", "the connection is set by PANELARR_META_URL")
 	case errors.Is(err, meta.ErrInvalidURL):
 		return fieldProblem("url", "must be http(s)://host[:port]")
+	case errors.Is(err, meta.ErrSlow):
+		return NewProblem(http.StatusServiceUnavailable, "meta_unavailable", "the metadata service is slow to answer or not reachable; try again in a moment")
 	case errors.As(err, &provider):
 		// The metadata service is up; one of its provider plugins isn't.
 		detail := "a metadata provider isn't reachable; try again later"

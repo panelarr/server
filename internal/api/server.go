@@ -127,7 +127,7 @@ func NewHandler(deps Deps) (http.Handler, error) {
 	s := &Server{deps: deps, policies: pols, iconWarnings: newLogThrottle(10 * time.Minute)}
 
 	r := chi.NewRouter()
-	r.Use(withRequestID, limitBodyTime(deps.Bodies), observe(deps.Log, deps.Metrics), recoverer(deps.Log))
+	r.Use(withRequestID, limitBodyTime(deps.Bodies), observe(deps.Log, deps.Metrics), recoverer(deps.Log), personWaits)
 	r.With(apiHeaders).Get("/healthz", healthz)
 	r.With(apiHeaders).Get("/readyz", readyz(deps.Checks))
 	if deps.Web != nil {
@@ -173,6 +173,14 @@ func NewHandler(deps Deps) (http.Handler, error) {
 		})
 	})
 	return r, nil
+}
+
+// personWaits marks requests as ones a person waits on, which limits how
+// long each call to the metadata service may take.
+func personWaits(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(meta.PersonWaits(r.Context())))
+	})
 }
 
 // serveMetrics serves Prometheus metrics to callers with metrics:read.

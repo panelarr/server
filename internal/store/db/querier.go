@@ -277,6 +277,16 @@ type Querier interface {
 	// queue instead, due now with fresh attempts, unless it was cancelled. It
 	// is one statement, so a request can't fall between the two.
 	FinishTask(ctx context.Context, arg FinishTaskParams) (Task, error)
+	// The first few due tasks of a kind at each limit key and priority, in the
+	// order of ClaimCandidates and with the same ones left out, for the keys to
+	// take turns. Left out as well is a task behind an older one of its key and
+	// priority that is of another of the claim's kinds and not among the candidates
+	// the caller has (seen): it would pass that one. It reads and sorts every due
+	// task of the kind once, by the bytes of the key, as comparing by a language's
+	// rules takes longer. Like the other queries of a claim it waits for no lock,
+	// so it may lock in any order: a task that is locked or taken meanwhile is
+	// missing from the answer.
+	FirstOfEachSource(ctx context.Context, arg FirstOfEachSourceParams) ([]Task, error)
 	// What was kept apart from the work that is gone now is kept apart from the
 	// one that has its things.
 	FollowApart(ctx context.Context, arg FollowApartParams) error

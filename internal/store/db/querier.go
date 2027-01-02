@@ -29,6 +29,9 @@ type Querier interface {
 	// added_at defaults to now (an import passes the date from its backup).
 	AddLibraryEntry(ctx context.Context, arg AddLibraryEntryParams) (LibraryEntry, error)
 	AddWorkAlias(ctx context.Context, arg AddWorkAliasParams) error
+	// The searches that earlier runs left queued or running at the sources, which
+	// the run named @retry takes over. Locked in the order a join locks tasks.
+	AdoptRetriedTasks(ctx context.Context, arg AdoptRetriedTasksParams) ([]string, error)
 	AllowEntry(ctx context.Context, arg AllowEntryParams) (int64, error)
 	// TryCandidate for a source with no slot free: nothing can start, so the
 	// first one found stands in line for a slot and the rest aren't read.
@@ -118,8 +121,9 @@ type Querier interface {
 	CountUpdateRuns(ctx context.Context, ids []uuid.UUID) ([]UpdateRun, error)
 	CountUserIdentitiesAtIssuer(ctx context.Context, arg CountUserIdentitiesAtIssuerParams) (int64, error)
 	CountUsers(ctx context.Context) (int64, error)
-	// Failed works at the sources whose match task waits or runs already.
-	CountWaitingMatches(ctx context.Context, sourceIds []string) (int64, error)
+	// Failed works at the sources whose match task waits or runs already, other
+	// than for the run named @retry.
+	CountWaitingMatches(ctx context.Context, arg CountWaitingMatchesParams) (int64, error)
 	// Finding pairs and asking for joins. A pair is "current" while both works
 	// are there with the entries it was found with; a work without an entry, which
 	// a person matched to the other one's, has '' there. An "asked" pair whose task

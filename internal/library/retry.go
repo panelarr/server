@@ -85,8 +85,10 @@ func (s *Service) FailedMatchSummary(ctx context.Context) (string, error) {
 // a source that keeps failing. The
 // tasks don't depend on it: they stay queued when the server stops. When ctx
 // is cancelled with a cause other than the server stopping (stop says so),
-// those still queued are cancelled. waiting counts the failed works that
-// had a task already, which this run leaves to it.
+// those still queued are cancelled. A run takes over the searches that earlier
+// ones left at its sources, and reports on them and cancels them like its own.
+// waiting counts the other failed works that had a task already, which this run
+// leaves to it.
 func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.Duration, stop error, report func([]RetrySource)) (out []RetrySource, waiting int, err error) {
 	srcs, err := s.searchSources(ctx)
 	if err != nil {
@@ -102,21 +104,16 @@ func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.D
 	for i, src := range srcs {
 		ids[i] = src.ID
 	}
-	already, err := s.st.CountWaitingMatches(ctx, ids)
-	if err != nil {
-		return nil, 0, err
-	}
-	waiting = int(already)
 	// By the database's clock, as checks are dated: it names this run and
 	// says from when a source's failures count.
 	since, err := s.st.DatabaseNow(ctx)
 	if err != nil {
-		return nil, waiting, err
+		return nil, 0, err
 	}
 	retry := since.UTC().Format(time.RFC3339Nano)
 	works, err := s.st.FailedMatches(ctx, ids)
 	if err != nil {
-		return nil, waiting, err
+		return nil, 0, err
 	}
 	asked := map[string]int{}
 	cancelled := func() {
@@ -126,6 +123,21 @@ func (s *Service) RetryFailed(ctx context.Context, sourceID string, every time.D
 			}
 		}
 	}
+	// Only one run goes at a time, so what an earlier one left is nobody's.
+	left, err := s.st.AdoptRetriedTasks(ctx, db.AdoptRetriedTasksParams{Retry: retry, SourceIds: ids})
+	if err != nil {
+		cancelled()
+		return nil, 0, err
+	}
+	for _, id := range left {
+		asked[id]++
+	}
+	already, err := s.st.CountWaitingMatches(ctx, db.CountWaitingMatchesParams{SourceIds: ids, Retry: retry})
+	if err != nil {
+		cancelled()
+		return nil, 0, err
+	}
+	waiting = int(already)
 	for _, w := range works {
 		_, created, err := s.queue.Enqueue(ctx, queue.NewTask{
 			Kind: KindMatchSource, Payload: matchSourcePayload{WorkID: w.WorkID, SourceID: w.SourceID, Retry: retry},

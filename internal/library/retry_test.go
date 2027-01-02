@@ -195,16 +195,6 @@ func TestRetryManyFailed(t *testing.T) {
 	first := startRetry(runCtx, f, "")
 	eventually(t, "the searches to be queued", func() bool { return f.count(t, liveSearches) == 2*each })
 
-	// A second start while they wait adds nothing.
-	second := <-func() <-chan retryRun {
-		c, stop := context.WithTimeout(ctx, time.Minute)
-		t.Cleanup(stop)
-		return startRetry(c, f, "")
-	}()
-	if second.err != nil || len(second.out) != 0 || second.waiting != 2*each || f.count(t, liveSearches) != 2*each {
-		t.Fatalf("second start: %+v", second)
-	}
-
 	// Somebody's add goes first.
 	if err := f.q.SetPaused(library.KindMatchWork, true); err != nil {
 		t.Fatal(err)
@@ -290,8 +280,12 @@ func TestRetryManyFailed(t *testing.T) {
 		t.Errorf("%d searches failed for good", n)
 	}
 	before := len(o.searches("2001"))
+	taken := f.count(t, liveSearches+" AND payload ? 'retry'")
 	third := <-startRetry(ctx, f, "")
-	if third.err != nil || len(third.out) != 0 || third.waiting != stillDown {
+	// It takes the earlier runs' searches over, and ends when they rest again.
+	// The person's own stays theirs.
+	if got := bySource(t, third.out, downSource); third.err != nil || len(third.out) != 1 || got.Asked != taken ||
+		got.Resting+got.Skipped != taken || third.waiting != 1 {
 		t.Fatalf("third run: %+v", third)
 	}
 	eventually(t, "one more try", func() bool {
@@ -480,6 +474,88 @@ func TestRetryCancelKeepsAPressDuringIt(t *testing.T) {
 	}
 	if n := f.count(t, liveSearches+` AND payload->>'work_id' = $1`, f.numbered(t, 2).String()); n != 0 {
 		t.Errorf("%d of the run's own searches were kept", n)
+	}
+}
+
+// TestRetryTakesOver: the searches a run left behind, as at a server stop,
+// are the next run's to report on and to cancel.
+func TestRetryTakesOver(t *testing.T) {
+	t.Parallel()
+	f, _ := newOutage(t)
+	ctx := context.Background()
+	failedWorks(t, f, 4, upSource, downSource)
+	if err := f.q.SetPaused(library.KindMatchSource, true); err != nil {
+		t.Fatal(err)
+	}
+	first, stop := context.WithCancel(ctx)
+	done := startRetry(first, f, "")
+	eventually(t, "the searches to be queued", func() bool { return f.count(t, liveSearches) == 4 })
+	stop()
+	<-done
+
+	// A run for one source takes that source's only.
+	second, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var once sync.Once
+	var waiting []library.RetrySource
+	looked := make(chan struct{})
+	ended := make(chan retryRun, 1)
+	go func() {
+		out, n, err := f.lib.RetryFailed(second, upSource, 20*time.Millisecond, jobs.ErrCancelled, func(now []library.RetrySource) {
+			once.Do(func() { waiting = now; close(looked) })
+		})
+		ended <- retryRun{out, n, err}
+	}()
+	<-looked
+	if got := bySource(t, waiting, upSource); len(waiting) != 1 || got.Asked != 2 || got.Waiting != 2 || f.count(t, liveSearches) != 4 {
+		t.Errorf("taken over: %+v", waiting)
+	}
+	cancel(jobs.ErrCancelled)
+	if r := <-ended; r.waiting != 0 {
+		t.Errorf("%d left to others", r.waiting)
+	}
+	if up, down := f.count(t, liveSearches+` AND limit_key = $1`, "source:"+upSource),
+		f.count(t, liveSearches+` AND limit_key = $1`, "source:"+downSource); up != 0 || down != 2 {
+		t.Fatalf("after cancelling: %d and %d searches", up, down)
+	}
+
+	if err := f.q.SetPaused(library.KindMatchSource, false); err != nil {
+		t.Fatal(err)
+	}
+	third := <-startRetry(ctx, f, "")
+	if third.err != nil || third.waiting != 0 {
+		t.Fatalf("%+v", third)
+	}
+	for _, id := range []string{upSource, downSource} {
+		if got := bySource(t, third.out, id); got.Asked != 2 || got.NoMatch != 2 {
+			t.Errorf("%s: %+v", id, got)
+		}
+	}
+}
+
+// TestRetryLeavesMatching: a search that is not from asking again, such as
+// one of ordinary matching that waits for its next try, is not taken over.
+func TestRetryLeavesMatching(t *testing.T) {
+	t.Parallel()
+	f, _ := newOutage(t)
+	ctx := context.Background()
+	failedWorks(t, f, 1, upSource)
+	work := f.numbered(t, 1)
+	if err := f.q.SetPaused(library.KindMatchSource, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.q.Enqueue(ctx, queue.NewTask{
+		Kind: library.KindMatchSource, Payload: map[string]any{"work_id": work, "source_id": upSource},
+		DedupeKey: "match:" + work.String() + ":" + upSource, LimitKey: "source:" + upSource,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := <-startRetry(ctx, f, "")
+	if r.err != nil || len(r.out) != 0 || r.waiting != 1 {
+		t.Errorf("%+v", r)
+	}
+	if n := f.count(t, liveSearches+` AND NOT payload ? 'retry'`); n != 1 {
+		t.Errorf("%d searches left as they were", n)
 	}
 }
 

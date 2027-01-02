@@ -34,9 +34,11 @@ A source that is down for a while (or its site shows a challenge, or the browser
 
 - It asks only where the work's status at the source is **failed**: not where it is matched, has candidates or has no match, not where a series is attached, and not at sources that are turned off, gone or can't search. Works without a metadata entry are included (searched with what their source said), since an admin runs it by hand.
 - It queues one task per work and source, at the priority of an import: behind everything people do and behind downloads, within each source's limits. A work that already has a task waiting gets no second one, however often the job is started.
+- A run **takes over** the searches that earlier runs left queued or running at its sources, after a server stop or because a source kept failing: it counts them with its own, reports how they end and cancels them with its own. Starting it for one source leaves the other sources' searches to a later run.
+- One run goes at a time. To ask another source while a run waits for its searches, cancel it (which drops its searches that haven't started) and start one without `source`, or for that source.
 - Where a source [keeps failing](configuration.md#when-a-source-keeps-failing), the run ends and its notes say so. The works not asked yet stay "failed" but keep their searches, which go on by themselves when the source answers again. Starting the job again tries such a source once more at once.
 - A work matched by hand while it waits is left as it is.
-- The run stays until its searches have ended and then says per source how many were asked again and how they ended. **Cancelling** it drops the searches that haven't started, except those of works somebody asked to match again meanwhile. **Stopping the server** doesn't drop any: the queued searches continue after the restart (the run is recorded as cancelled, or as failed, "interrupted", if the server didn't stop cleanly; running the job again takes what has no task).
+- The run stays until its searches have ended and then says per source how many were asked again and how they ended. **Cancelling** it drops the searches that haven't started, except those of works somebody asked to match again meanwhile. **Stopping the server** doesn't drop any: the queued searches continue after the restart (the run is recorded as cancelled, or as failed, "interrupted", if the server didn't stop cleanly; running the job again takes them over, and asks for what has no task).
 
 ## Searching the sources
 

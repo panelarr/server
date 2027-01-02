@@ -12,6 +12,43 @@ import (
 	"github.com/google/uuid"
 )
 
+const adoptRetriedTasks = `-- name: AdoptRetriedTasks :many
+UPDATE tasks SET payload = payload || jsonb_build_object('retry', $1::text)
+WHERE id IN (
+    SELECT t.id FROM tasks t
+    WHERE t.kind = 'match.source' AND t.state IN ('queued', 'running') AND t.payload ? 'retry'
+        AND t.payload->>'source_id' = ANY($2::text[])
+    ORDER BY t.id FOR NO KEY UPDATE)
+RETURNING (payload->>'source_id')::text AS source_id
+`
+
+type AdoptRetriedTasksParams struct {
+	Retry     string
+	SourceIds []string
+}
+
+// The searches that earlier runs left queued or running at the sources, which
+// the run named @retry takes over. Locked in the order a join locks tasks.
+func (q *Queries) AdoptRetriedTasks(ctx context.Context, arg AdoptRetriedTasksParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, adoptRetriedTasks, arg.Retry, arg.SourceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var source_id string
+		if err := rows.Scan(&source_id); err != nil {
+			return nil, err
+		}
+		items = append(items, source_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const cancelRetriedTasks = `-- name: CancelRetriedTasks :exec
 UPDATE tasks SET state = 'cancelled', finished_at = now(), updated_at = now()
 WHERE id = ANY($1::uuid[])
@@ -71,12 +108,19 @@ SELECT count(*) FROM work_source_matches m
 WHERE m.status = 'failed' AND m.source_id = ANY($1::text[])
     AND EXISTS (SELECT 1 FROM tasks t
         WHERE t.dedupe_key <> '' AND t.state IN ('queued', 'running')
-            AND t.dedupe_key = 'match:' || m.work_id || ':' || m.source_id)
+            AND t.dedupe_key = 'match:' || m.work_id || ':' || m.source_id
+            AND t.payload->>'retry' IS DISTINCT FROM $2::text)
 `
 
-// Failed works at the sources whose match task waits or runs already.
-func (q *Queries) CountWaitingMatches(ctx context.Context, sourceIds []string) (int64, error) {
-	row := q.db.QueryRow(ctx, countWaitingMatches, sourceIds)
+type CountWaitingMatchesParams struct {
+	SourceIds []string
+	Retry     string
+}
+
+// Failed works at the sources whose match task waits or runs already, other
+// than for the run named @retry.
+func (q *Queries) CountWaitingMatches(ctx context.Context, arg CountWaitingMatchesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countWaitingMatches, arg.SourceIds, arg.Retry)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

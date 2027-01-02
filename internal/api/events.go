@@ -32,6 +32,12 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(s.deps.Log)(w, r, err)
 		return
 	}
+	// The stream ends with the session or key it was opened with, and when
+	// the caller's role or limits change: the client connects again with
+	// what it has then.
+	watch := s.deps.Auth.Watch(p)
+	defer watch.Close()
+
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -57,6 +63,8 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-watch.Ended():
+			return
 		case <-tick.C:
 			if !write(": keep-alive\n\n") {
 				return
@@ -64,6 +72,11 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 		case e, ok := <-sub.C:
 			if !ok {
 				return // fell behind; the client reconnects and refetches
+			}
+			select {
+			case <-watch.Ended():
+				return // before the events that still wait
+			default:
 			}
 			data, err := json.Marshal(eventData(p.IsAdmin(), e.Data))
 			if err != nil {

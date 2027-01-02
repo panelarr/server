@@ -212,6 +212,65 @@ func (q *Queries) ListSessionsByUser(ctx context.Context, userID uuid.UUID) ([]S
 	return items, nil
 }
 
+const liveSessions = `-- name: LiveSessions :many
+SELECT sessions.id, sessions.token_hash, sessions.user_id, sessions.csrf_token, sessions.user_agent, sessions.ip, sessions.created_at, sessions.last_seen_at, sessions.expires_at, sessions.auth_method, users.id, users.username, users.display_name, users.password_hash, users.role, users.disabled, users.may_add, users.may_download, users.may_manage_matches, users.content_rating_ceiling, users.all_sources, users.allowed_sources, users.created_at, users.updated_at, users.password_changed_at, users.last_login_at
+FROM sessions JOIN users ON users.id = sessions.user_id
+WHERE sessions.id = ANY($1::uuid[]) AND sessions.expires_at > now()
+`
+
+type LiveSessionsRow struct {
+	Session Session
+	User    User
+}
+
+// Those of the sessions that haven't ended, with their users.
+func (q *Queries) LiveSessions(ctx context.Context, ids []uuid.UUID) ([]LiveSessionsRow, error) {
+	rows, err := q.db.Query(ctx, liveSessions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LiveSessionsRow{}
+	for rows.Next() {
+		var i LiveSessionsRow
+		if err := rows.Scan(
+			&i.Session.ID,
+			&i.Session.TokenHash,
+			&i.Session.UserID,
+			&i.Session.CsrfToken,
+			&i.Session.UserAgent,
+			&i.Session.Ip,
+			&i.Session.CreatedAt,
+			&i.Session.LastSeenAt,
+			&i.Session.ExpiresAt,
+			&i.Session.AuthMethod,
+			&i.User.ID,
+			&i.User.Username,
+			&i.User.DisplayName,
+			&i.User.PasswordHash,
+			&i.User.Role,
+			&i.User.Disabled,
+			&i.User.MayAdd,
+			&i.User.MayDownload,
+			&i.User.MayManageMatches,
+			&i.User.ContentRatingCeiling,
+			&i.User.AllSources,
+			&i.User.AllowedSources,
+			&i.User.CreatedAt,
+			&i.User.UpdatedAt,
+			&i.User.PasswordChangedAt,
+			&i.User.LastLoginAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const touchSession = `-- name: TouchSession :exec
 UPDATE sessions SET last_seen_at = now(), expires_at = $1 WHERE id = $2
 `

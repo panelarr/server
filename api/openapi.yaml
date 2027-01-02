@@ -3754,6 +3754,11 @@ paths:
         sends a comment every 25 seconds to keep proxies from closing it.
         Events aren't replayed: after reconnecting, refetch what you show.
 
+        The server ends the stream when the session or API key it was opened
+        with ends, when the account is disabled or deleted, and when the
+        account's role or limits change. Connect again: the new stream has the
+        rights of now, or the answer is `401`.
+
         | Event | Who gets it | `data` schema |
         |---|---|---|
         | `ready` | the caller | `{}` |

@@ -12,6 +12,63 @@ import (
 	"github.com/google/uuid"
 )
 
+const aPIKeysByID = `-- name: APIKeysByID :many
+SELECT api_keys.id, api_keys.user_id, api_keys.name, api_keys.prefix, api_keys.key_hash, api_keys.scopes, api_keys.created_at, api_keys.last_used_at, api_keys.expires_at, users.id, users.username, users.display_name, users.password_hash, users.role, users.disabled, users.may_add, users.may_download, users.may_manage_matches, users.content_rating_ceiling, users.all_sources, users.allowed_sources, users.created_at, users.updated_at, users.password_changed_at, users.last_login_at
+FROM api_keys JOIN users ON users.id = api_keys.user_id
+WHERE api_keys.id = ANY($1::uuid[])
+`
+
+type APIKeysByIDRow struct {
+	ApiKey ApiKey
+	User   User
+}
+
+func (q *Queries) APIKeysByID(ctx context.Context, ids []uuid.UUID) ([]APIKeysByIDRow, error) {
+	rows, err := q.db.Query(ctx, aPIKeysByID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []APIKeysByIDRow{}
+	for rows.Next() {
+		var i APIKeysByIDRow
+		if err := rows.Scan(
+			&i.ApiKey.ID,
+			&i.ApiKey.UserID,
+			&i.ApiKey.Name,
+			&i.ApiKey.Prefix,
+			&i.ApiKey.KeyHash,
+			&i.ApiKey.Scopes,
+			&i.ApiKey.CreatedAt,
+			&i.ApiKey.LastUsedAt,
+			&i.ApiKey.ExpiresAt,
+			&i.User.ID,
+			&i.User.Username,
+			&i.User.DisplayName,
+			&i.User.PasswordHash,
+			&i.User.Role,
+			&i.User.Disabled,
+			&i.User.MayAdd,
+			&i.User.MayDownload,
+			&i.User.MayManageMatches,
+			&i.User.ContentRatingCeiling,
+			&i.User.AllSources,
+			&i.User.AllowedSources,
+			&i.User.CreatedAt,
+			&i.User.UpdatedAt,
+			&i.User.PasswordChangedAt,
+			&i.User.LastLoginAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createAPIKey = `-- name: CreateAPIKey :one
 INSERT INTO api_keys (user_id, name, prefix, key_hash, scopes, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6)

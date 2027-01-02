@@ -322,6 +322,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor, id uuid.UUID, p Patch) 
 	if err != nil {
 		return db.User{}, err
 	}
+	s.auth.RightsChanged()
 	if actor != id || p.Role != nil || p.Disabled != nil || p.Password != nil || p.Grants != nil {
 		s.audit(ctx, "user updated", "actor", actor, "user_id", id, "fields", patchFields(p))
 	}
@@ -379,6 +380,7 @@ func (s *Service) DeleteUser(ctx context.Context, actor, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
+	s.auth.RightsChanged()
 	s.audit(ctx, "user deleted", "actor", actor, "user_id", id)
 	return nil
 }

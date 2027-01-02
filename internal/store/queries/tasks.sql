@@ -82,7 +82,8 @@ UPDATE tasks SET
     attempts = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN 0 ELSE attempts END,
     run_after = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN now() ELSE run_after END,
     finished_at = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN NULL ELSE now() END,
-    result = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN NULL ELSE sqlc.narg(result)::jsonb END,
+    -- Also kept by one that goes back, for the next run to add to.
+    result = sqlc.narg(result)::jsonb,
     progress = CASE WHEN payload ? 'again' AND @state::text <> 'cancelled' THEN NULL ELSE progress END,
     payload = payload - 'again', last_error = @last_error, lease_until = NULL, updated_at = now()
 WHERE id = @id

@@ -158,8 +158,10 @@ type NewTask struct {
 	// Again: the work asked for must see how things are now (a person's
 	// refresh), which a running task with the same key may be too late for.
 	// That task then runs once more when it ends. The payload is laid over
-	// the live task's, queued or running.
+	// the live task's, queued or running, except through EnqueueSame.
 	Again bool
+	// keepPayload leaves the live task's payload as it is, also with Again.
+	keepPayload bool
 }
 
 // Queue runs tasks.
@@ -280,7 +282,8 @@ var ErrDiffers = errors.New("queue: a different task with this key is queued or 
 // EnqueueSame is Enqueue for requests that can share a dedupe key and still
 // ask for different things. A live task that same accepts is returned as
 // usual; otherwise it is returned with ErrDiffers, so the caller can say why
-// rather than let the request pass for queued.
+// rather than let the request pass for queued. No request changes the live
+// task's payload.
 func (q *Queue) EnqueueSame(ctx context.Context, n NewTask, same func(*Task) bool) (db.Task, error) {
 	// Looked at first, so a refused request doesn't bring the live task
 	// forward; looked at again for one queued in between.
@@ -291,6 +294,9 @@ func (q *Queue) EnqueueSame(ctx context.Context, n NewTask, same func(*Task) boo
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return db.Task{}, err
 	}
+	// Laid over the live task's, the payload would pass same below however
+	// that task differed, and change what it does.
+	n.keepPayload = true
 	t, created, err := q.Enqueue(ctx, n)
 	if err == nil && !created && !same(&Task{Task: t}) {
 		return t, ErrDiffers
@@ -314,7 +320,7 @@ func (q *Queue) EnqueueWith(ctx context.Context, dbq *db.Queries, n NewTask) (db
 		payload = []byte("{}")
 	}
 	over := []byte("{}") // over a live task's payload
-	if n.Again {
+	if n.Again && !n.keepPayload {
 		over = payload
 	}
 	runAfter := n.RunAfter

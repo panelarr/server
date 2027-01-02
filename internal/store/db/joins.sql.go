@@ -1981,9 +1981,11 @@ func (q *Queries) RepointFileCopies(ctx context.Context, arg RepointFileCopiesPa
 }
 
 const repointOldDownloads = `-- name: RepointOldDownloads :exec
-UPDATE tasks SET payload = tasks.payload || jsonb_build_object('chapter_id', m.new_id), dedupe_key = 'download:' || m.new_id, updated_at = tasks.updated_at
+UPDATE tasks SET payload = tasks.payload || jsonb_build_object('chapter_id', m.new_id),
+    dedupe_key = CASE WHEN tasks.dedupe_key = '' THEN '' ELSE 'download:' || m.new_id END, updated_at = tasks.updated_at
 FROM (SELECT unnest($1::uuid[]) AS old_id, unnest($2::uuid[]) AS new_id) AS m
-WHERE tasks.kind = 'download.chapter' AND tasks.state NOT IN ('queued', 'running') AND tasks.dedupe_key = 'download:' || m.old_id
+WHERE tasks.kind = 'download.chapter' AND (tasks.state NOT IN ('queued', 'running') OR tasks.dedupe_key = '')
+    AND tasks.payload->>'chapter_id' = m.old_id::text
 `
 
 type RepointOldDownloadsParams struct {
@@ -1991,7 +1993,8 @@ type RepointOldDownloadsParams struct {
 	NewIds []uuid.UUID
 }
 
-// Finished and failed downloads, so they stay listed and can be retried.
+// Finished and failed downloads, so they stay listed and can be retried. Also
+// those that have freed their key and are about to end; they stay without one.
 func (q *Queries) RepointOldDownloads(ctx context.Context, arg RepointOldDownloadsParams) error {
 	_, err := q.db.Exec(ctx, repointOldDownloads, arg.OldIds, arg.NewIds)
 	return err

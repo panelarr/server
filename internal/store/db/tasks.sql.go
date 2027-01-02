@@ -263,7 +263,8 @@ UPDATE tasks SET
     attempts = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN 0 ELSE attempts END,
     run_after = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN now() ELSE run_after END,
     finished_at = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN NULL ELSE now() END,
-    result = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN NULL ELSE $2::jsonb END,
+    -- Also kept by one that goes back, for the next run to add to.
+    result = $2::jsonb,
     progress = CASE WHEN payload ? 'again' AND $1::text <> 'cancelled' THEN NULL ELSE progress END,
     payload = payload - 'again', last_error = $3, lease_until = NULL, updated_at = now()
 WHERE id = $4

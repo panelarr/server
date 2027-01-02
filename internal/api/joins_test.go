@@ -195,6 +195,10 @@ func TestJoinKeepsFiles(t *testing.T) {
 		t.Fatalf("files %v", before)
 	}
 	f.join(t)
+	// The downloads stay listed, also those of chapters that are another's now.
+	if listed := waitDownloads(t, f.admin, 4); len(listed.Items) != 4 {
+		t.Fatalf("downloads listed after the join: %+v", listed.Items)
+	}
 	if after := onDisk(t, root); !maps.Equal(before, after) {
 		t.Fatalf("files changed:\n%v\n%v", before, after)
 	}

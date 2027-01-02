@@ -32,6 +32,10 @@ SELECT count(*) FROM chapter_files WHERE storage_id = $1;
 -- name: GetChapterFile :one
 SELECT * FROM chapter_files WHERE chapter_id = $1 AND NOT spare;
 
+-- name: ShareChapterFile :one
+-- The chapter's file, which can't be deleted until the transaction ends.
+SELECT * FROM chapter_files WHERE chapter_id = $1 AND NOT spare FOR SHARE;
+
 -- name: InsertChapterFile :one
 INSERT INTO chapter_files (chapter_id, storage_id, key, pages, bytes, sha256, from_variant_id)
 VALUES (@chapter_id, @storage_id, @key, @pages, @bytes, @sha256, @from_variant_id)

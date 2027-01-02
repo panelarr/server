@@ -361,10 +361,13 @@ WHERE tasks.id = @id AND NOT EXISTS (
     SELECT 1 FROM tasks o WHERE o.dedupe_key = @dedupe_key AND o.state IN ('queued', 'running') AND o.id <> tasks.id);
 
 -- name: RepointOldDownloads :exec
--- Finished and failed downloads, so they stay listed and can be retried.
-UPDATE tasks SET payload = tasks.payload || jsonb_build_object('chapter_id', m.new_id), dedupe_key = 'download:' || m.new_id, updated_at = tasks.updated_at
+-- Finished and failed downloads, so they stay listed and can be retried. Also
+-- those that have freed their key and are about to end; they stay without one.
+UPDATE tasks SET payload = tasks.payload || jsonb_build_object('chapter_id', m.new_id),
+    dedupe_key = CASE WHEN tasks.dedupe_key = '' THEN '' ELSE 'download:' || m.new_id END, updated_at = tasks.updated_at
 FROM (SELECT unnest(@old_ids::uuid[]) AS old_id, unnest(@new_ids::uuid[]) AS new_id) AS m
-WHERE tasks.kind = 'download.chapter' AND tasks.state NOT IN ('queued', 'running') AND tasks.dedupe_key = 'download:' || m.old_id;
+WHERE tasks.kind = 'download.chapter' AND (tasks.state NOT IN ('queued', 'running') OR tasks.dedupe_key = '')
+    AND tasks.payload->>'chapter_id' = m.old_id::text;
 
 -- name: SetContinuePoint :exec
 INSERT INTO continue_points (user_id, work_id, chapter_id, set_at) VALUES (@user_id, @work_id, @chapter_id, now())

@@ -112,6 +112,8 @@ func newHarness(t *testing.T, opts ...harnessOpt) *harness {
 	t.Helper()
 	st := storetest.New(t)
 	a := auth.NewService(st, auth.NewHasher(fastArgon2, 4), nil)
+	// Streams end because the change is noticed, never by the timer.
+	a.WatchEvery = time.Hour
 	u := users.NewService(st, a, nil)
 	if _, err := u.PrepareSetup(context.Background(), setupCode); err != nil {
 		t.Fatal(err)

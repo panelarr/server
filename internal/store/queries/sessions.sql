@@ -31,3 +31,9 @@ DELETE FROM sessions WHERE expires_at <= now();
 
 -- name: DeleteUserSessionsByMethod :execrows
 DELETE FROM sessions WHERE user_id = @user_id AND auth_method = @auth_method;
+
+-- name: LiveSessions :many
+-- Those of the sessions that haven't ended, with their users.
+SELECT sqlc.embed(sessions), sqlc.embed(users)
+FROM sessions JOIN users ON users.id = sessions.user_id
+WHERE sessions.id = ANY(@ids::uuid[]) AND sessions.expires_at > now();

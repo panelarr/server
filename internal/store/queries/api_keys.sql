@@ -16,3 +16,8 @@ SELECT * FROM api_keys WHERE user_id = $1 ORDER BY created_at DESC, id;
 
 -- name: DeleteUserAPIKey :execrows
 DELETE FROM api_keys WHERE id = @id AND user_id = @user_id;
+
+-- name: APIKeysByID :many
+SELECT sqlc.embed(api_keys), sqlc.embed(users)
+FROM api_keys JOIN users ON users.id = api_keys.user_id
+WHERE api_keys.id = ANY(@ids::uuid[]);

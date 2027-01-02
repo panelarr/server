@@ -83,6 +83,11 @@ type Service struct {
 	ssoFails *FailureLimiter
 	// passwordAdminsOnly limits password login to admins.
 	passwordAdminsOnly atomic.Bool
+
+	// WatchEvery is how often the rights of open connections are read when
+	// nothing says they changed (see Watch). Set it before the first one.
+	WatchEvery time.Duration
+	watches    watches
 }
 
 // SetPasswordAdminsOnly limits password login to admins (with single
@@ -104,12 +109,18 @@ func NewService(st *store.Store, hasher *Hasher, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{
+	s := &Service{
 		st: st, hasher: hasher, log: log, now: time.Now, sessionTTL: DefaultSessionTTL,
-		userFails: NewFailureLimiter(userFailures, failWindow),
-		ipFails:   NewFailureLimiter(ipFailures, failWindow),
-		ssoFails:  NewFailureLimiter(ipFailures, failWindow),
+		userFails:  NewFailureLimiter(userFailures, failWindow),
+		ipFails:    NewFailureLimiter(ipFailures, failWindow),
+		ssoFails:   NewFailureLimiter(ipFailures, failWindow),
+		WatchEvery: defaultWatchEvery,
+		watches:    watches{open: map[*Watch]struct{}{}, wake: make(chan struct{}, 1)},
 	}
+	if st != nil {
+		st.OnAccountsChanged(s.watches.check)
+	}
+	return s
 }
 
 // Hasher returns the password hasher.
@@ -291,7 +302,8 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (*Princ
 	if err != nil {
 		return nil, err
 	}
-	if row.User.Disabled {
+	p := sessionPrincipal(row.Session, row.User)
+	if p == nil {
 		return nil, nil
 	}
 	if now := s.now(); now.Sub(row.Session.LastSeenAt) > sessionTouchEvery {
@@ -299,11 +311,20 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (*Princ
 			s.log.WarnContext(ctx, "touch session", "err", err)
 		}
 	}
+	return p, nil
+}
+
+// sessionPrincipal is the caller a session that hasn't expired stands for:
+// nobody when the user is disabled.
+func sessionPrincipal(sess db.Session, u db.User) *Principal {
+	if u.Disabled {
+		return nil
+	}
 	return &Principal{
-		User: row.User, Method: MethodSession,
-		SessionID: row.Session.ID, CSRFToken: row.Session.CsrfToken, SessionAuth: row.Session.AuthMethod,
-		Scopes: RoleScopes(row.User.Role),
-	}, nil
+		User: u, Method: MethodSession,
+		SessionID: sess.ID, CSRFToken: sess.CsrfToken, SessionAuth: sess.AuthMethod,
+		Scopes: RoleScopes(u.Role),
+	}
 }
 
 // AuthenticateAPIKey resolves a personal API key. Unknown, expired and
@@ -321,7 +342,8 @@ func (s *Service) AuthenticateAPIKey(ctx context.Context, key string) (*Principa
 		return nil, err
 	}
 	now := s.now()
-	if row.User.Disabled || (row.ApiKey.ExpiresAt != nil && !now.Before(*row.ApiKey.ExpiresAt)) {
+	p := apiKeyPrincipal(row.ApiKey, row.User, now)
+	if p == nil {
 		return nil, ErrInvalidAPIKey
 	}
 	if row.ApiKey.LastUsedAt == nil || now.Sub(*row.ApiKey.LastUsedAt) > apiKeyTouchEvery {
@@ -329,11 +351,20 @@ func (s *Service) AuthenticateAPIKey(ctx context.Context, key string) (*Principa
 			s.log.WarnContext(ctx, "touch api key", "err", err)
 		}
 	}
+	return p, nil
+}
+
+// apiKeyPrincipal is the caller an API key stands for: nobody when it expired
+// or its user is disabled.
+func apiKeyPrincipal(k db.ApiKey, u db.User, now time.Time) *Principal {
+	if u.Disabled || (k.ExpiresAt != nil && !now.Before(*k.ExpiresAt)) {
+		return nil
+	}
 	// A key never holds more than its owner's role allows, even if the
 	// owner was demoted after creating it.
-	allowed := RoleScopes(row.User.Role)
-	scopes := slices.DeleteFunc(slices.Clone(row.ApiKey.Scopes), func(sc string) bool { return !slices.Contains(allowed, sc) })
-	return &Principal{User: row.User, Method: MethodAPIKey, APIKeyID: row.ApiKey.ID, Scopes: scopes}, nil
+	allowed := RoleScopes(u.Role)
+	scopes := slices.DeleteFunc(slices.Clone(k.Scopes), func(sc string) bool { return !slices.Contains(allowed, sc) })
+	return &Principal{User: u, Method: MethodAPIKey, APIKeyID: k.ID, Scopes: scopes}
 }
 
 // CheckCSRF reports whether token is the session's CSRF token.

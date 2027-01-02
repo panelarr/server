@@ -108,7 +108,22 @@ For users with `may_manage_matches` ([matching.md](matching.md#matching-it-later
 
 `GET /events` sends `work.updated` to everyone connected who may see the work, by the rule `GET /works/{id}` answers with, followers or not. `chapters.new`, `chapter.downloaded` and `work.joined` go to those listed for them in the API description, also only while they may see the work. Who that is, is read when the event is sent, so a lowered limit or a disabled account counts from the next event on; if it can't be read, nobody is told. The events go out just after the change, without holding it up, and they aren't replayed: on reconnecting, refetch what you show.
 
-The cost grows with the people connected, not with the accounts: nothing is read while no stream is open, and otherwise each event takes the same few queries, returning a row for each connected person. A client that refetches its lists on `work.updated`, as the web app does, refetches for every work that changes which its user may see, so a check of many works keeps every open page busy.
+The cost grows with the people connected, not with the accounts: who may see a work is read only while a stream is open, in the same few queries for each event, returning a row for each connected person. For `chapters.new`, `chapter.downloaded` and `work.joined` the work's followers are read as well, also while nobody is connected. A client that refetches its lists on `work.updated`, as the web app does, refetches for every work that changes which its user may see, so a check of many works keeps every open page busy.
+
+## When an event stream ends
+
+An event stream lasts only as long as the rights it was opened with. The server ends it when:
+
+- its session ends: signing out, the session revoked or run out, a password change (every other session) or reset (every session), an administrator unlinking the login (single sign-on sessions);
+- its API key is deleted or runs out;
+- its account is disabled or deleted;
+- the role or a limit of its account changes (what it may do, its rating ceiling, its allowed sources), in either direction and also when a single sign-on sets the role.
+
+A stream never goes on with other rights. Connect again, as browsers do by themselves: the new stream has the rights of now, or the answer is the one any request gets (`401` for a session or key that is gone). On `401`, stop and ask the person to sign in. Changing a display name or a password doesn't end the stream of the session that did it, and a password change doesn't end those of API keys, which stay valid.
+
+This happens at once after a change made through the server, and for a session or key that runs out, when it does. A change the server isn't told of, such as one made directly in the database, is found within 15 seconds: the server reads the rights of all open streams together every 10 seconds, in at most two queries whatever their number. If they can't be read for about 30 seconds, because the database doesn't answer, the streams end too. Nothing is read while no stream is open.
+
+Every other request, a call to `/mcp` included, is judged when it comes in and runs to its end.
 
 ## Changes within v1
 

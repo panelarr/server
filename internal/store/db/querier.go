@@ -12,6 +12,7 @@ import (
 )
 
 type Querier interface {
+	APIKeysByID(ctx context.Context, ids []uuid.UUID) ([]APIKeysByIDRow, error)
 	// Queued and running tasks of a kind whose payload has field = value.
 	ActiveTasksOf(ctx context.Context, arg ActiveTasksOfParams) ([]Task, error)
 	// The run going on for a user, or for everyone (null).
@@ -535,6 +536,8 @@ type Querier interface {
 	ListUserIdentities(ctx context.Context, userID uuid.UUID) ([]UserIdentity, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
 	ListWorkSourceMatches(ctx context.Context, workID uuid.UUID) ([]WorkSourceMatch, error)
+	// Those of the sessions that haven't ended, with their users.
+	LiveSessions(ctx context.Context, ids []uuid.UUID) ([]LiveSessionsRow, error)
 	// Serialises changes that check "is there another admin?" or "is this the
 	// first account?" within one transaction.
 	LockAccounts(ctx context.Context) error

@@ -31,6 +31,7 @@ var migrationsFS embed.FS
 type Store struct {
 	Pool *pgxpool.Pool
 	*db.Queries
+	accounts *accountTracer
 }
 
 // Open connects to the database at dsn (a PostgreSQL URL or key=value
@@ -41,6 +42,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		return nil, fmt.Errorf("store: parse database URL: %w", err)
 	}
 	cfg.ConnConfig.RuntimeParams["application_name"] = "panelarr"
+	accounts := &accountTracer{}
+	cfg.ConnConfig.Tracer = accounts
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("store: connect: %w", err)
@@ -49,7 +52,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("store: connect: %w", err)
 	}
-	return &Store{Pool: pool, Queries: db.New(pool)}, nil
+	return &Store{Pool: pool, Queries: db.New(pool), accounts: accounts}, nil
 }
 
 // Close closes the pool.

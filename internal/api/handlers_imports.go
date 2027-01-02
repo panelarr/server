@@ -448,7 +448,7 @@ func (s *Server) uploadImport(ctx context.Context, body *multipart.Reader, what 
 			_ = part.Close()
 			continue
 		}
-		imp, created, err := upload(ctx, s.libraryViewer(ctx), part)
+		imp, created, err := upload(ctx, s.libraryViewer(ctx), &arrivedFile{r: part, judge: func() error { return judgeAgain(ctx) }})
 		_ = part.Close()
 		if err != nil {
 			return apigen.Import{}, false, importError(ctx, err)
@@ -456,6 +456,23 @@ func (s *Server) uploadImport(ctx context.Context, body *multipart.Reader, what 
 		out, err := s.toImport(ctx, imp)
 		return out, created, err
 	}
+}
+
+// arrivedFile asks judge once the whole file has arrived: its refusal takes
+// the place of the end of the file, so nothing is made of it.
+type arrivedFile struct {
+	r     io.Reader
+	judge func() error
+}
+
+func (f *arrivedFile) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		if refused := f.judge(); refused != nil {
+			return n, refused
+		}
+	}
+	return n, err
 }
 
 // StartMyImportList opens a draft for the caller, or returns their open

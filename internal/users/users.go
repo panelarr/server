@@ -31,6 +31,8 @@ var (
 	ErrCannotChangeSelf = errors.New("users: admins can't disable, demote or delete themselves")
 	ErrAlreadySetUp     = errors.New("users: the first account already exists")
 	ErrInviteInvalid    = errors.New("users: invite unknown, used or expired")
+	// ErrPasswordAdminsOnly: a password account that couldn't sign in.
+	ErrPasswordAdminsOnly = errors.New("users: password sign-in is for admins only")
 )
 
 // Content ratings, mildest first.

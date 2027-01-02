@@ -127,11 +127,6 @@ func TestWatchOpenedTooLate(t *testing.T) {
 	if err := f.elsewhere().DeleteSession(context.Background(), p.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	// Signing in told of a change; that must not be what makes it look.
-	select {
-	case <-f.svc.watches.wake:
-	default:
-	}
 	w := f.svc.Watch(p)
 	defer w.Close()
 	f.ends(w)

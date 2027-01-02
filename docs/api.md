@@ -12,7 +12,7 @@ The Panelarr server's REST API is a **public client API**: the web app is one cl
 ## Authentication
 
 - **Browser sessions.** `POST /api/v1/auth/login` (or the first-run `POST /api/v1/setup/admin`, or accepting an invite) sets two cookies: `panelarr_session` (HTTP-only) and `panelarr_csrf` (readable). Every request that changes something (not GET, HEAD or OPTIONS) must echo the CSRF token in the `X-CSRF-Token` header. Cross-site requests are refused. Sessions last 30 days from their last use. When single sign-on is configured (`GET /api/v1/auth/methods` says so), a browser navigation to `GET /api/v1/auth/oidc/start` signs in with the identity provider and ends with the same two cookies (a signed-in user links a login with `POST /api/v1/auth/oidc/link` and sends the browser to its `redirect_to`); `return_to` must be a page outside `/api`; see [configuration](configuration.md#single-sign-on-oidc). With provider logout configured, `POST /api/v1/auth/logout` of such a session answers `200` with a `redirect_to` to send the browser to.
-- **Personal API keys** (`pnl_…`), created by a signed-in user under `/api/v1/me/api-keys`. Send `X-Api-Key: <key>` or `Authorization: Bearer <key>`; no CSRF token is needed. Scopes: `read` (GET), `write` (changes), `admin` (admin endpoints; admins only), `metrics:read` (`/metrics`; admins only). A key never holds more than its owner's current role allows. Changing the password and managing sessions and keys need a browser session.
+- **Personal API keys** (`pnl_…`), created by a signed-in user under `/api/v1/me/api-keys`. Send `X-Api-Key: <key>` or `Authorization: Bearer <key>`; no CSRF token is needed. Scopes: `read` (GET), `write` (changes), `admin` (admin endpoints; admins only), `metrics:read` (`/metrics`; admins only). A key never holds more than its owner's current role allows. Changing or resetting a password doesn't affect keys. Changing the password and managing sessions and keys need a browser session.
 - Sending an invalid key is an error (`401 invalid_api_key`), never a silent fallback to anonymous.
 
 Every operation in the spec declares who may call it (`x-panelarr-access`: `public`, `user` or `admin`; `x-panelarr-session-only`). The server enforces exactly that, and a test calls every operation as each kind of caller.
@@ -114,7 +114,7 @@ The cost grows with the people connected, not with the accounts: who may see a w
 
 An event stream lasts only as long as the rights it was opened with. The server ends it when:
 
-- its session ends: signing out, the session revoked or run out, a password change (every other session) or reset (every session), an administrator unlinking the login (single sign-on sessions);
+- its session ends: signing out, the session revoked or run out, a password change (every other session) or reset (every session), an administrator unlinking the login (single sign-on sessions), [password sign-in being for admins only](configuration.md#single-sign-on-oidc) (a password session of someone who isn't an admin);
 - its API key is deleted or runs out;
 - its account is disabled or deleted;
 - the role or a limit of its account changes (what it may do, its rating ceiling, its allowed sources), in either direction and also when a single sign-on sets the role.

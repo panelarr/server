@@ -186,7 +186,7 @@ func (s *Service) rightsNow(ctx context.Context, open []*Watch) (map[uuid.UUID]*
 			return nil, nil, err
 		}
 		for _, r := range rows {
-			now[r.Session.ID] = sessionPrincipal(r.Session, r.User)
+			now[r.Session.ID] = s.sessionPrincipal(r.Session, r.User)
 			expiries = append(expiries, r.Session.ExpiresAt)
 		}
 	}

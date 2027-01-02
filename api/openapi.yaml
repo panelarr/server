@@ -321,7 +321,11 @@ paths:
       operationId: acceptInvite
       tags: [auth]
       summary: Create an account from an invite
-      description: Creates the user with the invite's role and grants, uses up the invite and signs the user in.
+      description: >-
+        Creates the user with the invite's role and grants, uses up the invite and signs the user in.
+        When password sign-in is for admins only (`password: admins` in `/auth/methods`), an invite
+        for anyone but an admin answers `403` with code `password_admins_only` and stays open:
+        accept it with single sign-on.
       security: []
       x-panelarr-access: public
       requestBody:
@@ -575,7 +579,7 @@ paths:
       operationId: changeMyPassword
       tags: [me]
       summary: Change your own password (session only)
-      description: Needs the current password (`403` with code `invalid_credentials` otherwise). A user created by single sign-on without a password sets their first one with an empty `current_password`. Ends every other session of the user.
+      description: Needs the current password (`403` with code `invalid_credentials` otherwise). A user created by single sign-on without a password sets their first one with an empty `current_password`. Ends every other session of the user; API keys keep working.
       x-panelarr-access: user
       x-panelarr-session-only: true
       requestBody:
@@ -777,8 +781,9 @@ paths:
       summary: Change a user
       description: |
         Only the fields sent change. Setting `password` resets it and ends
-        the user's sessions; disabling a user ends their sessions and stops
-        their API keys from working. The last enabled admin can't be
+        the user's sessions, while their API keys keep working; disabling a
+        user ends their sessions and stops their API keys from working. The
+        last enabled admin can't be
         disabled or demoted (`409`, code `last_admin`), and admins can't
         disable or demote themselves (`409`, code `cannot_change_self`).
       x-panelarr-access: admin

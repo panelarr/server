@@ -4497,7 +4497,8 @@ paths:
 
         Use the addresses `getChapterPages` returns: each names what it
         shows (`variant_id`, `copy` or `file`), so it changes when that
-        does, and the image can be cached for a day. An address whose
+        does, and the image can be cached for a day. With both `file` and
+        `copy`, `file` counts and `copy` is ignored. An address whose
         `copy` or `file` is no longer there still answers, with the page
         of the chapter as it is now and `Cache-Control: no-store`. Without
         any of the three, the page of the downloaded file or else of the
@@ -4516,7 +4517,7 @@ paths:
         - $ref: "#/components/parameters/VariantIdQuery"
         - name: copy
           in: query
-          description: The copy that was chosen when the page list was made. Read as long as it can be; else the chapter as it is now.
+          description: The copy that was chosen when the page list was made. Read as long as it can be; else the chapter as it is now. Ignored when `file` is given.
           schema:
             type: string
             format: uuid

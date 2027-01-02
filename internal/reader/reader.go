@@ -363,11 +363,16 @@ type PageImage struct {
 	Stale bool
 }
 
-// Page returns one page image. A named copy comes from the downloaded file
-// when that was made from it, else from the copy's source. An address that
-// names a chosen copy or a file that is gone shows the chapter as it is now,
+// Page returns one page image. A named file wins over a named copy: the web
+// app adds the list's copy to the address of a downloaded page, and that copy
+// may have left the work while the file stays. A named copy comes from the
+// downloaded file when that was made from it, else from the copy's source. An
+// address that names a chosen copy or a file that is gone shows the chapter as it is now,
 // so pages that a reader has listed keep loading.
 func (s *Service) Page(ctx context.Context, v library.Viewer, chapterID uuid.UUID, name PageName, index int) (PageImage, error) {
+	if name.File != nil {
+		name.Copy = nil
+	}
 	switch {
 	case name.Variant != nil:
 		return s.sourcePage(ctx, v, chapterID, name.Variant, index)

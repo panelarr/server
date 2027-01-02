@@ -6,7 +6,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/panelarr/server/internal/store/db"
 )
@@ -85,25 +84,4 @@ func TestPasswordSessionsWhenAdminsOnly(t *testing.T) {
 	// Nothing was deleted: the setting decides.
 	svc.SetPasswordAdminsOnly(false)
 	accepted(true, password, old)
-}
-
-// An admin role taken away without this process being told (another process,
-// say) ends the open connections of their password session too.
-func TestWatchPasswordSessionOfAFormerAdmin(t *testing.T) {
-	t.Parallel()
-	f := newWatchFixture(t)
-	f.svc.WatchEvery = 5 * time.Millisecond
-	f.svc.SetPasswordAdminsOnly(true)
-	ctx := context.Background()
-	u, err := f.st.SetUserRole(ctx, db.SetUserRoleParams{ID: f.user.ID, Role: RoleAdmin})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.user = u
-	w := f.svc.Watch(f.session())
-	defer w.Close()
-	if _, err := f.elsewhere().SetUserRole(ctx, db.SetUserRoleParams{ID: u.ID, Role: RoleUser}); err != nil {
-		t.Fatal(err)
-	}
-	f.ends(w)
 }

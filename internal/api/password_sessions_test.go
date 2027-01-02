@@ -71,6 +71,9 @@ func TestPasswordSessionsEndWhenAdminsOnly(t *testing.T) {
 	formerStream := former.openStream()
 	stay := []*liveStream{admin.openStream(), bySSO.openStream(), key.openStream()}
 
+	// Every stream is open and stays so until the setting changes.
+	h.stays(admin, append([]*liveStream{gone, formerStream}, stay...)...)
+
 	// The harness never looks by the clock: the setting itself ends it.
 	h.auth.SetPasswordAdminsOnly(true)
 	gone.ends()

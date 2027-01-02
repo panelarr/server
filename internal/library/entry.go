@@ -324,7 +324,7 @@ func (s *Service) SetEntry(ctx context.Context, v Viewer, workID uuid.UUID, entr
 		return EntrySet{}, err
 	}
 	s.log.InfoContext(ctx, "work matched to an entry", "component", "audit", "actor", v.UserID, "work", workID, "entry", e.GetId(), "state", out.State, "force", force)
-	s.entryChanged(ctx, out.State == EntryMatched, v.UserID, workID)
+	s.entryChanged(ctx, out.State == EntryMatched, workID)
 	return out, nil
 }
 
@@ -469,11 +469,7 @@ func (s *Service) TakeBack(ctx context.Context, v Viewer, workID uuid.UUID, forc
 	}
 	slices.SortFunc(touched, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	for _, id := range slices.Compact(touched) {
-		to := uuid.Nil
-		if id == workID {
-			to = v.UserID
-		}
-		s.entryChanged(ctx, released && id == workID, to, id)
+		s.entryChanged(ctx, released && id == workID, id)
 	}
 	return nil
 }
@@ -577,7 +573,7 @@ func (s *Service) RejectEntry(ctx context.Context, v Viewer, workID uuid.UUID, e
 		return err
 	}
 	s.log.InfoContext(ctx, "entry rejected for a work", "component", "audit", "actor", v.UserID, "work", workID, "entry", e.GetId())
-	s.entryChanged(ctx, false, v.UserID, workID)
+	s.entryChanged(ctx, false, workID)
 	return nil
 }
 
@@ -588,7 +584,7 @@ func (s *Service) AllowEntry(ctx context.Context, v Viewer, workID uuid.UUID, en
 	}
 	n, err := s.st.AllowEntry(ctx, db.AllowEntryParams{WorkID: workID, EntryID: entryID})
 	if err == nil && n > 0 {
-		s.entryChanged(ctx, false, v.UserID, workID)
+		s.entryChanged(ctx, false, workID)
 	}
 	return err
 }
@@ -842,22 +838,20 @@ func (s *Service) WaitingMatches(ctx context.Context, after *WaitingCursor, limi
 	return out, next, nil
 }
 
-// entryChanged tells open pages about a work's match: admins, who follows it
-// and who did it (nobody: nil). A list shows the work's title and cover, so
-// it changes with the entry.
-func (s *Service) entryChanged(ctx context.Context, listed bool, by, workID uuid.UUID) {
-	ids, err := s.st.LibraryUserIDs(ctx, workID)
-	if err != nil {
-		s.log.WarnContext(ctx, "library users", "work", workID, "err", err)
+// entryChanged tells open pages about a work's match: everyone who may see
+// the work. A list shows the work's title and cover, so it changes with the
+// entry for those who follow it.
+func (s *Service) entryChanged(ctx context.Context, listed bool, workID uuid.UUID) {
+	if listed {
+		ids, err := s.st.LibraryUserIDs(ctx, workID)
+		if err != nil {
+			s.log.WarnContext(ctx, "library users", "work", workID, "err", err)
+		}
+		if len(ids) > 0 {
+			s.hub.Publish("library.changed", map[string]any{"work_id": workID}, events.Audience{Users: ids})
+		}
 	}
-	data := map[string]any{"work_id": workID}
-	if listed && len(ids) > 0 {
-		s.hub.Publish("library.changed", data, events.Audience{Users: ids})
-	}
-	if by != uuid.Nil && !slices.Contains(ids, by) {
-		ids = append(slices.Clone(ids), by)
-	}
-	s.hub.Publish("work.updated", data, events.Audience{Admins: true, Users: ids})
+	s.notify(workID)
 }
 
 // allows reports whether the catalogue shows v entries of a content rating.
@@ -880,11 +874,7 @@ func sees(ctx context.Context, q *db.Queries, v Viewer, w db.Work) (bool, error)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	v.own, v.attached = false, nil
-	if err == nil {
-		return v.InOwnLibrary(attached).Visible(w, attached), nil
-	}
-	return v.Visible(w, attached) && v.InstanceAllows(w.ContentRating), nil
+	return v.maySee(w, attached, err == nil), nil
 }
 
 // hidesFrom reports whether somebody who follows the work and sees it now

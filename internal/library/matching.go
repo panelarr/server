@@ -186,7 +186,7 @@ func (s *Service) handleMatchWork(ctx context.Context, t *queue.Task) (any, erro
 		}
 		queued++
 	}
-	s.notify(ctx, p.WorkID)
+	s.notify(p.WorkID)
 	return map[string]int{"sources": queued}, nil
 }
 
@@ -384,7 +384,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 		if serr != nil {
 			return nil, serr
 		}
-		s.notify(ctx, p.WorkID)
+		s.notify(p.WorkID)
 		return nil, plugins.TaskError(err)
 	}
 	for i, q := range titles {
@@ -516,7 +516,7 @@ func (s *Service) handleMatchSource(ctx context.Context, t *queue.Task) (any, er
 	if attached != nil {
 		s.hooks.SeriesAttached(ctx, *attached, s.priorityNow(ctx, t) < 0)
 	}
-	s.notify(ctx, p.WorkID)
+	s.notify(p.WorkID)
 	return map[string]any{"status": status, "candidates": len(cands)}, nil
 }
 

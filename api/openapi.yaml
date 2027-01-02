@@ -3760,12 +3760,12 @@ paths:
         | `task.queued`, `task.started`, `task.progress`, `task.updated` | admins, the task's requester | `TaskEvent` |
         | `job.started`, `job.progress`, `job.done`, `job.failed` | admins | `JobEvent` |
         | `plugin.health` | admins | `PluginEvent` (after each check of a plugin; refetch it for its sources) |
-        | `work.updated` | admins, the work's followers, and who changed its match to the catalogue | `WorkEvent` |
-        | `chapters.new` | admins, the work's followers | `WorkEvent` (`new`) |
-        | `chapter.downloaded` | admins, the work's followers | `WorkEvent` (`chapter_id`) |
+        | `work.updated` | everyone who may see the work (role, rating ceiling, allowed sources and the instance's limits, as they are when it is sent) | `WorkEvent` |
+        | `chapters.new` | admins and the work's followers, each only while they may see the work | `WorkEvent` (`new`) |
+        | `chapter.downloaded` | admins and the work's followers, each only while they may see the work | `WorkEvent` (`chapter_id`) |
         | `updates.run` | the user whose library the run updates; admins, when it is for everyone | `UpdateRunEvent` (at most once a second for each run) |
         | `library.changed` | the user | `WorkEvent` |
-        | `work.joined` | admins, the followers of either work, and who asked for it | `WorkJoinedEvent` (`work_id` is now `into`) |
+        | `work.joined` | admins, the followers of either work, and who asked for it, each only while they may see the work that stayed | `WorkJoinedEvent` (`work_id` is now `into`) |
         | `progress.synced` | the user (all devices) | `WorkEvent` (`chapter_id`, `page`, `completed` when a place was saved; only `work_id` after chapters were marked read or unread, also a single one, and after an import placed reading that waited: fetch the work's progress again) |
         | `bookmarks.changed` | the user (all devices) | `WorkEvent` |
         | `library_views.changed` | the user (all devices) | `LibraryViewsEvent` |
@@ -4490,7 +4490,20 @@ paths:
       operationId: getChapterPage
       tags: [reader]
       summary: One page image
-      description: Fetched through the source's plugin (its headers and network settings apply), never by the browser from the site.
+      description: |
+        Fetched through the source's plugin (its headers and network
+        settings apply), never by the browser from the site; a downloaded
+        chapter's comes from its file.
+
+        Use the addresses `getChapterPages` returns: each names what it
+        shows (`variant_id`, `copy` or `file`), so it changes when that
+        does, and the image can be cached for a day. With both `file` and
+        `copy`, `file` counts and `copy` is ignored. An address whose
+        `copy` or `file` is no longer there still answers, with the page
+        of the chapter as it is now and `Cache-Control: no-store`. Without
+        any of the three, the page of the downloaded file or else of the
+        chosen copy is served; that address stays the same when they
+        change, so a cached image can be a day out of date.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/ChapterId"
@@ -4502,6 +4515,18 @@ paths:
             minimum: 0
             maximum: 10000
         - $ref: "#/components/parameters/VariantIdQuery"
+        - name: copy
+          in: query
+          description: The copy that was chosen when the page list was made. Read as long as it can be; else the chapter as it is now. Ignored when `file` is given.
+          schema:
+            type: string
+            format: uuid
+        - name: file
+          in: query
+          description: The downloaded file the page list was made from. When it was replaced or deleted, the chapter as it is now.
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
           description: The image.

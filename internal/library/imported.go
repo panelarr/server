@@ -67,7 +67,7 @@ func (s *Service) AttachImported(ctx context.Context, v Viewer, workID uuid.UUID
 		s.log.InfoContext(ctx, "series attached", "component", "audit", "actor", v.UserID, "work", workID, "source", sourceID, "origin", OriginImport)
 		s.hooks.SeriesAttached(ctx, out, true)
 		s.hooks.WorkChanged(ctx, workID)
-		s.notify(ctx, workID)
+		s.notify(workID)
 	}
 	return state, nil
 }

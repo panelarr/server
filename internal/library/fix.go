@@ -73,7 +73,7 @@ func (s *Service) Attach(ctx context.Context, v Viewer, workID, seriesID uuid.UU
 	s.log.InfoContext(ctx, "series attached", "component", "audit", "actor", v.UserID, "work", workID, "series", seriesID)
 	s.hooks.SeriesAttached(ctx, out, false)
 	s.hooks.WorkChanged(ctx, workID)
-	s.notify(ctx, workID)
+	s.notify(workID)
 	return out, nil
 }
 
@@ -109,7 +109,7 @@ func (s *Service) Detach(ctx context.Context, v Viewer, workID, seriesID uuid.UU
 	}
 	s.log.InfoContext(ctx, "series detached", "component", "audit", "actor", v.UserID, "work", workID, "series", seriesID)
 	s.hooks.WorkChanged(ctx, workID)
-	s.notify(ctx, workID)
+	s.notify(workID)
 	return out, nil
 }
 
@@ -128,7 +128,7 @@ func (s *Service) SetPriority(ctx context.Context, v Viewer, workID, seriesID uu
 		return db.SourceSeries{}, ErrNotFound
 	}
 	s.hooks.WorkChanged(ctx, workID)
-	s.notify(ctx, workID)
+	s.notify(workID)
 	return s.st.GetSourceSeries(ctx, seriesID)
 }
 
@@ -211,7 +211,7 @@ func (s *Service) attachSeries(ctx context.Context, v Viewer, workID uuid.UUID, 
 	s.log.InfoContext(ctx, "series attached", "component", "audit", "actor", v.UserID, "work", workID, "source", sourceID)
 	s.hooks.SeriesAttached(ctx, out, false)
 	s.hooks.WorkChanged(ctx, workID)
-	s.notify(ctx, workID)
+	s.notify(workID)
 	return out, nil
 }
 

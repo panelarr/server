@@ -170,6 +170,8 @@ type Service struct {
 	onMerged func(ctx context.Context, w db.Work, entry string) error
 	searches searches
 	joiner   Joiner
+	// announcing holds the events about works that wait to be sent.
+	announcing announcer
 	// counting holds a place for each library that is counted (inSnapshot).
 	counting chan struct{}
 	// checking and looking share what expressions cost between people.
@@ -660,14 +662,9 @@ func (s *Service) Get(ctx context.Context, v Viewer, id uuid.UUID) (Work, error)
 	return out, nil
 }
 
-// notify tells admins and everyone with the work in their library that it
-// changed.
-func (s *Service) notify(ctx context.Context, workID uuid.UUID) {
-	ids, err := s.st.LibraryUserIDs(ctx, workID)
-	if err != nil {
-		s.log.WarnContext(ctx, "library users", "work", workID, "err", err)
-	}
-	s.hub.Publish("work.updated", map[string]any{"work_id": workID}, events.Audience{Admins: true, Users: ids})
+// notify tells everyone who may see the work that it changed.
+func (s *Service) notify(workID uuid.UUID) {
+	s.Announce(workID, events.Notice{Type: "work.updated", Data: map[string]any{"work_id": workID}, To: events.Audience{All: true}})
 }
 
 // Evidence is why a series was matched to a work.

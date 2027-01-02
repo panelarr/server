@@ -40,6 +40,8 @@ type fixture struct {
 	q    *queue.Queue
 	host *plugins.Host
 	lim  *limits.Registry
+	// hub gets the library's events.
+	hub *events.Hub
 	// metaSvc is the client of meta, the fake metadata service.
 	metaSvc *meta.Service
 	// stop stops the queue and waits for it.
@@ -87,7 +89,8 @@ func newFixture(t *testing.T, wrap ...func(*plugintest.Fake) plugin.Plugin) *fix
 	lim := limits.NewRegistry()
 	q := queue.New(st, events.NewHub(), lim, nil, nil)
 	q.Poll = 20 * time.Millisecond
-	lib := library.NewService(st, m, host, q, lim, events.NewHub(), nil)
+	hub := events.NewHub()
+	lib := library.NewService(st, m, host, q, lim, hub, nil)
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = q.Run(runCtx) }()
@@ -99,7 +102,7 @@ func newFixture(t *testing.T, wrap ...func(*plugintest.Fake) plugin.Plugin) *fix
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{st: st, lib: lib, fake: fake, meta: mf, q: q, host: host, stop: halt, lim: lim, metaSvc: m, user: library.Viewer{UserID: u.ID, Grants: users.GrantsOf(u)}}
+	return &fixture{st: st, hub: hub, lib: lib, fake: fake, meta: mf, q: q, host: host, stop: halt, lim: lim, metaSvc: m, user: library.Viewer{UserID: u.ID, Grants: users.GrantsOf(u)}}
 }
 
 // waitMatched waits until every source of a work has a final status.

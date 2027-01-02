@@ -114,7 +114,7 @@ The cost grows with the people connected, not with the accounts: who may see a w
 
 An event stream lasts only as long as the rights it was opened with. The server ends it when:
 
-- its session ends: signing out, the session revoked or run out, a password change (every other session) or reset (every session), an administrator unlinking the login (single sign-on sessions);
+- its session ends: signing out, the session revoked or run out, a password change (every other session) or reset (every session), an administrator unlinking the login (single sign-on sessions), [password sign-in being for admins only](configuration.md#single-sign-on-oidc) (a password session of someone who isn't an admin);
 - its API key is deleted or runs out;
 - its account is disabled or deleted;
 - the role or a limit of its account changes (what it may do, its rating ceiling, its allowed sources), in either direction and also when a single sign-on sets the role.

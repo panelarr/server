@@ -59,7 +59,7 @@ func (s *Server) ChangeMyPassword(ctx context.Context, req apigen.ChangeMyPasswo
 // ListMySessions lists the caller's sessions.
 func (s *Server) ListMySessions(ctx context.Context, _ apigen.ListMySessionsRequestObject) (apigen.ListMySessionsResponseObject, error) {
 	p := auth.FromContext(ctx)
-	rows, err := s.deps.Auth.ListSessions(ctx, p.User.ID)
+	rows, err := s.deps.Auth.ListSessions(ctx, p.User)
 	if err != nil {
 		return nil, err
 	}

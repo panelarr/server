@@ -91,9 +91,13 @@ type Service struct {
 }
 
 // SetPasswordAdminsOnly limits password login to admins (with single
-// sign-on for everyone else). Admins can always sign in with a password:
-// that is the way in when the identity provider is down.
-func (s *Service) SetPasswordAdminsOnly(on bool) { s.passwordAdminsOnly.Store(on) }
+// sign-on for everyone else). Password sessions of everyone else stop being
+// accepted too. Admins can always sign in with a password: that is the way in
+// when the identity provider is down.
+func (s *Service) SetPasswordAdminsOnly(on bool) {
+	s.passwordAdminsOnly.Store(on)
+	s.RightsChanged()
+}
 
 // PasswordAdminsOnly reports whether password login is limited to admins.
 func (s *Service) PasswordAdminsOnly() bool { return s.passwordAdminsOnly.Load() }
@@ -298,7 +302,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (*Princ
 	if err != nil {
 		return nil, err
 	}
-	p := sessionPrincipal(row.Session, row.User)
+	p := s.sessionPrincipal(row.Session, row.User)
 	if p == nil {
 		return nil, nil
 	}
@@ -310,10 +314,18 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (*Princ
 	return p, nil
 }
 
+// sessionAllowed reports whether a session started this way (auth_method) is
+// accepted for u. With password login for admins only, anyone else's password
+// session is not. This is judged each time a session is used, so it holds
+// however the setting or the role came about.
+func (s *Service) sessionAllowed(method string, u db.User) bool {
+	return method == SessionOIDC || u.Role == RoleAdmin || !s.PasswordAdminsOnly()
+}
+
 // sessionPrincipal is the caller a session that hasn't expired stands for:
-// nobody when the user is disabled.
-func sessionPrincipal(sess db.Session, u db.User) *Principal {
-	if u.Disabled {
+// nobody when the user is disabled or the session isn't allowed for them.
+func (s *Service) sessionPrincipal(sess db.Session, u db.User) *Principal {
+	if u.Disabled || !s.sessionAllowed(sess.AuthMethod, u) {
 		return nil
 	}
 	return &Principal{
@@ -378,9 +390,13 @@ func (s *Service) Logout(ctx context.Context, p *Principal) error {
 	return nil
 }
 
-// ListSessions lists a user's live sessions.
-func (s *Service) ListSessions(ctx context.Context, userID uuid.UUID) ([]db.Session, error) {
-	return s.st.ListSessionsByUser(ctx, userID)
+// ListSessions lists the sessions u is signed in with.
+func (s *Service) ListSessions(ctx context.Context, u db.User) ([]db.Session, error) {
+	rows, err := s.st.ListSessionsByUser(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(r db.Session) bool { return !s.sessionAllowed(r.AuthMethod, u) }), nil
 }
 
 // DeleteSession ends one of the user's sessions.

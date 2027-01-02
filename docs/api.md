@@ -145,4 +145,6 @@ Text can't contain the NUL character (U+0000): PostgreSQL can't store it. A NUL 
 
 Receiving a request body is timed by its progress, not by one total, so a large upload over a slow line takes as long as it needs. A body that sends nothing for 30 seconds, or that has been waited for longer than 30 seconds plus its size so far at 4 KiB/s, answers `400 body_timeout` and the connection is closed (`/mcp` answers `400` in plain text). It is not `408`, which browsers answer by sending the request again on their own. A request that is refused before its body is read (no key, not allowed) is answered at once and its connection closed. Responses aren't timed: event streams, downloads and images run as long as they need.
 
+An upload is judged twice: when the request comes in, and again when the file has arrived, before anything is made of it. If the session or API key has ended or the account has been disabled meanwhile, the answer is the one a new request would get, nothing is created and the file is removed.
+
 Uploads (operations with `x-panelarr-max-body`, such as `POST /me/imports`) stream to their handler: their body is neither buffered for this check nor validated against the spec, and the handler checks it.

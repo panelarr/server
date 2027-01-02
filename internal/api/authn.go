@@ -41,6 +41,7 @@ const (
 	userAgentKey
 	acceptLanguageKey
 	requestHeaderKey
+	rejudgeKey
 )
 
 // requestCookie returns the value of the request's cookie name, or "".
@@ -163,19 +164,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		var (
-			p   *auth.Principal
-			err error
-		)
-		if key := apiKeyFrom(r); key != "" {
-			p, err = s.deps.Auth.AuthenticateAPIKey(ctx, key)
-			if errors.Is(err, auth.ErrInvalidAPIKey) {
-				writeProblem(w, r, NewProblem(http.StatusUnauthorized, "invalid_api_key", "the API key is unknown, expired or its user is disabled"))
-				return
-			}
-		} else if c, cerr := r.Cookie(SessionCookie); cerr == nil {
-			p, err = s.deps.Auth.AuthenticateSession(ctx, c.Value)
-		}
+		p, err := s.principal(ctx, r)
 		if err != nil {
 			writeError(s.deps.Log)(w, r, err)
 			return
@@ -185,6 +174,49 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// principal is the caller of r as their session or API key stands now: nil
+// for nobody. An API key that is no longer good is an error.
+func (s *Server) principal(ctx context.Context, r *http.Request) (*auth.Principal, error) {
+	if key := apiKeyFrom(r); key != "" {
+		p, err := s.deps.Auth.AuthenticateAPIKey(ctx, key)
+		if errors.Is(err, auth.ErrInvalidAPIKey) {
+			return nil, NewProblem(http.StatusUnauthorized, "invalid_api_key", "the API key is unknown, expired or its user is disabled")
+		}
+		return p, err
+	}
+	if c, err := r.Cookie(SessionCookie); err == nil {
+		return s.deps.Auth.AuthenticateSession(ctx, c.Value)
+	}
+	return nil, nil
+}
+
+// rejudge judges the caller of r once more, as a new request would be. A
+// request is judged when it comes in; an upload can take hours, so it asks
+// again before it makes anything of the file.
+func (s *Server) rejudge(r *http.Request, pol *policy) error {
+	if s.deps.Auth == nil {
+		return nil
+	}
+	p, err := s.principal(r.Context(), r)
+	if err != nil {
+		return err
+	}
+	if prob := s.checkAccess(r.WithContext(auth.WithPrincipal(r.Context(), p)), pol); prob != nil {
+		return prob
+	}
+	return nil
+}
+
+// judgeAgain is rejudge for the request of ctx, set for uploads. Without it
+// nothing is let through.
+func judgeAgain(ctx context.Context) error {
+	f, ok := ctx.Value(rejudgeKey).(func() error)
+	if !ok {
+		return errors.New("api: an upload that can't be judged again")
+	}
+	return f()
 }
 
 // authorize enforces an operation's policy from the spec, then validates
@@ -210,6 +242,8 @@ func (s *Server) authorize(next http.Handler) http.Handler {
 		if pol.MaxBody > 0 {
 			// Only now, for a caller allowed to call it.
 			raiseBodyLimit(r, pol.MaxBody)
+			req := r
+			r = r.WithContext(context.WithValue(r.Context(), rejudgeKey, func() error { return s.rejudge(req, pol) }))
 		}
 		if prob := rejectNUL(r, rc, pol.MaxBody == 0); prob != nil {
 			writeProblem(w, r, prob)

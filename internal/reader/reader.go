@@ -113,9 +113,11 @@ type Pages struct {
 	Chapter chapters.Chapter
 	Variant chapters.VariantView
 	Origin  string
-	Pages   []Page
-	Prev    *uuid.UUID
-	Next    *uuid.UUID
+	// FileID is the downloaded file the pages are from (OriginFile).
+	FileID uuid.UUID
+	Pages  []Page
+	Prev   *uuid.UUID
+	Next   *uuid.UUID
 	// Progress is the viewer's, if they started the chapter.
 	Progress *db.Progress
 }
@@ -227,7 +229,7 @@ func (s *Service) Pages(ctx context.Context, v library.Viewer, chapterID uuid.UU
 		}
 		if f != nil {
 			defer f.Close()
-			out = Pages{WorkID: d.WorkID, Chapter: d.Chapter, Origin: OriginFile, Pages: make([]Page, f.Archive.Pages())}
+			out = Pages{WorkID: d.WorkID, Chapter: d.Chapter, Origin: OriginFile, FileID: f.ID, Pages: make([]Page, f.Archive.Pages())}
 			for i := range out.Pages {
 				out.Pages[i] = Page{Index: i}
 			}
@@ -341,52 +343,109 @@ func checkImage(contentType string) (string, error) {
 // MaxPageBytes caps one page image.
 const MaxPageBytes = plugins.MaxImageBytes
 
-// Page returns one page image: from the downloaded file when there is one
-// (unless a copy is asked for), else through the copy's source.
-func (s *Service) Page(ctx context.Context, v library.Viewer, chapterID uuid.UUID, variantID *uuid.UUID, index int) (string, []byte, error) {
-	if variantID == nil {
+// PageName is what a page's address says it shows. At most one is set; with
+// none, the address is for whatever the chapter shows.
+type PageName struct {
+	// Variant: the caller asked to read this copy.
+	Variant *uuid.UUID
+	// Copy: the copy that was chosen when the page list was made.
+	Copy *uuid.UUID
+	// File: the downloaded file the page list was made from.
+	File *uuid.UUID
+}
+
+// PageImage is a page's picture.
+type PageImage struct {
+	ContentType string
+	Data        []byte
+	// Stale: what the address names isn't there any more, so this is the
+	// chapter as it is now, which the next request may answer differently.
+	Stale bool
+}
+
+// Page returns one page image. A named copy comes from the downloaded file
+// when that was made from it, else from the copy's source. An address that
+// names a chosen copy or a file that is gone shows the chapter as it is now,
+// so pages that a reader has listed keep loading.
+func (s *Service) Page(ctx context.Context, v library.Viewer, chapterID uuid.UUID, name PageName, index int) (PageImage, error) {
+	switch {
+	case name.Variant != nil:
+		return s.sourcePage(ctx, v, chapterID, name.Variant, index)
+	case name.Copy != nil:
 		f, _, err := s.fileFor(ctx, v, chapterID)
 		if err != nil {
-			return "", nil, err
+			return PageImage{}, err
 		}
 		if f != nil {
 			defer f.Close()
-			if index < 0 || index >= f.Archive.Pages() {
-				return "", nil, ErrPageNotFound
+			if f.FromVariantID.Valid && f.FromVariantID.UUID == *name.Copy {
+				return filePage(f, index)
 			}
-			ct, rc, _, err := f.Archive.Page(index)
-			if err != nil {
-				return "", nil, err
-			}
-			defer rc.Close()
-			data, err := io.ReadAll(io.LimitReader(rc, MaxPageBytes+1))
-			if err != nil {
-				return "", nil, err
-			}
-			ct, err = checkImage(ct)
-			return ct, data, err
 		}
+		img, err := s.sourcePage(ctx, v, chapterID, name.Copy, index)
+		if !errors.Is(err, ErrNotFound) {
+			return img, err
+		}
+		// Not a copy v can read any more (or no chapter v may see, which the
+		// call below says again).
 	}
+	f, _, err := s.fileFor(ctx, v, chapterID)
+	if err != nil {
+		return PageImage{}, err
+	}
+	var img PageImage
+	if f != nil {
+		defer f.Close()
+		img, err = filePage(f, index)
+		img.Stale = name.Copy != nil || (name.File != nil && *name.File != f.ID)
+	} else {
+		img, err = s.sourcePage(ctx, v, chapterID, nil, index)
+		img.Stale = name.Copy != nil || name.File != nil
+	}
+	return img, err
+}
+
+// filePage reads one page of a downloaded chapter.
+func filePage(f *downloads.File, index int) (PageImage, error) {
+	if index < 0 || index >= f.Archive.Pages() {
+		return PageImage{}, ErrPageNotFound
+	}
+	ct, rc, _, err := f.Archive.Page(index)
+	if err != nil {
+		return PageImage{}, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, MaxPageBytes+1))
+	if err != nil {
+		return PageImage{}, err
+	}
+	ct, err = checkImage(ct)
+	return PageImage{ContentType: ct, Data: data}, err
+}
+
+// sourcePage reads one page through a copy's source: variantID's, or the
+// one chapterFor picks.
+func (s *Service) sourcePage(ctx context.Context, v library.Viewer, chapterID uuid.UUID, variantID *uuid.UUID, index int) (PageImage, error) {
 	d, vv, err := s.chapterFor(ctx, v, chapterID, variantID)
 	if err != nil {
-		return "", nil, err
+		return PageImage{}, err
 	}
 	if v, err = s.library.ForWork(ctx, v, d.WorkID); err != nil {
-		return "", nil, err
+		return PageImage{}, err
 	}
 	pages, err := s.sourcePages(ctx, v, vv)
 	if err != nil {
-		return "", nil, err
+		return PageImage{}, err
 	}
 	if index < 0 || index >= len(pages) {
-		return "", nil, ErrPageNotFound
+		return PageImage{}, ErrPageNotFound
 	}
 	// Images have their own budget (the plugin's image limits, or the
 	// network profile's). In it, somebody reading goes before covers and
 	// downloads.
 	key := s.limits.For(plugins.ImageKey(vv.SourceID))
 	if err := key.Acquire(ctx, limits.Person); err != nil {
-		return "", nil, err
+		return PageImage{}, err
 	}
 	defer key.Release()
 	// Errors that may pass are tried again, each attempt paced by the
@@ -396,10 +455,10 @@ func (s *Service) Page(ctx context.Context, v library.Viewer, chapterID uuid.UUI
 	if err != nil {
 		// The page list may be stale (expired links): list again next time.
 		s.pages.drop(vv.ID)
-		return "", nil, err
+		return PageImage{}, err
 	}
 	ct, err = checkImage(ct)
-	return ct, data, err
+	return PageImage{ContentType: ct, Data: data}, err
 }
 
 // SetProgress records where v is in a chapter. Reaching the last page

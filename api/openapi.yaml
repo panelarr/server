@@ -4490,7 +4490,19 @@ paths:
       operationId: getChapterPage
       tags: [reader]
       summary: One page image
-      description: Fetched through the source's plugin (its headers and network settings apply), never by the browser from the site.
+      description: |
+        Fetched through the source's plugin (its headers and network
+        settings apply), never by the browser from the site; a downloaded
+        chapter's comes from its file.
+
+        Use the addresses `getChapterPages` returns: each names what it
+        shows (`variant_id`, `copy` or `file`), so it changes when that
+        does, and the image can be cached for a day. An address whose
+        `copy` or `file` is no longer there still answers, with the page
+        of the chapter as it is now and `Cache-Control: no-store`. Without
+        any of the three, the page of the downloaded file or else of the
+        chosen copy is served; that address stays the same when they
+        change, so a cached image can be a day out of date.
       x-panelarr-access: user
       parameters:
         - $ref: "#/components/parameters/ChapterId"
@@ -4502,6 +4514,18 @@ paths:
             minimum: 0
             maximum: 10000
         - $ref: "#/components/parameters/VariantIdQuery"
+        - name: copy
+          in: query
+          description: The copy that was chosen when the page list was made. Read as long as it can be; else the chapter as it is now.
+          schema:
+            type: string
+            format: uuid
+        - name: file
+          in: query
+          description: The downloaded file the page list was made from. When it was replaced or deleted, the chapter as it is now.
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
           description: The image.

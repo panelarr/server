@@ -44,10 +44,12 @@ func toProgress(p db.Progress) apigen.ChapterProgress {
 	return out
 }
 
-func pageURL(chapterID uuid.UUID, index int, variantID *uuid.UUID) string {
+// pageURL is a page image's address. It names what the page shows (param
+// and id), so a browser's cached image is never shown for something else.
+func pageURL(chapterID uuid.UUID, index int, param string, id uuid.UUID) string {
 	u := BasePath + "/chapters/" + chapterID.String() + "/pages/" + strconv.Itoa(index)
-	if variantID != nil {
-		u += "?variant_id=" + variantID.String()
+	if id != uuid.Nil {
+		u += "?" + param + "=" + id.String()
 	}
 	return u
 }
@@ -86,14 +88,19 @@ func (s *Server) GetChapterPages(ctx context.Context, req apigen.GetChapterPages
 		PrevChapterId: p.Prev, NextChapterId: p.Next,
 	}
 	out.Chapter.Bookmarked = marks[p.Chapter.ID]
-	// Page links name the copy unless it is the chosen one, so a pinned
-	// or changed choice can't swap copies in the middle of reading.
-	var variant *uuid.UUID
-	if p.Origin == reader.OriginSource && (req.Params.VariantId != nil || p.Chapter.Chosen == nil || p.Chapter.Chosen.ID != p.Variant.ID) {
-		variant = &p.Variant.ID
+	// Page links name the file or the copy, so a pinned or changed choice
+	// can't swap copies in the middle of reading. variant_id is a copy the
+	// caller asked for; copy one the server picked, which may be replaced
+	// once it is gone.
+	param, id := "copy", p.Variant.ID
+	switch {
+	case p.Origin == reader.OriginFile:
+		param, id = "file", p.FileID
+	case req.Params.VariantId != nil:
+		param = "variant_id"
 	}
 	for i, pg := range p.Pages {
-		out.Pages[i] = apigen.ReaderPage{Index: pg.Index, Url: pageURL(req.ChapterId, pg.Index, variant)}
+		out.Pages[i] = apigen.ReaderPage{Index: pg.Index, Url: pageURL(req.ChapterId, pg.Index, param, id)}
 	}
 	if p.Progress != nil {
 		pr := toProgress(*p.Progress)
@@ -104,13 +111,18 @@ func (s *Server) GetChapterPages(ctx context.Context, req apigen.GetChapterPages
 
 // GetChapterPage serves one page image.
 func (s *Server) GetChapterPage(ctx context.Context, req apigen.GetChapterPageRequestObject) (apigen.GetChapterPageResponseObject, error) {
-	ct, data, err := s.deps.Reader.Page(ctx, s.libraryViewer(ctx), req.ChapterId, req.Params.VariantId, req.Index)
+	name := reader.PageName{Variant: req.Params.VariantId, Copy: req.Params.Copy, File: req.Params.File}
+	img, err := s.deps.Reader.Page(ctx, s.libraryViewer(ctx), req.ChapterId, name, req.Index)
 	if err != nil {
 		return nil, readerError(ctx, err)
 	}
+	cache := "private, max-age=86400"
+	if img.Stale {
+		cache = "no-store"
+	}
 	return apigen.GetChapterPage200ImageResponse{
-		Body: bytes.NewReader(data), ContentType: ct, ContentLength: int64(len(data)),
-		Headers: apigen.GetChapterPage200ResponseHeaders{CacheControl: ptr("private, max-age=86400")},
+		Body: bytes.NewReader(img.Data), ContentType: img.ContentType, ContentLength: int64(len(img.Data)),
+		Headers: apigen.GetChapterPage200ResponseHeaders{CacheControl: &cache},
 	}, nil
 }
 

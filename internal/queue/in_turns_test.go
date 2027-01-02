@@ -34,7 +34,11 @@ func newTurnsFixture(t *testing.T, places int) *turnsFixture {
 		if err := task.Decode(&p); err != nil {
 			return nil, err
 		}
-		f.started <- fmt.Sprintf("%s %d", task.LimitKey, p.N)
+		name := fmt.Sprintf("%s %d", task.LimitKey, p.N)
+		if p.N < 0 {
+			name = task.LimitKey + " check"
+		}
+		f.started <- name
 		end := f.end
 		if task.LimitKey == "held" {
 			end = nil
@@ -58,6 +62,16 @@ func (f *turnsFixture) add(t *testing.T, kind, key string, n, minutes int) {
 		`INSERT INTO tasks (kind, limit_key, payload, run_after)
 		 SELECT $1, $2, jsonb_build_object('n', i), now() - make_interval(mins => $4) + i * interval '1 millisecond'
 		 FROM generate_series(0, $3::int - 1) AS i`, kind, key, n, minutes); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// check puts one due task of another kind in the queue, "<key> check".
+func (f *turnsFixture) check(t *testing.T, key string, minutes int) {
+	t.Helper()
+	if _, err := f.st.Pool.Exec(context.Background(),
+		`INSERT INTO tasks (kind, limit_key, payload, run_after)
+		 VALUES ('demo.other', $1, '{"n": -1}', now() - make_interval(mins => $2))`, key, minutes); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -139,6 +153,185 @@ func TestTurnsLeaveOtherKindsAlone(t *testing.T) {
 	f.start(t)
 	// a's second task is older than x's, and still is after b's went instead.
 	f.want(t, true, "a 0", "x 0", "b 0", "a 0", "x 0", "y 0")
+}
+
+// A source's turn doesn't take its downloads past an older task of its own,
+// such as a check: with one slot, that one would wait for all of them.
+func TestTurnsDontPassOwnOlderTask(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		backlog int // of the other source: its tasks are older than the check
+		want    []string
+	}{
+		// b's turn comes once its check, at that place in the order, has started.
+		"check among the candidates": {3, []string{"a 0", "a 1", "a 2", "b check", "b 0", "b 1"}},
+		// More than a batch: the check isn't among the candidates at first.
+		"check behind a batch": {60, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newTurnsFixture(t, 1)
+			f.q.Workers = 1
+			f.add(t, "demo.download", "a", c.backlog, 60)
+			f.check(t, "b", 30)
+			f.add(t, "demo.download", "b", 5, 20)
+			want := c.want
+			if want == nil {
+				for n := range c.backlog {
+					want = append(want, fmt.Sprintf("a %d", n))
+				}
+				want = append(want, "b check", "b 0")
+			}
+			f.start(t)
+			f.want(t, true, want...)
+		})
+	}
+}
+
+// With a worker to spare, the older task of a source at its limit is the next
+// to get the source's slot, and the download waits though it's the source's turn.
+func TestOneSlotGoesToOwnOlderTask(t *testing.T) {
+	t.Parallel()
+	for name, backlog := range map[string]int{"check among the candidates": 3, "check behind a batch": 100} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newTurnsFixture(t, 2)
+			for _, s := range []string{"held", "slow", "b"} {
+				f.limits.Set(s, limits.Limit{Concurrency: 1})
+			}
+			// "held" keeps one of the two places, and "b" had its turn before
+			// "slow" gets one.
+			f.add(t, "demo.download", "held", 1, 100)
+			f.add(t, "demo.download", "b", 1, 90)
+			f.start(t)
+			got := []string{f.next(t), f.next(t)}
+			if slices.Sort(got); !slices.Equal(got, []string{"b 0", "held 0"}) {
+				t.Fatalf("started %q", got)
+			}
+			f.add(t, "demo.download", "slow", 1, 80)
+			f.want(t, false, "slow 0")
+			f.add(t, "demo.download", "slow", backlog, 70)
+			f.check(t, "b", 60)
+			f.add(t, "demo.download", "b", 100, 50)
+			// b's turn is the one longest ago. Its check takes the slot, and the
+			// place is slow's.
+			f.end <- struct{}{}
+			got = []string{f.next(t), f.next(t)}
+			if slices.Sort(got); !slices.Equal(got, []string{"b check", "slow 0"}) {
+				t.Fatalf("started %q, want b's check and slow's next", got)
+			}
+		})
+	}
+}
+
+// A source whose older task starts in a claim still has its turn in that claim,
+// behind it, and doesn't lose it to a second download of another one.
+func TestTurnFollowsOwnOlderTask(t *testing.T) {
+	t.Parallel()
+	f := newTurnsFixture(t, 2)
+	for _, s := range []string{"a", "b"} {
+		f.limits.Set(s, limits.Limit{Concurrency: 3})
+	}
+	f.check(t, "b", 60)
+	f.add(t, "demo.download", "b", 5, 50)
+	f.add(t, "demo.download", "a", 5, 40)
+	f.start(t)
+	got := []string{f.next(t), f.next(t), f.next(t)}
+	if slices.Sort(got); !slices.Equal(got, []string{"a 0", "b 0", "b check"}) {
+		t.Fatalf("started %q, want the check and the first download of each", got)
+	}
+}
+
+// Only a task that may run holds up its source's downloads: not one of a kind
+// that is paused, nor one with another priority.
+func TestTurnsPassTasksThatMayNotRun(t *testing.T) {
+	t.Parallel()
+	for name, sql := range map[string]string{
+		"paused":        "",
+		"less urgent":   `UPDATE tasks SET priority = -1 WHERE kind = 'demo.other'`,
+		"not due":       `UPDATE tasks SET run_after = now() + interval '1 hour' WHERE kind = 'demo.other'`,
+		"other sources": `UPDATE tasks SET limit_key = 'a' WHERE kind = 'demo.other'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			f := newTurnsFixture(t, 1)
+			f.q.Workers = 1
+			f.add(t, "demo.download", "a", 60, 60)
+			f.check(t, "b", 30)
+			f.add(t, "demo.download", "b", 1, 20)
+			if sql == "" {
+				if err := f.q.SetPaused("demo.other", true); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := f.st.Pool.Exec(ctx, sql); err != nil {
+				t.Fatal(err)
+			}
+			f.start(t)
+			f.want(t, true, "a 0", "b 0", "a 1")
+		})
+	}
+}
+
+// Nor does one that waits while its work rests: a source that fails its checks
+// may still have its chapters downloaded.
+func TestTurnsPassRestingTasks(t *testing.T) {
+	t.Parallel()
+	f := newTurnsFixture(t, 1)
+	f.q.Rest = queue.RestRule{After: 1, First: time.Hour, Longest: time.Hour}
+	f.q.Register("demo.failing", queue.Kind{Handler: func(_ context.Context, task *queue.Task) (any, error) {
+		task.Answer(queue.NoAnswer)
+		return nil, errUnreadable
+	}})
+	f.add(t, "demo.failing", "b", 1, 40)
+	f.start(t)
+	until(t, "the rest", func() bool { return len(f.q.Rests()) == 1 })
+	f.add(t, "demo.failing", "b", 1, 30)
+	f.add(t, "demo.download", "b", 1, 20)
+	f.add(t, "demo.download", "a", 60, 60)
+	f.q.Wake()
+	f.want(t, true, "a 0", "b 0", "a 1")
+}
+
+// A task that is among the candidates and the first of its source as well is
+// in the line once: else a source with free slots would start it twice.
+func TestTurnsStartATaskOnce(t *testing.T) {
+	t.Parallel()
+	f := newTurnsFixture(t, 4)
+	f.limits.Set("a", limits.Limit{Concurrency: 1})
+	f.limits.Set("b", limits.Limit{Concurrency: 4})
+	f.add(t, "demo.download", "b", 1, 20)
+	f.add(t, "demo.download", "a", 20, 10)
+	f.start(t)
+	got := []string{f.next(t), f.next(t)}
+	if slices.Sort(got); !slices.Equal(got, []string{"a 0", "b 0"}) {
+		t.Fatalf("started %q, want the first of each", got)
+	}
+	// Both came from one claim, which has ended: it counted each start.
+	var most int
+	if err := f.st.Pool.QueryRow(context.Background(), `SELECT max(attempts) FROM tasks`).Scan(&most); err != nil {
+		t.Fatal(err)
+	}
+	if most != 1 {
+		t.Fatalf("a task was started %d times in one claim", most)
+	}
+}
+
+// A less urgent task doesn't hold up a download of its source either, also
+// when both priorities have downloads and the older task is behind a batch.
+func TestTurnsPassLessUrgentTasks(t *testing.T) {
+	t.Parallel()
+	f := newTurnsFixture(t, 1)
+	f.q.Workers = 1
+	f.add(t, "demo.download", "a", 3, 70)
+	f.add(t, "demo.download", "b", 1, 20)
+	if _, err := f.st.Pool.Exec(context.Background(), `UPDATE tasks SET priority = 1`); err != nil {
+		t.Fatal(err)
+	}
+	f.add(t, "demo.download", "a", 60, 60)
+	f.check(t, "b", 30)
+	f.start(t)
+	f.want(t, true, "a 0", "b 0", "a 1", "a 2", "a 0")
 }
 
 // No place stays empty while a source may run more: it gets a second turn in

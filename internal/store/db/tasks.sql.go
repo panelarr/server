@@ -315,6 +315,17 @@ func (q *Queries) FinishTask(ctx context.Context, arg FinishTaskParams) (Task, e
 }
 
 const firstOfEachSource = `-- name: FirstOfEachSource :many
+WITH others AS MATERIALIZED (
+    SELECT o.priority, o.limit_key, min(ARRAY[o.run_after, o.created_at]) AS oldest
+    FROM tasks o
+    WHERE o.state = 'queued' AND o.run_after <= now() AND o.kind = ANY($8::text[]) AND o.priority = ANY($2::integer[])
+        AND o.limit_key <> '' AND o.id <> ALL($9::uuid[])
+        AND NOT EXISTS (
+            SELECT 1 FROM (SELECT unnest($4::text[]) AS kind, unnest($5::text[]) AS limit_key,
+                                  unnest($6::timestamptz[]) AS asked) AS rests
+            WHERE rests.kind = o.kind AND rests.limit_key = o.limit_key
+                AND (o.priority <= 0 OR o.updated_at <= rests.asked))
+    GROUP BY o.priority, o.limit_key)
 SELECT id, kind, payload, dedupe_key, limit_key, priority, state, attempts, max_attempts, run_after, lease_until, last_error, progress, result, created_by, created_at, started_at, finished_at, updated_at, run_id FROM tasks
 WHERE id = ANY(ARRAY(
         SELECT ranked.id FROM (
@@ -326,7 +337,11 @@ WHERE id = ANY(ARRAY(
                     SELECT 1 FROM (SELECT unnest($4::text[]) AS kind, unnest($5::text[]) AS limit_key,
                                           unnest($6::timestamptz[]) AS asked) AS rests
                     WHERE rests.kind = t.kind AND rests.limit_key = t.limit_key
-                        AND (t.priority <= 0 OR t.updated_at <= rests.asked))) AS ranked
+                        AND (t.priority <= 0 OR t.updated_at <= rests.asked))
+                AND NOT EXISTS (
+                    SELECT 1 FROM others
+                    WHERE others.priority = t.priority AND others.limit_key = t.limit_key
+                        AND others.oldest < ARRAY[t.run_after, t.created_at])) AS ranked
         WHERE ranked.place <= $7::bigint))
     AND state = 'queued' AND run_after <= now()
 ORDER BY priority DESC, run_after, created_at
@@ -341,14 +356,19 @@ type FirstOfEachSourceParams struct {
 	RestKeys   []string
 	RestAsked  []time.Time
 	Each       int64
+	OtherKinds []string
+	Seen       []uuid.UUID
 }
 
 // The first few due tasks of a kind at each limit key and priority, in the
 // order of ClaimCandidates and with the same ones left out, for the keys to
-// take turns. It reads and sorts every due task of the kind once, by the bytes
-// of the key, as comparing by a language's rules takes longer. Like the other queries
-// of a claim it waits for no lock, so it may lock in any order: a task that is
-// locked or taken meanwhile is missing from the answer.
+// take turns. Left out as well is a task behind an older one of its key and
+// priority that is of another of the claim's kinds and not among the candidates
+// the caller has (seen): it would pass that one. It reads and sorts every due
+// task of the kind once, by the bytes of the key, as comparing by a language's
+// rules takes longer. Like the other queries of a claim it waits for no lock,
+// so it may lock in any order: a task that is locked or taken meanwhile is
+// missing from the answer.
 func (q *Queries) FirstOfEachSource(ctx context.Context, arg FirstOfEachSourceParams) ([]Task, error) {
 	rows, err := q.db.Query(ctx, firstOfEachSource,
 		arg.Kind,
@@ -358,6 +378,8 @@ func (q *Queries) FirstOfEachSource(ctx context.Context, arg FirstOfEachSourcePa
 		arg.RestKeys,
 		arg.RestAsked,
 		arg.Each,
+		arg.OtherKinds,
+		arg.Seen,
 	)
 	if err != nil {
 		return nil, err

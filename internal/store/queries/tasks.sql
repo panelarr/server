@@ -37,10 +37,24 @@ FOR UPDATE SKIP LOCKED;
 -- name: FirstOfEachSource :many
 -- The first few due tasks of a kind at each limit key and priority, in the
 -- order of ClaimCandidates and with the same ones left out, for the keys to
--- take turns. It reads and sorts every due task of the kind once, by the bytes
--- of the key, as comparing by a language's rules takes longer. Like the other queries
--- of a claim it waits for no lock, so it may lock in any order: a task that is
--- locked or taken meanwhile is missing from the answer.
+-- take turns. Left out as well is a task behind an older one of its key and
+-- priority that is of another of the claim's kinds and not among the candidates
+-- the caller has (seen): it would pass that one. It reads and sorts every due
+-- task of the kind once, by the bytes of the key, as comparing by a language's
+-- rules takes longer. Like the other queries of a claim it waits for no lock,
+-- so it may lock in any order: a task that is locked or taken meanwhile is
+-- missing from the answer.
+WITH others AS MATERIALIZED (
+    SELECT o.priority, o.limit_key, min(ARRAY[o.run_after, o.created_at]) AS oldest
+    FROM tasks o
+    WHERE o.state = 'queued' AND o.run_after <= now() AND o.kind = ANY(@other_kinds::text[]) AND o.priority = ANY(@priorities::integer[])
+        AND o.limit_key <> '' AND o.id <> ALL(@seen::uuid[])
+        AND NOT EXISTS (
+            SELECT 1 FROM (SELECT unnest(@rest_kinds::text[]) AS kind, unnest(@rest_keys::text[]) AS limit_key,
+                                  unnest(@rest_asked::timestamptz[]) AS asked) AS rests
+            WHERE rests.kind = o.kind AND rests.limit_key = o.limit_key
+                AND (o.priority <= 0 OR o.updated_at <= rests.asked))
+    GROUP BY o.priority, o.limit_key)
 SELECT * FROM tasks
 WHERE id = ANY(ARRAY(
         SELECT ranked.id FROM (
@@ -52,7 +66,11 @@ WHERE id = ANY(ARRAY(
                     SELECT 1 FROM (SELECT unnest(@rest_kinds::text[]) AS kind, unnest(@rest_keys::text[]) AS limit_key,
                                           unnest(@rest_asked::timestamptz[]) AS asked) AS rests
                     WHERE rests.kind = t.kind AND rests.limit_key = t.limit_key
-                        AND (t.priority <= 0 OR t.updated_at <= rests.asked))) AS ranked
+                        AND (t.priority <= 0 OR t.updated_at <= rests.asked))
+                AND NOT EXISTS (
+                    SELECT 1 FROM others
+                    WHERE others.priority = t.priority AND others.limit_key = t.limit_key
+                        AND others.oldest < ARRAY[t.run_after, t.created_at])) AS ranked
         WHERE ranked.place <= @each::bigint))
     AND state = 'queued' AND run_after <= now()
 ORDER BY priority DESC, run_after, created_at

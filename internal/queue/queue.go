@@ -82,7 +82,8 @@ type Kind struct {
 	// InTurns has the limit keys (sources) take turns where tasks of this kind
 	// have the same priority, instead of the oldest task going first: a few
 	// sources with a long backlog would otherwise hold every place of the kind
-	// until it is done. Each key's own tasks keep their order.
+	// until it is done. Each key's own tasks keep their order, also towards
+	// those of other kinds.
 	InTurns bool
 	// LogAttrs gives extra fields for the "task failed" log line, from the
 	// task's payload. Keep them to identifiers: no URLs, titles or secrets.
@@ -709,7 +710,7 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 			return started, kept, err
 		}
 		more = len(cands) == claimBatch
-		if err := q.takeTurns(ctx, dbq, cands, keys, rests, func(kind string) int {
+		if err := q.takeTurns(ctx, dbq, cands, kinds, keys, rests, func(kind string) int {
 			return q.kinds[kind].Concurrency - busy[kind] - perKind[kind]
 		}); err != nil {
 			return started, kept, err
@@ -789,12 +790,16 @@ func (q *Queue) claimIn(ctx context.Context, dbq *db.Queries, kinds []string, fr
 //
 // The tasks of such a kind and priority only change places among themselves, so
 // one whose turn it is goes where the oldest of them stood. That can be before
-// an older task of another kind, and the oldest keeps its place for later.
+// an older task of another key and kind, and the oldest keeps its place for
+// later. It is never before an older task of its own key and priority that may
+// run, such as a check at the same source: where the key has one slot, each of
+// its downloads would take it first. Such a key has its turn behind that task,
+// and until then the next key has it.
 //
 // The places in a full batch may all be one key's, so the first tasks of each
 // key are looked up, as many as could start now. The candidates after them keep
 // their order.
-func (q *Queue) takeTurns(ctx context.Context, dbq *db.Queries, cands []db.Task, full []string, rests *restView, places func(kind string) int) error {
+func (q *Queue) takeTurns(ctx context.Context, dbq *db.Queries, cands []db.Task, kinds, full []string, rests *restView, places func(kind string) int) error {
 	type group struct {
 		kind     string
 		priority int32
@@ -811,9 +816,14 @@ func (q *Queue) takeTurns(ctx context.Context, dbq *db.Queries, cands []db.Task,
 		}
 		at[g] = append(at[g], i)
 	}
+	seen := make([]uuid.UUID, len(cands))
+	for i, c := range cands {
+		seen[i] = c.ID
+	}
 	for kind, ps := range priorities {
+		others := slices.DeleteFunc(slices.Clone(kinds), func(k string) bool { return k == kind })
 		first, err := dbq.FirstOfEachSource(ctx, db.FirstOfEachSourceParams{
-			Kind: kind, Priorities: ps, FullKeys: full, Each: int64(places(kind)),
+			Kind: kind, Priorities: ps, FullKeys: full, Each: int64(places(kind)), OtherKinds: others, Seen: seen,
 			RestKinds: rests.kinds, RestKeys: rests.keys, RestAsked: rests.asked,
 		})
 		if err != nil {
@@ -821,14 +831,28 @@ func (q *Queue) takeTurns(ctx context.Context, dbq *db.Queries, cands []db.Task,
 		}
 		for _, p := range ps {
 			type inLine struct {
-				task db.Task
-				nth  int // of its key
+				task  db.Task
+				nth   int // of its key
+				after int // the place in cands of the last task it may not pass, or -1
 			}
 			var line []inLine
 			of, known := map[string]int{}, map[uuid.UUID]bool{}
+			// A task that isn't among the candidates comes after all of them.
+			after := func(t *db.Task) int {
+				last := -1
+				for i, c := range cands {
+					if c.ID == t.ID {
+						break
+					}
+					if c.LimitKey == t.LimitKey && c.LimitKey != "" && c.Kind != kind {
+						last = i
+					}
+				}
+				return last
+			}
 			for _, t := range first {
 				if t.Priority == p {
-					line = append(line, inLine{t, of[t.LimitKey]})
+					line = append(line, inLine{t, of[t.LimitKey], after(&t)})
 					of[t.LimitKey]++
 					known[t.ID] = true
 				}
@@ -840,11 +864,15 @@ func (q *Queue) takeTurns(ctx context.Context, dbq *db.Queries, cands []db.Task,
 			places := at[group{kind, p}]
 			for _, i := range places {
 				if !known[cands[i].ID] {
-					line = append(line, inLine{task: cands[i]})
+					line = append(line, inLine{task: cands[i], after: after(&cands[i])})
 				}
 			}
-			for n, i := range places {
+			for _, i := range places {
+				// There always is one: of the tasks that stood at this place and
+				// before it, which may all come here, one is left.
+				n := slices.IndexFunc(line, func(l inLine) bool { return l.after < i })
 				cands[i] = line[n].task
+				line = slices.Delete(line, n, n+1)
 			}
 		}
 	}
